@@ -1,0 +1,7 @@
+#pragma code_page(65001)
+#include <windows.h>
+
+1 RT_MANIFEST "app.manifest"
+100 ICON "app.ico"
+103 ICON "tray-black.ico"
+104 ICON "tray-white.ico"

@@ -311,11 +311,13 @@ async fn check_udp_association(ipv6_wildcard: bool) {
     }
     assert!(pool.ports.lock().unwrap().busy.is_empty());
     client.send_to(&packet, relay).await.unwrap();
-    assert!(
-        timeout(Duration::from_millis(100), client.recv_from(&mut received))
-            .await
-            .is_err()
-    );
+    // A closed UDP port either stays silent or returns ICMP Port Unreachable,
+    // which Winsock reports as WSAECONNRESET on the next receive.
+    match timeout(Duration::from_millis(100), client.recv_from(&mut received)).await {
+        Err(_) => {}
+        Ok(Err(e)) if cfg!(windows) && e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("Unexpected reply after association closed: {other:?}"),
+    }
     stop.send(true).unwrap();
     server.await.unwrap().unwrap();
     echo_task.abort();

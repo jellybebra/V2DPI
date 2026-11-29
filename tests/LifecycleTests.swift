@@ -416,7 +416,35 @@ struct LifecycleTests {
         print("PASS: editable configuration preserves routing, DNS, DPI, lists and rejects unknown fields")
     }
 
+    static func checkAppUpdate() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = root.appendingPathComponent("V2DPI.app")
+        let staged = StagedAppUpdate(directory: root.appendingPathComponent("stage"), version: "0.1.2", installedVersion: "0.1.1")
+        defer { try? files.removeItem(at: root) }
+        func fixture(_ url: URL, _ version: String) throws {
+            let contents = url.appendingPathComponent("Contents")
+            try files.createDirectory(at: contents, withIntermediateDirectories: true)
+            let info = ["CFBundleIdentifier": "com.jellybebra.zapret-cudy", "CFBundleShortVersionString": version]
+            try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+                .write(to: contents.appendingPathComponent("Info.plist"))
+        }
+        try fixture(app, "0.1.9")
+        try fixture(staged.bundle, "0.1.2")
+        do { try staged.install(over: app); fatalError("Replaced a newer installation") } catch {}
+        try fixture(app, "0.1.1")
+        try staged.install(over: app)
+        let installed = try StagedAppUpdate.metadata(at: app)
+        let previous = try StagedAppUpdate.metadata(at: staged.bundle)
+        precondition(installed["CFBundleShortVersionString"] as? String == "0.1.2")
+        precondition(previous["CFBundleShortVersionString"] as? String == "0.1.1")
+        staged.discard()
+        precondition(files.fileExists(atPath: app.path))
+        print("PASS: verified update exchanges bundles and preserves a concurrent newer installation")
+    }
+
     static func main() async throws {
+        try checkAppUpdate()
         try checkEditableConfiguration()
         try await checkCompleteConfigurationSwitching()
         // Policy lists exceed ordinary status replies. Reading them must retain

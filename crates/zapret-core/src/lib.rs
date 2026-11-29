@@ -5,9 +5,7 @@ use serde::Deserialize;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::{
     collections::{HashMap, HashSet},
-    ffi::CString,
     net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
-    os::fd::AsRawFd,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -21,6 +19,34 @@ use tokio::{
 use tokio_rustls::{rustls, TlsConnector};
 
 mod youtube_start;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::{bind_interface as bind_windows_interface, spawn_windows_broker, WindowsBroker};
+
+#[cfg(unix)]
+fn bind_interface(socket: &Socket, index: u32) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // IP_BOUND_IF on Darwin. Other Unix platforms are rejected by Pool::new.
+    let result = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::IPPROTO_IP,
+            25,
+            (&index as *const u32).cast(),
+            std::mem::size_of::<u32>() as libc::socklen_t,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+use windows::bind_interface;
 
 const MAX_BODY: usize = 65_536;
 const MAX_HEADERS: usize = 16_384;
@@ -73,19 +99,27 @@ impl Pool {
         if !test_loopback && (config.listen_port == 0 || config.source_ip.is_unspecified()) {
             bail!("Invalid proxy address/port");
         }
-        let interface_index = if test_loopback {
-            0
-        } else {
-            if !cfg!(target_os = "macos") {
-                bail!("Interface binding requires macOS");
+        let mut interface_index = 0;
+        if !test_loopback {
+            #[cfg(unix)]
+            {
+                if !cfg!(target_os = "macos") {
+                    bail!("Interface binding requires macOS");
+                }
+                let name = std::ffi::CString::new(config.interface.as_str())?;
+                interface_index = unsafe { libc::if_nametoindex(name.as_ptr()) };
             }
-            let name = CString::new(config.interface.as_str())?;
-            let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
-            if index == 0 {
+            #[cfg(windows)]
+            {
+                interface_index = config
+                    .interface
+                    .parse()
+                    .context("Invalid Windows interface index")?;
+            }
+            if interface_index == 0 {
                 bail!("Broker interface does not exist");
             }
-            index
-        };
+        }
         Ok(Arc::new(Self {
             ports: Mutex::new(Ports {
                 next: config.port_start,
@@ -116,19 +150,7 @@ impl Pool {
                 Some(if udp { Protocol::UDP } else { Protocol::TCP }),
             )?;
             if !self.test_loopback {
-                // IP_BOUND_IF is 25 on Darwin; binding happens before connect.
-                let result = unsafe {
-                    libc::setsockopt(
-                        socket.as_raw_fd(),
-                        libc::IPPROTO_IP,
-                        25,
-                        (&self.interface_index as *const u32).cast(),
-                        std::mem::size_of::<u32>() as libc::socklen_t,
-                    )
-                };
-                if result != 0 {
-                    return Err(std::io::Error::last_os_error().into());
-                }
+                bind_interface(&socket, self.interface_index)?;
             }
             socket.set_nonblocking(true)?;
             if !udp {
@@ -701,16 +723,22 @@ async fn handle(mut client: TcpStream, pool: Arc<Pool>, resolver: Arc<Resolver>)
         if header[0] != 5 || header[2] != 0 {
             bail!("Invalid SOCKS request");
         }
-        if header[1] == 3 && header[3] == 4 {
+        if header[3] == 4 {
             // UDP ASSOCIATE describes the client's UDP endpoint, not an
             // Internet destination. sing-box uses :: when it has no bound
             // endpoint yet, including for IPv4 traffic addressed by domain.
             let mut address = [0; 16];
             client.read_exact(&mut address).await?;
             let port = client.read_u16().await?;
-            if address != [0; 16] {
+            if header[1] != 3 || address != [0; 16] {
+                // Consume the complete request before closing: Winsock sends a
+                // reset if unread bytes remain, which can discard the reply.
+                let code = if header[1] == 3 { 2 } else { 8 };
                 client
-                    .write_all(&socks_reply(2, SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)))
+                    .write_all(&socks_reply(
+                        code,
+                        SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0),
+                    ))
                     .await?;
                 return Ok(None);
             }

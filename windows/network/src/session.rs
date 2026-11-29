@@ -1,0 +1,410 @@
+use crate::{profile, stage::Stage, validation, vless};
+use anyhow::{bail, ensure, Context, Result};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    mem::size_of_val,
+    net::Ipv4Addr,
+    os::windows::{
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
+    },
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::{mpsc, OnceLock},
+    thread,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    NetworkManagement::IpHelper::{GetBestRoute2, MIB_IPFORWARD_ROW2},
+    Networking::WinSock::{AF_INET, IN_ADDR, IN_ADDR_0, SOCKADDR_IN, SOCKADDR_INET},
+    System::{
+        Console::{AllocConsole, GenerateConsoleCtrlEvent, GetConsoleWindow, CTRL_BREAK_EVENT},
+        JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        },
+        Threading::{GetCurrentProcess, CREATE_NEW_PROCESS_GROUP},
+    },
+    UI::WindowsAndMessaging::{ShowWindow, SW_HIDE},
+};
+
+// The dedicated elevated worker owns the only handle. All engines inherit job
+// membership atomically at process creation, including any children they spawn.
+pub(super) fn contain_worker() -> Result<()> {
+    static JOB: OnceLock<OwnedHandle> = OnceLock::new();
+    if JOB.get().is_some() {
+        return Ok(());
+    }
+    unsafe {
+        // Share a hidden console with both engine process groups so an ordinary
+        // disconnect can deliver Ctrl+Break and let Wintun release its adapter.
+        if AllocConsole() != 0 {
+            ShowWindow(GetConsoleWindow(), SW_HIDE);
+        }
+        let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        ensure!(
+            !handle.is_null(),
+            "Не удалось создать задание для сетевых процессов"
+        );
+        let job = OwnedHandle::from_raw_handle(handle);
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            handle,
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            size_of_val(&limits) as u32,
+        ) == 0
+            || AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()) == 0
+        {
+            return Err(std::io::Error::last_os_error())
+                .context("Не удалось изолировать сетевые процессы");
+        }
+        // start() is called once by each worker, before it launches any engines.
+        JOB.set(job).expect("the worker starts one network session");
+    }
+    Ok(())
+}
+
+pub(super) struct Engine {
+    name: &'static str,
+    child: Child,
+}
+
+impl Engine {
+    pub(super) fn failure(&mut self) -> Option<String> {
+        match self.child.try_wait() {
+            Ok(None) => None,
+            Ok(Some(status)) => Some(format!("{} завершился ({status})", self.name)),
+            Err(err) => Some(format!("Не удалось проверить {}: {err}", self.name)),
+        }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        if unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, self.child.id()) } != 0 {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if self.child.try_wait().ok().flatten().is_some() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub struct Session {
+    tunnel: Engine,
+    dpi: Option<Engine>,
+    broker: zapret_core::WindowsBroker,
+    dns: Option<Engine>,
+    xray: crate::xray::Client,
+    _stage: Option<Stage>,
+}
+
+impl Session {
+    pub fn failure(&mut self) -> Option<String> {
+        self.tunnel
+            .failure()
+            .or_else(|| self.dpi.as_mut().and_then(Engine::failure))
+            .or_else(|| self.broker.failure())
+            .or_else(|| self.xray.failure())
+            .or_else(|| self.dns.as_mut().and_then(Engine::failure))
+    }
+}
+
+// Drain both pipes throughout the session, without forwarding traffic logs or
+// credentials to the GUI. Readiness is emitted by each engine after startup.
+fn read_logs(stream: impl Read + Send + 'static, marker: &'static str, ready: mpsc::Sender<()>) {
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stream);
+        let mut buf = Vec::new();
+        let mut notified = false;
+        loop {
+            buf.clear();
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(_) if !notified && String::from_utf8_lossy(&buf).contains(marker) => {
+                    let _ = ready.send(());
+                    notified = true;
+                }
+                Ok(_) => {}
+            }
+        }
+    });
+}
+
+pub(super) fn launch(
+    network: &Path,
+    working_directory: &Path,
+    name: &'static str,
+    args: &[String],
+    config: Option<&[u8]>,
+    marker: &'static str,
+) -> Result<Engine> {
+    let child = Command::new(network.join(name))
+        .args(args)
+        .current_dir(working_directory)
+        .creation_flags(CREATE_NEW_PROCESS_GROUP)
+        .stdin(if config.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("Не удалось запустить {name}"))?;
+    let mut engine = Engine { name, child };
+    let (sender, ready) = mpsc::channel();
+    read_logs(engine.child.stdout.take().unwrap(), marker, sender.clone());
+    read_logs(engine.child.stderr.take().unwrap(), marker, sender);
+    if let Some(bytes) = config {
+        engine.child.stdin.take().unwrap().write_all(bytes)?;
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(failure) = engine.failure() {
+            bail!("{failure}");
+        }
+        if ready.recv_timeout(Duration::from_millis(100)).is_ok() {
+            return Ok(engine);
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "{name} не подтвердил готовность за 20 секунд"
+        );
+    }
+}
+
+pub(super) struct Endpoint {
+    pub interface: u32,
+    pub alias: String,
+    pub remote: Ipv4Addr,
+    pub source: Ipv4Addr,
+}
+impl Endpoint {
+    pub fn resolve(host: &str, network: &Path) -> Result<Self> {
+        let (interface, alias) = crate::probe::physical_interface()?;
+        let remote = if let Ok(ip) = host.parse::<Ipv4Addr>() {
+            ip
+        } else {
+            let output = Command::new(network.join("cudy-dns.exe"))
+                .args(["--interface", &alias, "--resolve", host])
+                .current_dir(network)
+                .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .output()
+                .context("Не удалось запустить DNS-селектор")?;
+            ensure!(
+                output.status.success(),
+                "Не удалось определить адрес VLESS-сервера через прямой DoH"
+            );
+            std::str::from_utf8(&output.stdout)?
+                .trim()
+                .parse::<Ipv4Addr>()
+                .context("Неверный IPv4-адрес VLESS")?
+        };
+        let dest = SOCKADDR_INET {
+            Ipv4: SOCKADDR_IN {
+                sin_family: AF_INET,
+                sin_addr: IN_ADDR {
+                    S_un: IN_ADDR_0 {
+                        S_addr: u32::from_ne_bytes(remote.octets()),
+                    },
+                },
+                ..Default::default()
+            },
+        };
+        let mut route = MIB_IPFORWARD_ROW2::default();
+        let mut best = SOCKADDR_INET::default();
+        let status = unsafe {
+            GetBestRoute2(
+                std::ptr::null(),
+                interface,
+                std::ptr::null(),
+                &dest,
+                0,
+                &mut route,
+                &mut best,
+            )
+        };
+        ensure!(
+            status == 0 && unsafe { best.si_family } == AF_INET,
+            "Не найден IPv4-маршрут к VLESS-серверу (код {status})"
+        );
+        let source =
+            std::net::Ipv4Addr::from(unsafe { best.Ipv4.sin_addr.S_un.S_addr }.to_ne_bytes());
+        ensure!(
+            interface != 0 && !source.is_unspecified(),
+            "Не удалось определить исходящий интерфейс"
+        );
+        Ok(Self {
+            interface,
+            alias,
+            remote,
+            source,
+        })
+    }
+}
+
+fn start_session(uri: &str, json: &str, port: u16, app: &Path) -> Result<Session> {
+    let policy = validation::parse(json)?;
+    let server = vless::xray(uri)?;
+    let host = server["settings"]["address"]
+        .as_str()
+        .context("Не указан сервер")?;
+    ensure!(
+        port >= 1024 && !(41000..=42023).contains(&port),
+        "Недопустимый локальный порт"
+    );
+    ensure!(
+        std::net::TcpListener::bind(("127.0.0.1", port)).is_ok(),
+        "Локальный порт {port} занят"
+    );
+
+    let network = app.join("network");
+    contain_worker()?;
+    let endpoint = Endpoint::resolve(host, &network)?;
+    let (remote, source, interface, alias) = (
+        endpoint.remote,
+        endpoint.source,
+        endpoint.interface,
+        &endpoint.alias,
+    );
+    let broker = zapret_core::spawn_windows_broker(
+        interface,
+        source,
+        policy["youtubeStartupRetry"] == true,
+        port,
+    )?;
+    let xray =
+        crate::xray::Client::start(server, &endpoint, policy["fastRetry"] == true, &network)?;
+    let needs_dns = policy["dns"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| *r == serde_json::json!({"type":"tcp","tag":"direct-doh","server":"127.0.0.1"}));
+    let dns_port = std::net::TcpListener::bind(("127.0.0.1", 0))?
+        .local_addr()?
+        .port();
+    let dns = if needs_dns {
+        Some(launch(
+            &network,
+            &network,
+            "cudy-dns.exe",
+            &[
+                "--interface".into(),
+                alias.clone(),
+                "--port".into(),
+                dns_port.to_string(),
+            ],
+            None,
+            "V2DPI DNS ready",
+        )?)
+    } else {
+        None
+    };
+    let config = serde_json::to_vec(&profile::sing_config(
+        &policy,
+        xray.port,
+        remote,
+        broker.port,
+        dns_port,
+    )?)?;
+    let dpi_args = profile::winws_args(&policy, remote, interface)?;
+    let stage = if dpi_args.is_empty() {
+        None
+    } else {
+        Some(Stage::new(&policy, &network, true)?)
+    };
+    let dpi = if let Some(files) = &stage {
+        Some(launch(
+            &network,
+            files.path(),
+            "winws.exe",
+            &dpi_args,
+            None,
+            "windivert initialized. capture is started.",
+        )?)
+    } else {
+        None
+    };
+    let tunnel = launch(
+        &network,
+        &network,
+        "sing-box.exe",
+        &["run".into(), "-c".into(), "stdin".into()],
+        Some(&config),
+        "sing-box started",
+    )?;
+    Ok(Session {
+        tunnel,
+        dpi,
+        broker,
+        dns,
+        xray,
+        _stage: stage,
+    })
+}
+
+/// Call in the dedicated worker after UAC succeeds.
+pub fn start_profile(uri: &str, json: &str, port: u16, app: &Path) -> Result<Session, String> {
+    start_session(uri, json, port, app).map_err(|e| format!("{e:#}"))
+}
+
+/// Run in the ordinary UI, without enabling any adapter or loading a driver.
+pub fn check_profile(json: &str, app: &Path) -> Result<(), String> {
+    fn check(json: &str, app: &Path) -> Result<()> {
+        let profile = validation::parse(json)?;
+        let ip = std::net::Ipv4Addr::new(192, 0, 2, 1);
+        let network = app.join("network");
+        let conf = profile::sing_config(&profile, 49880, ip, 49222, 49223)?;
+        let args = profile::winws_args(&profile, ip, 1)?;
+        let mut child = Command::new(network.join("sing-box.exe"))
+            .args(["check", "-c", "stdin"])
+            .current_dir(&network)
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&serde_json::to_vec(&conf)?)?;
+        let output = child.wait_with_output()?;
+        ensure!(
+            output.status.success(),
+            "sing-box: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        if !args.is_empty() {
+            let stage = Stage::new(&profile, &network, false)?;
+            let out = Command::new(network.join("winws.exe"))
+                .arg("--dry-run")
+                .args(args)
+                .current_dir(stage.path())
+                .env("__COMPAT_LAYER", "RunAsInvoker")
+                .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .output()?;
+            ensure!(
+                out.status.success(),
+                "winws отклонил аргументы DPI: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(())
+    }
+    check(json, app).map_err(|e| format!("{e:#}"))
+}

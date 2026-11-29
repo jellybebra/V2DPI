@@ -1,0 +1,90 @@
+{
+  "gcc-core": {
+    "archive": "x86_64/release/gcc/gcc-core/gcc-core-14.4.0-1-x86_64.tar.zst",
+    "sha512": "c463f27075353dbbbb05878a3695c2651a81da0032f75b71f121dece745aa3d646b7f03180618844aa5372be358d5dc2e0efc0fffde80f9216eae3ef5b3d963e"
+  },
+  "binutils": {
+    "archive": "x86_64/release/binutils/binutils-2.47-1-x86_64.tar.zst",
+    "sha512": "25cf6a54f9a085e62d8cd0d37afa0d7b5e913e502d8d14c8bbe1cfffd2451dba5adee65602d57f158f03312bfcc3871fc40307e8096270acc888848f29738121"
+  },
+  "cygwin": {
+    "archive": "x86_64/release/cygwin/cygwin-3.6.12-1-x86_64.tar.xz",
+    "sha512": "c2ceaed3f6fb6c52c30c3fc06fe0ace4b5d9c452dc0a20fd31ffbeb46fd3f98cdea82136ff2feb6d889cb56731336808925f93b85bd9315f5fd544848a2bc582"
+  },
+  "cygwin-devel": {
+    "archive": "x86_64/release/cygwin/cygwin-devel/cygwin-devel-3.6.12-1-x86_64.tar.xz",
+    "sha512": "923b4b3215f4432a444d1e77170eaea4cbfb08b537942cc2df29f6137c7bc49543131fd09a6d49c874bf4b4dec06fb2b3f55b203df5842dbc81505181af4bf8a"
+  },
+  "w32api-headers": {
+    "archive": "x86_64/release/w32api-headers/w32api-headers-14.0.0-1-x86_64.tar.xz",
+    "sha512": "b2b6ecd2a17cbfe42593d92eb067bff56a0870d7c601ec7b0aeb9511b91e0557f07a939e57b337f0ab1da5fdf97980e705ba8ba0520994362060bd2a89925edf"
+  },
+  "w32api-runtime": {
+    "archive": "x86_64/release/w32api-runtime/w32api-runtime-14.0.0-1-x86_64.tar.xz",
+    "sha512": "d06e35dfeb4cf86faf59bd512d192870f8711ee581bae127beecd8be82800dca84c0f69e27921317ea6db217864dd942bd777d72efd43a47720f0e507c7cb253"
+  },
+  "zlib-devel": {
+    "archive": "x86_64/release/zlib/zlib-devel/zlib-devel-1.4-1-x86_64.tar.zst",
+    "sha512": "2e78ad4bd448c41cab1b02813a6cd17e189654391d3872795edd197cea1383572e8e6eb7da8ce7f67a06333c8be43ba5fd1a03543bc293af76067c1020c11930"
+  },
+  "zlib0": {
+    "archive": "x86_64/release/zlib/zlib0/zlib0-1.4-1-x86_64.tar.zst",
+    "sha512": "2aa35b5560283f6ace3f53af7df5feab55de5f3bed4edbb4ee8da9d2a498ff9c031b3276a8267cc963fe717f5ee25c6440ec42103b6cc92f7ecc387f9f0bb63c"
+  },
+  "libgcc1": {
+    "archive": "x86_64/release/gcc/libgcc1/libgcc1-14.4.0-1-x86_64.tar.zst",
+    "sha512": "5ac8a56e5eee285efcd6dbd05a473e795e181021d7194b8a98dfe2fa201a71f0abe2908e0b4c81490eb5ef472efaeac8e56a61a5f289eee4ad6e90e52a844ff8"
+  },
+  "libgmp10": {
+    "archive": "x86_64/release/gmp/libgmp10/libgmp10-6.3.0-1.tar.zst",
+    "sha512": "947cd56e1945ddf180622b453f17e6655b4ee3e79fcc91238370a8826b88cd07c31d939f1ed7b87d91344d46fee90af2560105267a9207dcca800cba72459191"
+  },
+  "libmpfr6": {
+    "archive": "x86_64/release/mpfr/libmpfr6/libmpfr6-4.2.2-1.tar.zst",
+    "sha512": "8203dc61bf646041c71f7fece9fe59422ded96ac28dd24826ffb00a9607f274f3226673f9bee441f32b424a7e26c2f178281bd7836db26b0253d37da208d06a8"
+  },
+  "libmpc3": {
+    "archive": "x86_64/release/mpclib/libmpc3/libmpc3-1.4.1-1-x86_64.tar.zst",
+    "sha512": "f99f877aed04b5c732805dc154505dc9530c77010f88e25e249c953f9eec0b7d8c03d26f2d5ec3b3a7a169978484017ba59ab88d9866564e935127cd6348b843"
+  },
+  "libisl23": {
+    "archive": "x86_64/release/isl/libisl23/libisl23-0.28-1-x86_64.tar.zst",
+    "sha512": "d96e2b9b20dbc7b110bb9457c2156849fad6f415077142bdcca61a326ecfad1c6ca3e1801a909e92928f62be69127b526120897158904986780898cab3266ddb"
+  },
+  "libintl8": {
+    "archive": "x86_64/release/gettext/libintl8/libintl8-0.26-1-x86_64.tar.xz",
+    "sha512": "7366bfe8a92c8992bc8d428143b3664d8b87f566060910efb4c4d37bba65026faeac4bcd93d67b6e0390b8d82bf787d9fec4bbbea488d10fd349f238e54ff9e2"
+  },
+  "libiconv2": {
+    "archive": "x86_64/release/libiconv/libiconv2/libiconv2-1.19-2-x86_64.tar.xz",
+    "sha512": "a1b23e24e0a495e7163923bcf40a4b933403e0826cfc0d9bde785bc92c909b8c4fb94b1e6b2c0242f4328a723855e72ff3baab9f557ef855b7fe7a7d901b0943"
+  },
+  "libzstd1": {
+    "archive": "x86_64/release/zstd/libzstd1/libzstd1-1.6.0-1-x86_64.tar.zst",
+    "sha512": "3a29498017396777ca93f0f595cf44f912bbd6f4bba733e4f78870fae0893cdc2d22fa5b97ab980182010781499e20a6d19fa2bb8e647ff91f7e182f4fb6e844"
+  },
+  "libatomic1": {
+    "archive": "x86_64/release/gcc/libatomic1/libatomic1-14.4.0-1-x86_64.tar.zst",
+    "sha512": "c8a034dd05167576a80cf006c84e41e1f34f735dea32923a4241a62288a13312afc659a4bbb8ca7a8fda9a2df535834acf98a6442f4aa65464a06fa64fbb638a"
+  },
+  "libgomp1": {
+    "archive": "x86_64/release/gcc/libgomp1/libgomp1-14.4.0-1-x86_64.tar.zst",
+    "sha512": "dbc36b7182d25ca655f23105997a5d1f0d3e1a9e82dbf38928750dff00e1af411af1c9c6f2020d828dbb676e984a17444c8ff5cddfd0769f96ea6a85100ddb8d"
+  },
+  "libquadmath0": {
+    "archive": "x86_64/release/gcc/libquadmath0/libquadmath0-14.4.0-1-x86_64.tar.zst",
+    "sha512": "ec6dcea72ccd9cbb5a5c7572d98d624e6564199929b019bb19ca06c2394ad606efa0a620a7da21ccc3290c99a5d5a7959a4d6e00306c22675fa1eefee0835e44"
+  },
+  "windows-default-manifest": {
+    "archive": "x86_64/release/windows-default-manifest/windows-default-manifest-6.5-1-x86_64.tar.xz",
+    "sha512": "ab99a93fb744c7be84fbd3d0f81cb4429b5e784655e4b8e02f436c36378dbd7688f8ea74ac646354c1f7ba9dc6cdeba05d109b76cd455c1a75791a93e1b9e08d"
+  },
+  "libiconv-devel": {
+    "archive": "x86_64/release/libiconv/libiconv-devel/libiconv-devel-1.19-2-x86_64.tar.xz",
+    "sha512": "c9e68c5b333a23ad5c81922ccd189ff02658f185ea9aa68e78495b1d07ca5f80524c1bc1ff2035f13c7ea7b593d42ad9c54c66526aacdab5ce1d824828146440"
+  },
+  "libintl-devel": {
+    "archive": "x86_64/release/gettext/libintl-devel/libintl-devel-0.26-1-x86_64.tar.xz",
+    "sha512": "17743401c8156bf64c185ab3a7f893152c819932753e50cf102af6bd1d34cb5efdaaf5f17792b61ace2ba1d47f57025d422c6330a9e0c2e35f7db388cd30ee70"
+  }
+}

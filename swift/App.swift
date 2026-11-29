@@ -21,6 +21,7 @@ struct ZapretLocalApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var model: ProxyModel?
+    private let updates = AppUpdates()
     private var statusItem: NSStatusItem?
     private let panel = NSPopover()
 
@@ -100,10 +101,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Start the saved proxy session on launch, even before opening the menu.
         let model = ProxyModel()
         self.model = model
+        updates.start()
         panel.behavior = .transient
         panel.animates = false
         panel.contentViewController = NSHostingController(rootView: ProxyPanel(
-            model: model, manageServers: showServers, manageProfiles: showProfiles, manageSettings: showSettings
+            model: model, updates: updates, manageServers: showServers, manageProfiles: showProfiles, manageSettings: showSettings
         ))
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem = item
@@ -134,7 +136,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
-        model.shutdown { sender.reply(toApplicationShouldTerminate: true) }
+        updates.stopChecking()
+        model.shutdown {
+            self.updates.installOnQuit()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
         return .terminateLater
     }
 
@@ -147,13 +153,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 struct ProxyPanel: View {
     @ObservedObject var model: ProxyModel
     @ObservedObject private var probes: ServerProbes
+    @ObservedObject private var updates: AppUpdates
     var manageServers: () -> Void
     var manageProfiles: () -> Void
     var manageSettings: () -> Void
 
-    init(model: ProxyModel, manageServers: @escaping () -> Void, manageProfiles: @escaping () -> Void, manageSettings: @escaping () -> Void) {
+    init(model: ProxyModel, updates: AppUpdates, manageServers: @escaping () -> Void, manageProfiles: @escaping () -> Void, manageSettings: @escaping () -> Void) {
         self.model = model
         self.probes = model.probes
+        self.updates = updates
         self.manageServers = manageServers
         self.manageProfiles = manageProfiles
         self.manageSettings = manageSettings
@@ -248,6 +256,9 @@ struct ProxyPanel: View {
                 Button(action: manageSettings) {
                     Text("Настройки…").frame(maxWidth: .infinity, alignment: .leading)
                 }
+                Button(action: updates.activate) {
+                    Text(updates.title).frame(maxWidth: .infinity, alignment: .leading)
+                }.disabled(updates.busy)
                 Button { NSApp.terminate(nil) } label: {
                     Text("Выйти").frame(maxWidth: .infinity, alignment: .leading)
                 }

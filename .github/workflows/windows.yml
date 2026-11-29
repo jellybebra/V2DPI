@@ -1,0 +1,71 @@
+name: V2DPI Windows x64
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - 'windows/**'
+      - 'profiles/**'
+      - 'dns/**'
+      - 'native/**'
+      - 'crates/zapret-core/**'
+      - 'crates/v2dpi-update/**'
+      - 'scripts/collect-licenses.mjs'
+      - 'Cargo.*'
+      - '.github/workflows/windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: dns/go.mod
+          cache-dependency-path: dns/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Test DNS selector
+        working-directory: dns
+        run: go test ./...
+      - name: Install Rust
+        run: rustup update stable --no-self-update
+      - name: Test Windows app and network configuration
+        run: cargo +stable test --locked -p v2dpi-windows-app -p v2dpi-windows-network -p zapret-core -p v2dpi-update
+      - name: Configure release metadata
+        if: inputs.version != ''
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_REPOSITORY: ${{ github.repository }}
+        run: |
+          "V2DPI_VERSION=$env:RELEASE_VERSION" >> $env:GITHUB_ENV
+          "V2DPI_RELEASE_REPOSITORY=$env:RELEASE_REPOSITORY" >> $env:GITHUB_ENV
+      - name: Build portable package
+        run: node windows/build.mjs
+        env:
+          RUSTUP_TOOLCHAIN: stable
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zapret-local-release-windows-x64
+          path: dist/windows/V2DPI-windows-x64.zip
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 14

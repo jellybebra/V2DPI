@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, copyFileSync, writeFi
 import { dirname, join, resolve } from 'node:path';
 import { root, output } from './common.mjs';
 
-const destination = join(root, 'resources/engine/licenses');
+const destination = resolve(root, process.argv[2] || 'resources/engine/licenses');
 mkdirSync(destination, { recursive: true });
 const records = [];
 const licenseName = /^(licen[sc]e|copying|notice|unlicense)([._-].*)?$/i;
@@ -15,9 +15,19 @@ function collect(kind, name, version, directory, declaredLicense, source) {
   records.push({ ecosystem: kind, name, version, license: declaredLicense || 'see upstream source',
     source, notices: files.map(file => `${safeName}/${file.name}`) });
 }
-const metadata = JSON.parse(output('cargo', ['metadata', '--locked', '--format-version', '1']));
+const windows = process.platform === 'win32';
+const targetFilter = windows ? ['--filter-platform', 'x86_64-pc-windows-msvc'] : [];
+const metadata = JSON.parse(output('cargo', ['metadata', '--locked', '--format-version', '1', ...targetFilter],
+  { maxBuffer: 32 * 1024 * 1024 }));
+const packageName = windows ? 'v2dpi-windows-app' : 'zapret-helper';
+const entryPoints = metadata.packages.filter(pkg => [packageName, 'v2dpi-update'].includes(pkg.name));
+const dependencies = new Map(metadata.resolve.nodes.map(node => [node.id, node.dependencies]));
+const included = new Set(entryPoints.map(pkg => pkg.id));
+for (const id of included) {
+  for (const dependency of dependencies.get(id)) included.add(dependency);
+}
 for (const pkg of metadata.packages) {
-  if (!pkg.source) continue; // The application's own workspace source.
+  if (!pkg.source || !included.has(pkg.id)) continue;
   collect('cargo', pkg.name, pkg.version, dirname(pkg.manifest_path), pkg.license,
     pkg.repository || `https://crates.io/crates/${pkg.name}/${pkg.version}`);
 }

@@ -1,12 +1,12 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { root, run, output, targetArgument } from './common.mjs';
+import { root, run, output, targetArgument, targetDirectory } from './common.mjs';
 
 if (process.platform !== 'darwin') throw new Error('The application must be built on macOS.');
 const target = targetArgument();
 const archTargets = target === 'universal-apple-darwin'
   ? ['aarch64-apple-darwin', 'x86_64-apple-darwin'] : [target];
-const { version } = JSON.parse(readFileSync(join(root, 'package.json')));
+const version = process.env.V2DPI_VERSION || JSON.parse(readFileSync(join(root, 'package.json'))).version;
 if (!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(version)) throw new Error('Invalid package version.');
 if (!process.argv.includes('--ui-only')) {
   run(process.execPath, [join(root, 'scripts/prepare-release.mjs'), '--target', target]);
@@ -20,9 +20,10 @@ if (!existsSync(helper) || !existsSync(join(resources, 'manifest.json'))) {
 const compiled = join(root, '.build/swift', target);
 mkdirSync(compiled, { recursive: true });
 const sdk = output('xcrun', ['--show-sdk-path']);
-const sources = ['App.swift','ManagementViews.swift','Authorization.swift','HelperClient.swift','ProxyModel.swift','ProfileManager.swift','ProfileConfiguration.swift','VLESSProfile.swift','ProxyServer.swift','ServerLibrary.swift','ServerManager.swift','ServerProbes.swift','ProcessShutdown.swift'].map(name => join(root, 'swift', name));
+const sources = ['App.swift','AppUpdates.swift','ManagementViews.swift','Authorization.swift','HelperClient.swift','ProxyModel.swift','ProfileManager.swift','ProfileConfiguration.swift','VLESSProfile.swift','ProxyServer.swift','ServerLibrary.swift','ServerManager.swift','ServerProbes.swift','ProcessShutdown.swift'].map(name => join(root, 'swift', name));
 if (!sources.length) throw new Error('SwiftUI application sources are missing.');
 const binaries = [];
+const updaters = [];
 for (const arch of archTargets) {
   const outputPath = join(compiled, `zapret-local-${arch}`);
   const swiftTarget = arch === 'aarch64-apple-darwin' ? 'arm64-apple-macos14.0' : 'x86_64-apple-macos14.0';
@@ -30,6 +31,10 @@ for (const arch of archTargets) {
     '-target', swiftTarget, '-sdk', sdk, '-framework', 'SwiftUI', '-framework', 'AppKit',
     '-framework', 'Security', '-framework', 'ServiceManagement', '-o', outputPath]);
   binaries.push(outputPath);
+  run('cargo', ['build', '--locked', '--release', '-p', 'v2dpi-update', '--target', arch], {
+    env: { ...process.env, V2DPI_VERSION: version, MACOSX_DEPLOYMENT_TARGET: '14.0' },
+  });
+  updaters.push(join(targetDirectory(), arch, 'release/v2dpi-update'));
 }
 const app = join(root, 'dist', target, 'V2DPI.app');
 if (existsSync(app)) rmSync(app, { recursive: true });
@@ -39,6 +44,8 @@ mkdirSync(macos, { recursive: true });
 mkdirSync(bundledResources, { recursive: true });
 if (binaries.length === 2) run('/usr/bin/lipo', ['-create', ...binaries, '-output', join(macos, 'zapret-local')]);
 else cpSync(binaries[0], join(macos, 'zapret-local'));
+if (updaters.length === 2) run('/usr/bin/lipo', ['-create', ...updaters, '-output', join(macos, 'v2dpi-update')]);
+else cpSync(updaters[0], join(macos, 'v2dpi-update'));
 cpSync(helper, join(macos, 'zapret-helper'));
 cpSync(resources, join(bundledResources, 'engine'), { recursive: true });
 cpSync(network, join(bundledResources, 'network'), { recursive: true });
@@ -63,7 +70,7 @@ writeFileSync(join(app, 'Contents/Info.plist'), `<?xml version="1.0" encoding="U
   <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>
 `);
-for (const path of [join(macos, 'zapret-local'), join(macos, 'zapret-helper'), join(bundledResources, 'engine/utunws')]) {
+for (const path of [join(macos, 'zapret-local'), join(macos, 'v2dpi-update'), join(macos, 'zapret-helper'), join(bundledResources, 'engine/utunws')]) {
   run('/usr/bin/codesign', ['--force', '--sign', '-', path]);
 }
 run(process.execPath, [join(root, 'scripts/package-dmg.mjs'), '--target', target]);

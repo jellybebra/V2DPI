@@ -1,25 +1,37 @@
-name: V2DPI macOS release
+name: V2DPI release
 
 on:
   push:
-    tags:
-      - 'zapret-v*'
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Existing release tag, for example zapret-v0.1.0'
-        required: true
-        type: string
 
 permissions:
   contents: read
 
-concurrency:
-  group: zapret-release-${{ inputs.tag || github.ref_name }}
-  cancel-in-progress: false
-
 jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - id: version
+        name: Assign release version
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync, readFileSync } from 'node:fs';
+          const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
+          if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Expected a numeric package version');
+          const [major, minor, patch] = version.split('.');
+          const next = BigInt(patch) + BigInt(process.env.GITHUB_RUN_NUMBER);
+          appendFileSync(process.env.GITHUB_OUTPUT, `version=${major}.${minor}.${next}\n`);
+          JS
+
   build:
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
@@ -34,13 +46,14 @@ jobs:
     timeout-minutes: 60
     env:
       MACOSX_DEPLOYMENT_TARGET: '14.0'
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      V2DPI_VERSION: ${{ needs.prepare.outputs.version }}
+      V2DPI_RELEASE_REPOSITORY: ${{ github.repository }}
       BUILD_TARGET: ${{ matrix.target }}
       BUILD_ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
@@ -50,18 +63,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Validate release tag and versions
-        run: |
-          node --input-type=module <<'JS'
-          import { readFileSync } from 'node:fs';
-          const tag = process.env.RELEASE_TAG;
-          if (!/^zapret-v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/.test(tag)) throw new Error('Invalid release tag');
-          const version = tag.slice('zapret-v'.length);
-          const pkg = JSON.parse(readFileSync('package.json'));
-          const cargo = readFileSync('Cargo.toml', 'utf8').match(/^version = "([^"]+)"$/m)?.[1];
-          if ([pkg.version, cargo].some(value => value !== version)) throw new Error('Tag and application versions differ');
-          JS
-          test "$(git rev-parse HEAD)" = "$(git rev-parse "$RELEASE_TAG^{commit}")"
       - name: Prepare Rust toolchain
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy
@@ -80,17 +81,18 @@ jobs:
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
       - name: Test broker and privileged-helper logic
-        run: cargo test --locked --package zapret-core --package zapret-helper
+        run: cargo test --locked --package zapret-core --package zapret-helper --package v2dpi-update
       - name: Test app lifecycle and helper timeouts
         run: node scripts/test-swift.mjs
       - name: Check Rust diagnostics
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --package zapret-core --package zapret-helper --package v2dpi-update --all-targets --locked -- -D warnings
       - name: Build native app and sealed DMG
         run: npm run build -- --target "$BUILD_TARGET" --ui-only
       - name: Verify app dependencies and signatures
         run: |
           codesign --verify --deep --strict "dist/$BUILD_TARGET/V2DPI.app"
-          for binary in Contents/MacOS/zapret-helper Contents/Resources/network/xray Contents/Resources/network/sing-box Contents/Resources/network/cudy-dns; do
+          test "$(plutil -extract CFBundleShortVersionString raw "dist/$BUILD_TARGET/V2DPI.app/Contents/Info.plist")" = "$V2DPI_VERSION"
+          for binary in Contents/MacOS/v2dpi-update Contents/MacOS/zapret-helper Contents/Resources/network/xray Contents/Resources/network/sing-box Contents/Resources/network/cudy-dns; do
             arches="$(/usr/bin/lipo -archs "dist/$BUILD_TARGET/V2DPI.app/$binary")"
             [[ " $arches " == *" $BUILD_ARCH "* ]]
           done
@@ -101,40 +103,61 @@ jobs:
           name: zapret-local-release-${{ matrix.target }}
           path: |
             .build/dist/*.dmg
+            .build/dist/V2DPI-macos-*.zip
             .build/dist/flowseal-source-*.tar.gz
             .build/dist/SHA256SUMS.txt
+          overwrite: true
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
 
+  windows:
+    needs: prepare
+    uses: ./.github/workflows/windows.yml
+    with:
+      ref: ${{ github.sha }}
+      version: ${{ needs.prepare.outputs.version }}
+
   release:
-    needs: build
+    needs: [prepare, build, windows]
     runs-on: ubuntu-latest
+    concurrency:
+      group: v2dpi-publish-${{ github.repository }}
+      queue: max
     permissions:
       contents: write
     env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      V2DPI_VERSION: ${{ needs.prepare.outputs.version }}
+      V2DPI_RELEASE_REPOSITORY: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - uses: actions/download-artifact@v4
         with:
           pattern: zapret-local-release-*
           path: release
-      - name: Publish ready-to-install DMG
+      - name: Collect installers and updater archives
         run: |
           mkdir publish
-          cp release/*/*.dmg publish/
-          for archive in release/*/flowseal-source-*.tar.gz; do cp "$archive" publish/; done
-          (cd publish && sha256sum *.dmg *.tar.gz > SHA256SUMS.txt)
-          cat > release-notes.txt <<'NOTES'
-          V2DPI для macOS 14 и новее, Apple Silicon и Intel.
-
-          Скачайте DMG для своего Mac: aarch64 — Apple Silicon, x86_64 — Intel. Перенесите приложение в Applications и запустите его. Прокси управляется из строки меню. В приложение встроены Xray, sing-box и DNS-селектор.
-
-          Эта сборка имеет локальную ad-hoc подпись, без Developer ID и нотарификации Apple. При первом открытии macOS может потребовать «Открыть всё равно» в разделе «Конфиденциальность и безопасность». Сетевой помощник устанавливается с отдельным системным подтверждением администратора.
-
-          SHA256SUMS.txt содержит контрольные суммы; исходники включённого движка приложены отдельным архивом.
-          NOTES
-          gh release create "$RELEASE_TAG" publish/* --verify-tag \
-            --title "V2DPI ${RELEASE_TAG#zapret-v}" --notes-file release-notes.txt
+          cp release/zapret-local-release-windows-x64/V2DPI-windows-x64.zip publish/
+          for arch in aarch64 x86_64; do
+            package="release/zapret-local-release-${arch}-apple-darwin"
+            (cd "$package" && sha256sum --check SHA256SUMS.txt)
+            cp "$package/V2DPI_${V2DPI_VERSION}_${arch}.dmg" "$package/V2DPI-macos-${arch}.zip" publish/
+          done
+          cp release/zapret-local-release-aarch64-apple-darwin/flowseal-source-*.tar.gz publish/
+      - name: Sign updater manifest
+        env:
+          V2DPI_UPDATE_SIGNING_KEY: ${{ secrets.V2DPI_UPDATE_SIGNING_KEY }}
+        run: |
+          node scripts/sign-update.mjs publish "$V2DPI_VERSION"
+          (cd publish && sha256sum *.dmg *.zip *.tar.gz update.json update.json.sig > SHA256SUMS.txt)
+      - name: Publish complete release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-release.sh publish

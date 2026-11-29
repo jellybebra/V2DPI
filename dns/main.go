@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
-	"golang.org/x/sys/unix"
 )
 
 var aliases = map[string]string{
@@ -38,7 +37,7 @@ func newSelector(iface string) (*selector, error) {
 	}
 	d := net.Dialer{Control: func(network, address string, c syscall.RawConn) error {
 		var bindErr error
-		err := c.Control(func(fd uintptr) { bindErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_BOUND_IF, dev.Index) })
+		err := c.Control(func(fd uintptr) { bindErr = bindInterface(fd, dev.Index) })
 		return errors.Join(err, bindErr)
 	}}
 	transport := &http.Transport{DialContext: d.DialContext, ForceAttemptHTTP2: true, MaxIdleConnsPerHost: 8}
@@ -141,7 +140,7 @@ func main() {
 			err = errors.New("no endpoint A record")
 		}
 	} else if err == nil && *port > 0 && *port <= 65535 {
-		server := dns.Server{Addr: fmt.Sprintf("127.0.0.1:%d", *port), Net: "tcp", Handler: s}
+		server := dns.Server{Addr: fmt.Sprintf("127.0.0.1:%d", *port), Net: "tcp", Handler: s, NotifyStartedFunc: func() { fmt.Fprintln(os.Stderr, "V2DPI DNS ready") }}
 		err = server.ListenAndServe()
 	} else if err == nil {
 		err = errors.New("missing port")

@@ -1,0 +1,130 @@
+use super::{network, Model, Server, Settings};
+use std::{
+    collections::HashMap,
+    sync::mpsc::{self, Receiver, TryRecvError},
+    thread,
+};
+
+type Nodes = Vec<(String, String)>;
+pub(super) struct Download {
+    url: String,
+    response: Receiver<Result<Nodes, String>>,
+}
+
+impl Model {
+    pub fn downloading(&self) -> bool {
+        self.subscription.is_some()
+    }
+
+    pub fn import_subscription(&mut self, url: &str) -> Result<(), String> {
+        self.ready()?;
+        if self.downloading() {
+            return Err("Подписка уже загружается".into());
+        }
+        let url = network::subscription_url(url)?;
+        let request = url.clone();
+        let (tx, response) = mpsc::channel();
+        thread::Builder::new()
+            .name("V2DPI subscription".into())
+            .spawn(move || {
+                let _ = tx.send(network::download_subscription(&request));
+            })
+            .map_err(|e| e.to_string())?;
+        self.notice = None;
+        self.subscription = Some(Download { url, response });
+        Ok(())
+    }
+
+    pub(super) fn poll_subscription(&mut self) {
+        if self.busy {
+            return;
+        }
+        let Some(download) = &self.subscription else {
+            return;
+        };
+        let result = match download.response.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("Загрузка прервана".into()),
+        };
+        let url = self.subscription.take().unwrap().url;
+        let result = result.and_then(|nodes| {
+            let next = replace(&self.settings, &url, nodes, self.enabled)?;
+            self.persist(next)?;
+            self.probes.cancel();
+            Ok(())
+        });
+        self.remember_error(result);
+    }
+}
+
+fn replace(
+    settings: &Settings,
+    url: &str,
+    nodes: Nodes,
+    connected: bool,
+) -> Result<Settings, String> {
+    let mut next = settings.clone();
+    next.servers.clear();
+    next.selected = None;
+    let mut incoming: HashMap<_, _> = nodes
+        .iter()
+        .map(|(name, uri)| Ok((network::server_identity(uri)?, (name, uri))))
+        .collect::<Result<_, String>>()?;
+    for (i, old) in settings.servers.iter().enumerate() {
+        let mut server = old.clone();
+        let selected = Some(i) == settings.selected;
+        if old.subscription.as_deref() == Some(url) {
+            match incoming.remove(&network::server_identity(&old.uri)?) {
+                Some((name, uri)) => {
+                    server.name.clone_from(name);
+                    server.uri.clone_from(uri);
+                }
+                None if selected && connected => {
+                    return Err("Подписка больше не содержит активный сервер. Выберите другой сервер и обновите подписку.".into());
+                }
+                None => continue,
+            }
+        }
+        if selected {
+            next.selected = Some(next.servers.len());
+        }
+        next.servers.push(server);
+    }
+    for (name, uri) in &nodes {
+        if incoming.remove(&network::server_identity(uri)?).is_some() {
+            next.servers.push(Server {
+                name: name.clone(),
+                uri: uri.clone(),
+                subscription: Some(url.into()),
+            });
+        }
+    }
+    if next.selected.is_none() && !next.servers.is_empty() {
+        next.selected = Some(0);
+    }
+    Ok(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn node(n: &str) -> (String, String) {
+        (
+            n.into(),
+            format!("vless://test@{n}.example:443?security=tls#{n}"),
+        )
+    }
+    #[test]
+    fn refresh_preserves_selection_and_protects_active_node() {
+        let url = "https://feed.example/key";
+        let mut state =
+            replace(&Settings::default(), url, vec![node("a"), node("b")], false).unwrap();
+        state.selected = Some(1);
+        let refreshed = replace(&state, url, vec![node("b"), node("c")], true).unwrap();
+        assert_eq!(refreshed.selected, Some(0));
+        assert_eq!(refreshed.servers.len(), 2);
+        assert_eq!(refreshed.servers[0].name, "b");
+        assert!(replace(&state, url, vec![node("a")], true).is_err());
+    }
+}

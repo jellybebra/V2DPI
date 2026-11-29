@@ -1,0 +1,475 @@
+use super::wide;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{env, fs, io, path::PathBuf, ptr, slice};
+use windows_sys::Win32::{
+    Foundation::{LocalFree, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
+    Security::Cryptography::{
+        CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    },
+    Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH},
+    System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegGetValueW, RegSetValueExW,
+        HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_SZ,
+    },
+};
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Server {
+    pub name: String,
+    pub uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Profile {
+    pub key: String,
+    pub name: String,
+    pub json: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub servers: Vec<Server>,
+    pub selected: Option<usize>,
+    pub profile: String,
+    pub profiles: Vec<Profile>,
+    pub port: u16,
+    pub enabled: bool,
+}
+
+// Keep a copy of the policy itself so upgrading the binaries does not silently
+// change a saved or duplicated configuration.
+fn default_profiles() -> Vec<Profile> {
+    macro_rules! catalog {
+        ($($name:literal),+) => { [$(
+            ($name, include_str!(concat!("../../../profiles/", $name)))
+        ),+] };
+    }
+    catalog!(
+        "default.json",
+        "github-assets-vless.json",
+        "youtube-vless.json",
+        "youtube-short-window.json",
+        "youtube-autocache.json",
+        "youtube-skip-local-caches.json",
+        "youtube-3ggl-direct.json",
+        "all-except-ru-vless.json"
+    )
+    .into_iter()
+    .map(|(key, json)| {
+        let value: Value = serde_json::from_str(json).expect("built-in profile JSON");
+        Profile {
+            key: key.into(),
+            name: value["name"]
+                .as_str()
+                .expect("built-in profile name")
+                .into(),
+            json: json.into(),
+        }
+    })
+    .collect()
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            servers: Vec::new(),
+            selected: None,
+            profile: "default.json".into(),
+            profiles: default_profiles(),
+            port: 49956,
+            enabled: false,
+        }
+    }
+}
+
+fn path() -> io::Result<PathBuf> {
+    let directory = env::var_os("V2DPI_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("LOCALAPPDATA").map(|s| PathBuf::from(s).join("V2DPI")))
+        .ok_or_else(|| io::Error::other("Не удалось определить папку данных пользователя"))?;
+    Ok(directory.join("settings.dat"))
+}
+
+fn protect(input: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
+    let value = CRYPT_INTEGER_BLOB {
+        cbData: u32::try_from(input.len()).map_err(io::Error::other)?,
+        pbData: input.as_ptr().cast_mut(),
+    };
+    let mut encoded = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        let result = if encrypt {
+            CryptProtectData(
+                &value,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut encoded,
+            )
+        } else {
+            CryptUnprotectData(
+                &value,
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut encoded,
+            )
+        };
+        if result == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let bytes = slice::from_raw_parts(encoded.pbData, encoded.cbData as usize).to_vec();
+        LocalFree(encoded.pbData.cast());
+        Ok(bytes)
+    }
+}
+
+impl Settings {
+    pub fn load() -> io::Result<Self> {
+        let data = match fs::read(path()?) {
+            Ok(data) => data,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e),
+        };
+        Self::from_data(&protect(&data, false)?)
+    }
+
+    fn from_data(data: &[u8]) -> io::Result<Self> {
+        let mut state: Self = serde_json::from_slice(data)?;
+        if state.selected.is_none_or(|i| i >= state.servers.len()) {
+            state.selected = (!state.servers.is_empty()).then_some(0);
+        }
+        if state.profiles.is_empty() {
+            state.profiles = default_profiles();
+        }
+        if !state.profiles.iter().any(|p| p.key == state.profile) {
+            state.profile.clone_from(&state.profiles[0].key);
+        }
+        if state.port < 1024 {
+            state.port = 49956;
+        }
+        Ok(state)
+    }
+
+    pub fn current_profile(&self) -> &Profile {
+        self.profiles
+            .iter()
+            .find(|p| p.key == self.profile)
+            .unwrap_or(&self.profiles[0])
+    }
+
+    fn unique_name(&self, base: &str, copy: bool) -> String {
+        let used = |name: &str| {
+            self.profiles
+                .iter()
+                .any(|p| p.name.to_lowercase() == name.to_lowercase())
+        };
+        if !copy && !used(base) {
+            return base.into();
+        }
+        let base = base
+            .strip_suffix(')')
+            .and_then(|s| s.rsplit_once(" ("))
+            .filter(|(_, n)| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+            .map_or(base, |(s, _)| s);
+        for i in 2.. {
+            let suffix = format!(" ({i})");
+            let mut name: String = base.chars().take(100 - suffix.len()).collect();
+            name.push_str(&suffix);
+            if !used(&name) {
+                return name;
+            }
+        }
+        unreachable!()
+    }
+
+    pub fn new_profile(&mut self) -> Result<String, String> {
+        let mut value: Value = serde_json::from_str(include_str!("../../../profiles/default.json"))
+            .map_err(|e| e.to_string())?;
+        value["name"] = self.unique_name("Новый профиль", false).into();
+        self.save_profile(None, &value.to_string())
+    }
+
+    pub fn duplicate_profile(&mut self, key: &str) -> Result<String, String> {
+        let src = self
+            .profiles
+            .iter()
+            .find(|p| p.key == key)
+            .ok_or("Профиль не найден")?;
+        let mut value: Value = serde_json::from_str(&src.json).map_err(|e| e.to_string())?;
+        value["name"] = self.unique_name(&src.name, true).into();
+        self.store_snapshot(None, value)
+    }
+
+    pub fn rename_profile(&mut self, key: &str, name: &str) -> Result<(), String> {
+        let src = self
+            .profiles
+            .iter()
+            .find(|p| p.key == key)
+            .ok_or("Профиль не найден")?;
+        let mut value: Value = serde_json::from_str(&src.json).map_err(|e| e.to_string())?;
+        value["name"] = name.into();
+        self.store_snapshot(Some(key), value).map(|_| ())
+    }
+
+    pub fn save_profile(&mut self, key: Option<&str>, json: &str) -> Result<String, String> {
+        v2dpi_windows_network::validate_profile_for_storage(json)?;
+        self.store_snapshot(key, serde_json::from_str(json).map_err(|e| e.to_string())?)
+    }
+
+    fn store_snapshot(&mut self, key: Option<&str>, mut value: Value) -> Result<String, String> {
+        let name = value["name"].as_str().unwrap_or("").trim().to_owned();
+        if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
+            return Err("Название профиля: от 1 до 100 символов".into());
+        }
+        if self
+            .profiles
+            .iter()
+            .any(|p| Some(p.key.as_str()) != key && p.name.to_lowercase() == name.to_lowercase())
+        {
+            return Err("Профиль с таким названием уже существует".into());
+        }
+        value["name"] = name.clone().into();
+        let mut json = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+        if json.len() > 1_000_000 {
+            json = value.to_string();
+            if json.len() > 1_000_000 {
+                return Err("Профиль больше 1 МБ".into());
+            }
+        }
+        let id = match key {
+            Some(key) => key.to_owned(),
+            None => (1..)
+                .map(|i| format!("profile-{i}"))
+                .find(|key| !self.profiles.iter().any(|p| p.key == *key))
+                .unwrap(),
+        };
+        let profile = Profile {
+            key: id.clone(),
+            name,
+            json,
+        };
+        if key.is_some() {
+            let dest = self
+                .profiles
+                .iter_mut()
+                .find(|p| p.key == id)
+                .ok_or("Профиль не найден")?;
+            *dest = profile;
+        } else {
+            self.profiles.push(profile);
+        }
+        Ok(id)
+    }
+
+    pub fn remove_profile(&mut self, key: &str) -> Result<(), String> {
+        if key == self.profile {
+            return Err("Сначала выберите другой профиль".into());
+        }
+        let index = self
+            .profiles
+            .iter()
+            .position(|p| p.key == key)
+            .ok_or("Профиль не найден")?;
+        self.profiles.remove(index);
+        Ok(())
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        let file = path()?;
+        fs::create_dir_all(file.parent().unwrap())?;
+        let temporary = file.with_extension("tmp");
+        fs::write(&temporary, protect(&serde_json::to_vec(self)?, true)?)?;
+        unsafe {
+            if MoveFileExW(
+                wide(&temporary).as_ptr(),
+                wide(&file).as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+}
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "V2DPI";
+
+fn startup_command() -> Result<Vec<u16>, String> {
+    let mut cmd = std::ffi::OsString::from("\"");
+    cmd.push(env::current_exe().map_err(|e| e.to_string())?);
+    cmd.push("\" --background");
+    Ok(wide(cmd))
+}
+
+pub fn autostart() -> Result<bool, String> {
+    let expected = startup_command()?;
+    let key = wide(RUN_KEY);
+    let name = wide(RUN_VALUE);
+    let mut size = 0;
+    unsafe {
+        let err = RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut size,
+        );
+        if err == ERROR_FILE_NOT_FOUND {
+            return Ok(false);
+        }
+        if err != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(err as i32).to_string());
+        }
+        if size as usize != expected.len() * 2 {
+            return Ok(false);
+        }
+        let mut actual = vec![0u16; expected.len()];
+        let err = RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            ptr::null_mut(),
+            actual.as_mut_ptr().cast(),
+            &mut size,
+        );
+        if err == ERROR_FILE_NOT_FOUND {
+            return Ok(false);
+        }
+        if err != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(err as i32).to_string());
+        }
+        Ok(actual == expected)
+    }
+}
+
+pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    let command = startup_command()?;
+    let mut key = ptr::null_mut();
+    unsafe {
+        let err = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            wide(RUN_KEY).as_ptr(),
+            0,
+            ptr::null(),
+            0,
+            KEY_SET_VALUE,
+            ptr::null(),
+            &mut key,
+            ptr::null_mut(),
+        );
+        if err != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(err as i32).to_string());
+        }
+        let name = wide(RUN_VALUE);
+        let err = if enabled {
+            RegSetValueExW(
+                key,
+                name.as_ptr(),
+                0,
+                REG_SZ,
+                command.as_ptr().cast(),
+                (command.len() * 2) as u32,
+            )
+        } else {
+            RegDeleteValueW(key, name.as_ptr())
+        };
+        RegCloseKey(key);
+        if err == ERROR_SUCCESS || (!enabled && err == ERROR_FILE_NOT_FOUND) {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(err as i32).to_string())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_settings_round_trip_through_current_user_dpapi() {
+        let data = br#"{"servers":[{"name":"test","uri":"vless://test-only"}]}"#;
+        let encrypted = protect(data, true).unwrap();
+        assert!(!encrypted.windows(8).any(|w| w == b"vless://"));
+        assert_eq!(protect(&encrypted, false).unwrap(), data);
+    }
+
+    #[test]
+    fn earlier_windows_settings_keep_the_server_and_selected_policy() {
+        let data = br#"{"servers":[{"name":"test","uri":"vless://fixture"}],"selected":0,"profile":"youtube-vless.json"}"#;
+        let settings = Settings::from_data(data).unwrap();
+        assert_eq!(settings.selected, Some(0));
+        assert_eq!(settings.servers[0].name, "test");
+        assert_eq!(
+            settings.current_profile().name,
+            "githubassets → VLESS — YouTube VLESS"
+        );
+        assert_eq!(settings.profiles.len(), 8);
+        assert_eq!(settings.port, 49956);
+        assert!(!settings.enabled);
+    }
+
+    #[test]
+    fn profile_copies_are_independent_and_survive_restart() {
+        let mut settings = Settings::default();
+        let id = settings.duplicate_profile("default.json").unwrap();
+        let mut value: Value =
+            serde_json::from_str(&settings.profiles.last().unwrap().json).unwrap();
+        assert_eq!(value["name"], "По умолчанию (2)");
+        value["name"] = "Для работы".into();
+        value["fastRetry"] = true.into();
+        settings
+            .save_profile(Some(&id), &value.to_string())
+            .unwrap();
+        assert_eq!(settings.current_profile().name, "По умолчанию");
+        assert!(settings.save_profile(None, &value.to_string()).is_err());
+        assert!(settings.remove_profile("default.json").is_err());
+        settings.profile = id;
+        settings.port = 49163;
+        settings.enabled = true;
+        let restored = Settings::from_data(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert_eq!(restored.current_profile().name, "Для работы");
+        assert_eq!(restored.port, 49163);
+        assert!(restored.enabled);
+        assert_eq!(
+            serde_json::from_str::<Value>(&restored.current_profile().json).unwrap(),
+            value
+        );
+    }
+
+    #[test]
+    fn startup_command_quotes_the_application_and_requests_background_mode() {
+        let command = startup_command().unwrap();
+        let text = String::from_utf16(&command[..command.len() - 1]).unwrap();
+        assert!(text.starts_with('"'));
+        assert!(text.ends_with("\" --background"));
+    }
+
+    #[test]
+    fn catalog_snapshots_can_be_copied_and_renamed_independently_of_engine_support() {
+        let mut settings = Settings::default();
+        let copy = settings
+            .duplicate_profile("youtube-autocache.json")
+            .unwrap();
+        settings.rename_profile(&copy, "Копия автокэша").unwrap();
+        let p = settings.profiles.iter().find(|p| p.key == copy).unwrap();
+        let value: Value = serde_json::from_str(&p.json).unwrap();
+        assert_eq!(value["name"], p.name);
+        assert_eq!(value["youtubeStartupRetry"], true);
+        settings.remove_profile(&copy).unwrap();
+        assert_eq!(settings.profiles.len(), 8);
+    }
+}
