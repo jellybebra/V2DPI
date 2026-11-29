@@ -183,19 +183,12 @@ impl Desktop {
     }
     fn poll(&mut self) {
         self.model.poll();
-        if !self.exiting {
-            self.updater.poll();
-        }
-    }
-
-    fn install_update(&mut self, ctx: &Context) {
-        match self.updater.install() {
-            Ok(()) => {
-                self.exit();
-                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(true));
-                ctx.request_repaint_of(ViewportId::ROOT);
-            }
-            Err(error) => self.updater.status = error,
+        if !self.exiting && self.updater.poll() {
+            self.exit();
+            // A secondary viewport can hide the root HWND via ShowWindow. Wake
+            // the actual Win32 window so eframe finishes shutdown after the worker.
+            self.settings = false;
+            self.tray.open();
         }
     }
 
@@ -301,6 +294,17 @@ impl Desktop {
                         });
                 });
         }
+        if self.updater.download_failed {
+            ui.add_space(8.);
+            ui.add(
+                Label::new(
+                    RichText::new(&self.updater.status)
+                        .small()
+                        .color(ui.visuals().error_fg_color),
+                )
+                .wrap(),
+            );
+        }
         if let Some(msg) = &self.model.notice {
             ui.add_space(8.);
             ui.add(
@@ -342,10 +346,19 @@ impl Desktop {
                         self.open(ctx, dest);
                     }
                 }
-                if self.updater.available().is_some()
-                    && menu_row(ui, "Перезапустить и обновить").clicked()
-                {
-                    self.install_update(ui.ctx());
+                if let Some(version) = self.updater.available() {
+                    let caption = if self.updater.downloading {
+                        format!("Загрузка {version}…")
+                    } else {
+                        format!("Обновить до {version}")
+                    };
+                    if ui
+                        .add_enabled_ui(!self.updater.working(), |ui| menu_row(ui, &caption))
+                        .inner
+                        .clicked()
+                    {
+                        self.updater.download();
+                    }
                 }
                 if menu_row(ui, "Выйти").clicked() {
                     self.exit();

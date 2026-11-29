@@ -138,7 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let model else { return .terminateNow }
         updates.stopChecking()
         model.shutdown {
-            self.updates.installOnQuit()
+            self.updates.finishRequestedRestart()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -256,9 +256,14 @@ struct ProxyPanel: View {
                 Button(action: manageSettings) {
                     Text("Настройки…").frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Button(action: updates.activate) {
-                    Text(updates.title).frame(maxWidth: .infinity, alignment: .leading)
-                }.disabled(updates.busy)
+                if let version = updates.availableVersion {
+                    Button(action: updates.activate) {
+                        HStack(spacing: 6) {
+                            if updates.downloading { ProgressView().controlSize(.small) }
+                            Text(updates.downloading ? "Загрузка и проверка \(version)…" : "Обновить до \(version)")
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.disabled(updates.downloading)
+                }
                 Button { NSApp.terminate(nil) } label: {
                     Text("Выйти").frame(maxWidth: .infinity, alignment: .leading)
                 }

@@ -416,6 +416,49 @@ struct LifecycleTests {
         print("PASS: editable configuration preserves routing, DNS, DPI, lists and rejects unknown fields")
     }
 
+    @MainActor
+    static func checkUpdateRequiresClick() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = root.appendingPathComponent("V2DPI.app")
+        let bin = app.appendingPathComponent("Contents/MacOS")
+        let cli = bin.appendingPathComponent("v2dpi-update")
+        let calls = bin.appendingPathComponent("calls")
+        try files.createDirectory(at: bin, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let info = ["CFBundleIdentifier": "com.jellybebra.zapret-cudy", "CFBundleShortVersionString": "0.1.1"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: app.appendingPathComponent("Contents/Info.plist"))
+        let script = """
+        #!/bin/sh
+        echo "$1" >> "${0%/*}/calls"
+        case "$1" in
+          check) echo 0.1.2 ;;
+          download) exec /bin/sleep 30 ;;
+        esac
+        """
+        try script.write(to: cli, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        let updates = AppUpdates(app: app)
+        updates.start()
+        for _ in 0..<200 where updates.availableVersion == nil { try await Task.sleep(for: .milliseconds(25)) }
+        let backgroundCalls = try String(contentsOf: calls, encoding: .utf8)
+        precondition(updates.availableVersion == "0.1.2" && backgroundCalls == "check\n")
+        updates.activate()
+        for _ in 0..<200 {
+            if (try? String(contentsOf: calls, encoding: .utf8)) == "check\ndownload\n" { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let explicitCalls = try String(contentsOf: calls, encoding: .utf8)
+        precondition(explicitCalls == "check\ndownload\n")
+        updates.stopChecking()
+        updates.finishRequestedRestart()
+        for _ in 0..<200 where updates.downloading { try await Task.sleep(for: .milliseconds(25)) }
+        let stillInstalled = try StagedAppUpdate.metadata(at: app)
+        precondition(!updates.downloading && stillInstalled["CFBundleShortVersionString"] as? String == "0.1.1")
+        print("PASS: background checks only metadata; explicit click starts download; quitting cancels it")
+    }
+
     static func checkAppUpdate() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -445,6 +488,7 @@ struct LifecycleTests {
 
     static func main() async throws {
         try checkAppUpdate()
+        try await checkUpdateRequiresClick()
         try checkEditableConfiguration()
         try await checkCompleteConfigurationSwitching()
         // Policy lists exceed ordinary status replies. Reading them must retain

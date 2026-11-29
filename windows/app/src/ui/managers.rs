@@ -670,15 +670,18 @@ impl Desktop {
         separator(ui);
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("Версия {}", crate::update::VERSION));
-            if self.updater.available().is_some() {
-                if ui.button("Перезапустить и обновить").clicked() {
-                    self.install_update(ui.ctx());
+            if let Some(version) = self.updater.available() {
+                if ui
+                    .add_enabled(
+                        !self.updater.working(),
+                        Button::new(format!("Обновить до {version}")),
+                    )
+                    .clicked()
+                {
+                    self.updater.download();
                 }
             } else if ui
-                .add_enabled(
-                    !self.updater.checking(),
-                    Button::new("Проверить обновления"),
-                )
+                .add_enabled(!self.updater.working(), Button::new("Проверить обновления"))
                 .clicked()
             {
                 self.updater.check();

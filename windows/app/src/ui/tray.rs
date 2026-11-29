@@ -281,6 +281,11 @@ impl Tray {
         }
         Ok(())
     }
+    pub fn open(&self) {
+        unsafe {
+            PostMessageW(self.hwnd, reopen_message(), 0, 0);
+        }
+    }
     pub fn hide(&self) {
         unsafe {
             ShowWindow(self.hwnd, SW_HIDE);

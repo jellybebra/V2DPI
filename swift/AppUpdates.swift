@@ -98,54 +98,63 @@ private final class UpdateJob: @unchecked Sendable {
 
 @MainActor
 final class AppUpdates: ObservableObject {
-    @Published private(set) var title = "Проверить обновления…"
-    @Published private(set) var busy = false
-    private var ready: StagedAppUpdate?
+    @Published private(set) var availableVersion: String?
+    @Published private(set) var downloading = false
+    private let app: URL
     private var checking: UpdateJob?
+    private var download: UpdateJob?
+    private var requestedRestart: StagedAppUpdate?
     private var timer: Timer?
-    private var restarting = false
     private var stopping = false
 
+    init(app: URL = Bundle.main.bundleURL) { self.app = app }
+
     func start() {
-        check(manual: false)
+        check()
         timer = Timer.scheduledTimer(withTimeInterval: 6 * 60 * 60, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.check(manual: false) }
+            Task { @MainActor in self?.check() }
+        }
+    }
+
+    // A scheduled check reads signed release metadata only.
+    private func check() {
+        guard checking == nil, download == nil, !stopping else { return }
+        let updater = app.appendingPathComponent("Contents/MacOS/v2dpi-update")
+        let job = UpdateJob()
+        checking = job
+        Task {
+            let version = try? await Task.detached(priority: .utility) { try job.run(updater, ["check"]) }.value
+            guard checking === job else { return }
+            checking = nil
+            if !stopping, let version { availableVersion = version.isEmpty ? nil : version }
         }
     }
 
     func activate() {
-        if ready != nil {
-            restarting = true
-            NSApp.terminate(nil)
-        } else { check(manual: true) }
-    }
-
-    private func check(manual: Bool) {
-        guard checking == nil, ready == nil, !stopping else { return }
-        let app = Bundle.main.bundleURL
-        let updater = app.appendingPathComponent("Contents/MacOS/v2dpi-update")
+        guard let version = availableVersion, download == nil, !stopping else { return }
+        checking?.cancel()
+        checking = nil
         let job = UpdateJob()
-        checking = job
-        busy = true
-        title = "Проверка обновлений…"
+        let app = self.app
+        let updater = app.appendingPathComponent("Contents/MacOS/v2dpi-update")
+        download = job
+        downloading = true
         Task {
-            defer {
-                checking = nil
-                busy = false
-                title = ready.map { "Перезапустить и обновить до \($0.version)" } ?? "Проверить обновления…"
-            }
+            defer { download = nil; downloading = false }
             do {
-                let version = try await Task.detached(priority: .utility) { try job.run(updater, ["check"]) }.value
-                guard !stopping else { return }
-                if version.isEmpty {
-                    if manual { alert("Установлена актуальная версия V2DPI") }
-                    return
-                }
-                title = "Загрузка версии \(version)…"
                 let staged = try await Task.detached(priority: .utility) { try job.stage(version, app: app, updater: updater) }.value
-                if stopping { staged.discard() } else { ready = staged }
+                guard !stopping else { staged.discard(); return }
+                // No other main-thread event can intervene between recording the
+                // user's requested restart and initiating that termination.
+                requestedRestart = staged
+                NSApp.terminate(nil)
             } catch {
-                if manual && !stopping { alert(error.localizedDescription) }
+                if !stopping {
+                    alert(error.localizedDescription)
+                    // Refresh metadata in case this release was superseded.
+                    download = nil
+                    check()
+                }
             }
         }
     }
@@ -154,24 +163,21 @@ final class AppUpdates: ObservableObject {
         stopping = true
         timer?.invalidate()
         checking?.cancel()
+        download?.cancel()
     }
 
-    // Called after the network session and probes have stopped. A normal quit
-    // installs a prepared update without reopening the application.
-    func installOnQuit() {
-        guard let staged = ready else { return }
+    func finishRequestedRestart() {
+        guard let staged = requestedRestart else { return }
+        requestedRestart = nil
         defer { staged.discard() }
         do {
-            let app = Bundle.main.bundleURL
             try staged.install(over: app)
-            if restarting {
-                let open = Process()
-                open.executableURL = URL(fileURLWithPath: "/bin/sh")
-                open.arguments = ["-c",
-                    "i=0; while [ \"$i\" -lt 120 ]; do kill -0 \"$1\" 2>/dev/null || exec /usr/bin/open -n \"$2\"; /bin/sleep 0.25; i=$((i+1)); done",
-                    "V2DPI", String(ProcessInfo.processInfo.processIdentifier), app.path]
-                try open.run()
-            }
+            let open = Process()
+            open.executableURL = URL(fileURLWithPath: "/bin/sh")
+            open.arguments = ["-c",
+                "i=0; while [ \"$i\" -lt 120 ]; do kill -0 \"$1\" 2>/dev/null || exec /usr/bin/open -n \"$2\"; /bin/sleep 0.25; i=$((i+1)); done",
+                "V2DPI", String(ProcessInfo.processInfo.processIdentifier), app.path]
+            try open.run()
         } catch {
             alert("Не удалось завершить обновление. \(error.localizedDescription)")
         }

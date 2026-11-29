@@ -3,7 +3,7 @@ use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    sync::mpsc::{self, Receiver, TryRecvError},
     thread,
     time::{Duration, Instant},
 };
@@ -21,17 +21,18 @@ const RETRY: Duration = Duration::from_secs(30 * 60);
 pub struct Updater {
     receiver: Option<Receiver<Event>>,
     next_check: Instant,
-    ready: Option<Prepared>,
+    available: Option<String>,
+    pub downloading: bool,
+    pub download_failed: bool,
     pub status: String,
 }
 struct Prepared {
     install: PathBuf,
     stage: TempDir,
-    version: String,
 }
 enum Event {
-    Downloading(String),
-    Finished(Result<Option<Prepared>, String>),
+    Checked(Result<Option<String>, String>),
+    Staged(Result<Prepared, String>),
 }
 
 impl Default for Updater {
@@ -39,73 +40,106 @@ impl Default for Updater {
         Self {
             receiver: None,
             next_check: Instant::now(),
-            ready: None,
+            available: None,
+            downloading: false,
+            download_failed: false,
             status: String::new(),
         }
     }
 }
 
 impl Updater {
-    pub fn checking(&self) -> bool {
+    pub fn working(&self) -> bool {
         self.receiver.is_some()
     }
     pub fn available(&self) -> Option<&str> {
-        self.ready.as_ref().map(|p| p.version.as_str())
+        self.available.as_deref()
+    }
+
+    fn start(&mut self, task: impl FnOnce() -> Event + Send + 'static) {
+        let (tx, rx) = mpsc::channel();
+        match thread::Builder::new()
+            .name("V2DPI updates".into())
+            .spawn(move || {
+                let _ = tx.send(task());
+            }) {
+            Ok(_) => self.receiver = Some(rx),
+            Err(e) => self.failed(e.to_string()),
+        }
     }
 
     pub fn check(&mut self) {
-        if self.checking() || self.ready.is_some() {
+        if self.working() {
             return;
         }
-        let (tx, rx) = mpsc::channel();
-        self.receiver = Some(rx);
+        self.download_failed = false;
         self.status = "Проверка обновлений…".into();
-        if let Err(e) = thread::Builder::new()
-            .name("V2DPI updates".into())
-            .spawn(move || {
-                let result = prepare(&tx);
-                let _ = tx.send(Event::Finished(result));
-            })
-        {
-            self.finished(Err(e.to_string()));
-        }
+        self.start(|| Event::Checked(check_version()));
     }
 
-    fn finished(&mut self, result: Result<Option<Prepared>, String>) {
+    // The tray and Settings buttons are the only callers that can start a
+    // package download. Startup, the timer and normal exit only see metadata.
+    pub fn download(&mut self) {
+        if self.working() {
+            return;
+        }
+        let Some(version) = self.available.clone() else {
+            return;
+        };
+        self.download_failed = false;
+        self.downloading = true;
+        self.status = format!("Загрузка версии {version}…");
+        self.start(move || Event::Staged(prepare(&version)));
+    }
+
+    fn failed(&mut self, error: String) {
         self.receiver = None;
-        self.next_check = Instant::now() + if result.is_ok() { INTERVAL } else { RETRY };
-        match result {
-            Ok(Some(prepared)) => {
-                self.status = format!("Версия {} готова к установке", prepared.version);
-                self.ready = Some(prepared);
-            }
-            Ok(None) => self.status = "Установлена последняя версия".into(),
-            Err(error) => self.status = error,
-        }
+        self.download_failed = self.downloading;
+        self.downloading = false;
+        self.status = error;
+        self.next_check = Instant::now() + RETRY;
     }
 
-    pub fn poll(&mut self) {
-        if let Some(rx) = &self.receiver {
-            match rx.try_recv() {
-                Ok(Event::Downloading(version)) => self.status = format!("Загрузка {version}…"),
-                Ok(Event::Finished(result)) => self.finished(result),
-                Err(TryRecvError::Disconnected) => {
-                    self.finished(Err("Проверка обновлений прервана".into()))
+    // True means the user-requested update has launched its waiting installer.
+    pub fn poll(&mut self) -> bool {
+        let Some(rx) = &self.receiver else {
+            if Instant::now() >= self.next_check {
+                self.check();
+            }
+            return false;
+        };
+        let event = match rx.try_recv() {
+            Ok(event) => event,
+            Err(TryRecvError::Disconnected) => {
+                self.failed("Проверка обновления прервана".into());
+                return false;
+            }
+            Err(TryRecvError::Empty) => return false,
+        };
+        self.receiver = None;
+        match event {
+            Event::Checked(Ok(version)) => {
+                self.status = match &version {
+                    Some(v) => format!("Доступна версия {v}"),
+                    None => "Установлена последняя версия".into(),
+                };
+                self.available = version;
+                self.next_check = Instant::now() + INTERVAL;
+            }
+            Event::Checked(Err(e)) | Event::Staged(Err(e)) => self.failed(e),
+            Event::Staged(Ok(prepared)) => {
+                match installer(&prepared.install, prepared.stage.path()) {
+                    Ok(()) => {
+                        let _ = prepared.stage.keep();
+                        self.downloading = false;
+                        self.status = "Установка обновления…".into();
+                        return true;
+                    }
+                    Err(e) => self.failed(format!("Не удалось запустить установку. {e}")),
                 }
-                Err(TryRecvError::Empty) => {}
             }
-        } else if self.ready.is_none() && Instant::now() >= self.next_check {
-            self.check();
         }
-    }
-
-    // Start the installer before exiting; if process creation fails the UI stays open.
-    pub fn install(&mut self) -> Result<(), String> {
-        let prepared = self.ready.as_ref().ok_or("Обновление ещё не готово")?;
-        installer(&prepared.install, prepared.stage.path())
-            .map_err(|e| format!("Не удалось запустить установку. {e}"))?;
-        let _ = self.ready.take().unwrap().stage.keep();
-        Ok(())
+        false
     }
 }
 
@@ -142,15 +176,21 @@ fn helper(path: &Path, args: &[&std::ffi::OsStr]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-fn prepare(tx: &Sender<Event>) -> Result<Option<Prepared>, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let install = exe.parent().ok_or("Не удалось определить папку V2DPI")?;
-    let cli = install.join("v2dpi-update.exe");
+fn install_dir() -> Result<PathBuf, String> {
+    std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .parent()
+        .map(Path::to_owned)
+        .ok_or_else(|| "Не удалось определить папку V2DPI".into())
+}
+fn check_version() -> Result<Option<String>, String> {
+    let cli = install_dir()?.join("v2dpi-update.exe");
     let version = helper(&cli, &["check".as_ref()])?;
-    if version.is_empty() {
-        return Ok(None);
-    }
-    let _ = tx.send(Event::Downloading(version.clone()));
+    Ok((!version.is_empty()).then_some(version))
+}
+fn prepare(version: &str) -> Result<Prepared, String> {
+    let install = install_dir()?;
+    let cli = install.join("v2dpi-update.exe");
     let parent = install
         .parent()
         .ok_or("Распакуйте V2DPI в отдельную папку")?;
@@ -183,11 +223,7 @@ fn prepare(tx: &Sender<Event>) -> Result<Option<Prepared>, String> {
     if !stage.path().join("V2DPI/update-files.json").is_file() {
         return Err("Неполный пакет обновления".into());
     }
-    Ok(Some(Prepared {
-        install: install.to_owned(),
-        stage,
-        version,
-    }))
+    Ok(Prepared { install, stage })
 }
 
 fn installer(install: &Path, stage: &Path) -> io::Result<()> {
@@ -266,6 +302,25 @@ mod tests {
             eprintln!("{}", String::from_utf8_lossy(&output.stderr));
         }
         output.status.success()
+    }
+
+    #[test]
+    fn discovered_version_remains_an_offer_until_the_user_clicks() {
+        let (tx, rx) = mpsc::channel();
+        let mut updater = Updater {
+            receiver: Some(rx),
+            ..Default::default()
+        };
+        tx.send(Event::Checked(Ok(Some("0.1.2".into()))))
+            .ok()
+            .unwrap();
+        assert!(!updater.poll());
+        assert_eq!(updater.available(), Some("0.1.2"));
+        for _ in 0..3 {
+            assert!(!updater.poll());
+            assert!(!updater.downloading);
+            assert!(!updater.working());
+        }
     }
 
     #[test]
