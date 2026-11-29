@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $install = $env:V2DPI_UPDATE_INSTALL
 $stage = $env:V2DPI_UPDATE_STAGE
 $next = [IO.Path]::Combine($stage, 'V2DPI')
@@ -25,15 +26,18 @@ function Test-Package([string]$root) {
     }
     if (!$files.ContainsKey('V2DPI.exe') -or !$files.ContainsKey('v2dpi-update.exe')) { throw "Неполный пакет V2DPI." }
     $pending = [Collections.Generic.Stack[string]]::new()
-    $pending.Push($root)
+    # PowerShell expands 8.3 aliases in FullName (runner TEMP may use RUNNER~1).
+    # Construct each relative path from its directory entries, independent of that spelling.
+    $pending.Push('')
     while ($pending.Count) {
-        $dir = $pending.Pop()
+        $prefix = $pending.Pop()
+        $dir = [IO.Path]::Combine($root, $prefix)
         foreach ($item in (Get-ChildItem -LiteralPath $dir -Force)) {
-            $rel = $item.FullName.Substring($root.Length + 1).Replace('\','/')
+            $rel = if ($prefix) { $prefix + '/' + $item.Name } else { $item.Name }
             if ($item.Attributes -band $reparse) { throw "Пакет содержит ссылку: $rel" }
             if ($item.PSIsContainer) {
                 if (!$directories.ContainsKey($rel)) { throw "В папке приложения есть дополнительные данные: $rel" }
-                $pending.Push($item.FullName)
+                $pending.Push($rel)
             } elseif ($rel -ne 'update-files.json') {
                 if (!$files.ContainsKey($rel)) { throw "В папке приложения есть дополнительный файл: $rel" }
                 $hash = [Security.Cryptography.SHA256]::Create()
