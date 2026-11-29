@@ -70,7 +70,9 @@ writeFileSync(join(app, 'Contents/Info.plist'), `<?xml version="1.0" encoding="U
   <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>
 `);
-for (const path of [join(macos, 'zapret-local'), join(macos, 'v2dpi-update'), join(macos, 'zapret-helper'), join(bundledResources, 'engine/utunws')]) {
+// Signing the main executable seals its enclosing bundle. package-dmg signs
+// it after these nested binaries and the engine manifest are final.
+for (const path of [join(macos, 'v2dpi-update'), join(macos, 'zapret-helper'), join(bundledResources, 'engine/utunws')]) {
   run('/usr/bin/codesign', ['--force', '--sign', '-', path]);
 }
 run(process.execPath, [join(root, 'scripts/package-dmg.mjs'), '--target', target]);
