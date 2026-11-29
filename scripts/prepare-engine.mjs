@@ -48,9 +48,7 @@ for (const name of payloads) {
   chmodSync(join(destination, name), 0o644);
 }
 for (const name of lists) {
-  const source = name === 'cloudflare-ipv4.txt'
-    ? join(root, '../../configs/cudy-tr3000', name)
-    : name === 'strategies.json'
+  const source = name === 'cloudflare-ipv4.txt' || name === 'strategies.json'
     ? join(root, 'resources', name)
     : join(checkout, 'macos/Payload', name.startsWith('ipset-any') || name.startsWith('ipset-none') ? '' : 'default-lists', name);
   copyFileSync(source, join(destination, name));

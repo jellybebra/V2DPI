@@ -4,7 +4,7 @@ use super::*;
 use serde_json::{json, Value};
 use std::os::unix::process::CommandExt;
 
-const CLOUDFLARE: &str = include_str!("../../../../../configs/cudy-tr3000/cloudflare-ipv4.txt");
+const CLOUDFLARE: &str = include_str!("../../../resources/cloudflare-ipv4.txt");
 const CLOUDFRONT: &str = include_str!("../../../resources/cloudfront-ipv4.txt");
 pub(super) const MEDIA: &[&str] = &[
     "youtube.com",

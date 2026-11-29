@@ -19,7 +19,7 @@ def http3(proxy, resolver, host, path):
     from aioquic.h3.connection import H3_ALPN
     from aioquic.quic.configuration import QuicConfiguration
 
-    script = Path(__file__).resolve().parents[3] / "configs/cudy-tr3000/quic-probe.py"
+    script = Path(__file__).with_name("quic-probe.py")
     client = runpy.run_path(os.fspath(script))["Client"]
     records = subprocess.check_output(
         [

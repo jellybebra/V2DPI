@@ -32,9 +32,6 @@ jobs:
             arch: x86_64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
-    defaults:
-      run:
-        working-directory: apps/zapret-local
     env:
       MACOSX_DEPLOYMENT_TARGET: '14.0'
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -49,7 +46,7 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: apps/zapret-local/package-lock.json
+          cache-dependency-path: package-lock.json
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -74,8 +71,8 @@ jobs:
         run: npm ci
       - uses: actions/setup-go@v5
         with:
-          go-version-file: apps/zapret-local/dns/go.mod
-          cache-dependency-path: apps/zapret-local/dns/go.sum
+          go-version-file: dns/go.mod
+          cache-dependency-path: dns/go.sum
       - name: Prepare bundled engine and helper
         run: node scripts/prepare-release.mjs --target "$BUILD_TARGET"
       - name: Test direct DNS selector
@@ -86,9 +83,6 @@ jobs:
         run: cargo test --locked --package zapret-core --package zapret-helper
       - name: Test app lifecycle and helper timeouts
         run: node scripts/test-swift.mjs
-      - name: Test v2rayN routing priorities
-        working-directory: .
-        run: python3 -m unittest -v test_v2rayn_zapret.py
       - name: Check Rust diagnostics
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Build native app and sealed DMG
@@ -106,9 +100,10 @@ jobs:
         with:
           name: zapret-local-release-${{ matrix.target }}
           path: |
-            apps/zapret-local/.build/dist/*.dmg
-            apps/zapret-local/.build/dist/flowseal-source-*.tar.gz
-            apps/zapret-local/.build/dist/SHA256SUMS.txt
+            .build/dist/*.dmg
+            .build/dist/flowseal-source-*.tar.gz
+            .build/dist/SHA256SUMS.txt
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
 
