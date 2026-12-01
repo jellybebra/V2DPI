@@ -1,12 +1,14 @@
 #!/usr/bin/swift
 import AppKit
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
 let icons = root.appendingPathComponent("resources/icons")
 try FileManager.default.createDirectory(at: icons, withIntermediateDirectories: true)
 
-func render(size: Int, appIcon: Bool = false) throws -> Data {
+func render(size: Int, appIcon: Bool = false, white: Bool = false) throws -> Data {
     let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
         colorSpaceName: .deviceRGB, bytesPerRow: size * 4, bitsPerPixel: 32)!
@@ -26,17 +28,17 @@ func render(size: Int, appIcon: Bool = false) throws -> Data {
     bolt.close()
     bolt.transform(using: transform)
     if appIcon {
-        // Narrow white keyline remains readable on dark Finder backgrounds;
-        // all other pixels outside the mark stay transparent.
-        NSColor.white.setStroke()
+        // A contrasting outline keeps the transparent mark legible on either background.
+        (white ? NSColor.black : NSColor.white).setStroke()
         circle.lineWidth = 3.5 * CGFloat(size) / 32
         circle.stroke()
         bolt.lineWidth = 1.1 * CGFloat(size) / 32
         bolt.lineJoinStyle = .round
         bolt.stroke()
     }
-    NSColor.black.setStroke()
-    NSColor.black.setFill()
+    let ink = white ? NSColor.white : NSColor.black
+    ink.setStroke()
+    ink.setFill()
     circle.lineWidth = 2.5 * CGFloat(size) / 32
     circle.stroke()
     bolt.fill()
@@ -64,4 +66,17 @@ try task.run()
 task.waitUntilExit()
 guard task.terminationStatus == 0 else { fatalError("iconutil failed") }
 try FileManager.default.removeItem(at: iconset)
+let windows = root.appendingPathComponent("windows/app")
+let sizes = [16, 24, 32, 48, 128, 256]
+let icoURL = windows.appendingPathComponent("app.ico")
+guard let ico = CGImageDestinationCreateWithURL(icoURL as CFURL, UTType.ico.identifier as CFString, sizes.count, nil) else {
+    fatalError("Cannot create Windows app icon")
+}
+for size in sizes {
+    let png = try render(size: size, appIcon: true, white: true)
+    guard let image = NSBitmapImageRep(data: png)?.cgImage else { fatalError("Invalid rendered icon") }
+    CGImageDestinationAddImage(ico, image, nil)
+    if size == 128 { try png.write(to: windows.appendingPathComponent("app-128.png")) }
+}
+guard CGImageDestinationFinalize(ico) else { fatalError("Cannot write Windows app icon") }
 print("Generated transparent monochrome app and template tray icons.")
