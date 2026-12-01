@@ -27,6 +27,7 @@ impl Desktop {
             || ctx.input(|i| i.viewport().close_requested())
             || ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::W))
         {
+            chrome::reset(ctx);
             self.page = None;
             self.form = None;
             self.prompt = None;
@@ -36,6 +37,7 @@ impl Desktop {
             ctx.request_repaint_of(ViewportId::ROOT);
             return;
         }
+        chrome::apply(ctx, self.tray.hwnd, self.model.settings.theme);
         self.paste_subscription(ctx);
         let surface = ctx.style().visuals.extreme_bg_color;
         let width = (ctx.content_rect().width() * 0.42).round();
@@ -50,166 +52,224 @@ impl Desktop {
             .show(ctx, |ui| self.connection_panel(ui));
         let page = self.page.unwrap();
         CentralPanel::default()
-            .frame(Frame::central_panel(&ctx.style()).inner_margin(18))
+            .frame(Frame::new().fill(ctx.style().visuals.panel_fill))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                self.management_tabs(ui, page);
+                Frame::new()
+                    .inner_margin(Margin::symmetric(20, 14))
+                    .show(ui, |ui| {
+                        if page != Manager::Servers {
+                            ui.horizontal(|ui| {
+                                if page == Manager::Finder
+                                    && icon_button(ui, Icon::Back, "Назад к серверам").clicked()
+                                {
+                                    self.select_page(Manager::Servers);
+                                }
+                                ui.heading(strong(page.title(), 25.));
+                                if page == Manager::Profiles && self.editor.is_none() {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui
+                                            .add_enabled(
+                                                !self.model.show_busy(),
+                                                toolbar_button(
+                                                    Icon::Add,
+                                                    "Добавить профиль",
+                                                    false,
+                                                ),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.add_item(page);
+                                        }
+                                    });
+                                }
+                            });
+                            ui.add_space(if page == Manager::Settings { 17. } else { 4. });
+                        }
+                        if matches!(page, Manager::Servers | Manager::Profiles)
+                            && self.form.is_none()
+                            && self.editor.is_none()
+                        {
+                            if let Some(message) = self
+                                .error
+                                .as_ref()
+                                .filter(|e| e.0 == page)
+                                .map(|e| &e.1)
+                                .or(self.model.notice.as_ref())
+                            {
+                                TopBottomPanel::bottom("catalog-notice")
+                                    .frame(Frame::NONE)
+                                    .show_separator_line(false)
+                                    .show_inside(ui, |ui| {
+                                        ui.label(RichText::new(message).small().weak());
+                                    });
+                            }
+                        }
+                        match page {
+                            Manager::Servers => {
+                                self.server_list_header(ui);
+                                ScrollArea::vertical()
+                                    .id_salt("server-catalog")
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        self.list(ui, page);
+                                        if self.finder.show_results(ui, &mut self.model) {
+                                            self.select_page(Manager::Finder);
+                                        }
+                                    });
+                            }
+                            Manager::Finder => self.finder.show_options(ui, &mut self.model),
+                            Manager::Profiles => {
+                                ScrollArea::vertical()
+                                    .id_salt("profile-list")
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| self.list(ui, page));
+                            }
+                            Manager::Settings => {
+                                ScrollArea::vertical()
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        self.settings_page(ui);
+                                    });
+                            }
+                        }
+                    });
+            });
+        let sheet_width = ctx.content_rect().width() - width - 16.;
+        if page == Manager::Servers && self.form.is_some() {
+            Modal::new(Id::new("server-sheet"))
+                .frame(sheet_frame(&ctx.style()))
+                .show(ctx, |ui| {
+                    ui.set_width(sheet_width.min(440.) - 32.);
+                    self.server_form(ui);
+                    if let Some((Manager::Servers, error)) = &self.error {
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                    }
+                });
+        }
+        if page == Manager::Profiles && self.editor.is_some() {
+            Modal::new(Id::new("profile-sheet"))
+                .frame(sheet_frame(&ctx.style()))
+                .show(ctx, |ui| {
+                    ui.set_width(sheet_width.min(720.) - 32.);
+                    self.editor_page(ui, (ctx.content_rect().height() - 70.).min(480.));
+                });
+        }
+        self.confirmation(ctx, page);
+        self.priority_editor(ctx);
+        ctx.request_repaint_after(Duration::from_millis(200));
+    }
+
+    fn management_tabs(&mut self, ui: &mut Ui, page: Manager) {
+        TopBottomPanel::top("management-tabs")
+            .exact_height(54.)
+            .frame(
+                Frame::new()
+                    .fill(ui.visuals().extreme_bg_color)
+                    .inner_margin(Margin::symmetric(14, 0)),
+            )
+            .show_inside(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    ui.spacing_mut().button_padding = vec2(12., 4.);
                     let active = if page == Manager::Finder {
                         Manager::Servers
                     } else {
                         page
                     };
                     for tab in [Manager::Servers, Manager::Profiles, Manager::Settings] {
-                        if ui.selectable_label(active == tab, tab.title()).clicked() {
+                        let selected = active == tab;
+                        let color = if selected {
+                            ui.visuals().text_color()
+                        } else {
+                            ui.visuals().weak_text_color()
+                        };
+                        let button =
+                            Button::selectable(selected, strong(tab.title(), 14.).color(color))
+                                .min_size(vec2(0., 30.))
+                                .stroke(Stroke::NONE)
+                                .corner_radius(7.);
+                        if ui.add(button).clicked() {
                             self.select_page(tab);
                         }
                     }
                 });
-                ui.add_space(8.);
-                ui.separator();
-                ui.add_space(8.);
-                if page != Manager::Servers {
-                    ui.horizontal(|ui| {
-                        if page == Manager::Finder && ui.button("‹  Серверы").clicked() {
-                            self.select_page(Manager::Servers);
-                        }
-                        ui.heading(page.title());
-                        if page == Manager::Profiles && self.editor.is_none() {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .add_enabled(
-                                        !self.model.show_busy(),
-                                        Button::new("Добавить профиль"),
-                                    )
-                                    .clicked()
-                                {
-                                    self.add_item(page);
-                                }
-                            });
-                        }
-                    });
-                    ui.add_space(8.);
-                }
-                if matches!(page, Manager::Servers | Manager::Profiles) {
-                    if let Some(msg) = self
-                        .error
-                        .as_ref()
-                        .filter(|e| e.0 == page)
-                        .map(|e| &e.1)
-                        .or(self.model.notice.as_ref())
-                    {
-                        ui.small(msg);
-                    }
-                }
-                match page {
-                    Manager::Servers if self.form.is_some() => {
-                        ScrollArea::vertical().show(ui, |ui| self.server_form(ui));
-                    }
-                    Manager::Servers => {
-                        self.server_list_header(ui);
-                        ScrollArea::vertical()
-                            .id_salt("server-catalog")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                self.list(ui, page);
-                                if self.finder.show_results(ui, &mut self.model) {
-                                    self.select_page(Manager::Finder);
-                                }
-                            });
-                    }
-                    Manager::Finder => self.finder.show_options(ui, &mut self.model),
-                    Manager::Profiles if self.editor.is_some() => {
-                        let height = ui.available_height();
-                        ScrollArea::vertical()
-                            .id_salt("profile-page")
-                            .show(ui, |ui| self.editor_page(ui, height));
-                    }
-                    Manager::Profiles => {
-                        ScrollArea::vertical()
-                            .id_salt("profile-list")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| self.list(ui, page));
-                    }
-                    Manager::Settings => {
-                        ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                self.settings_page(ui);
-                            });
-                    }
-                }
             });
-        self.confirmation(ctx, page);
-        self.priority_editor(ctx);
-        ctx.request_repaint_after(Duration::from_millis(200));
     }
 
     fn connection_panel(&mut self, ui: &mut Ui) {
-        const DIAMETER: f32 = 144.;
-        let space = ((ui.available_height() - DIAMETER - 120.) * 0.5).max(0.);
-        ui.add_space(space);
-        ui.vertical_centered(|ui| {
-            let (rect, response) = ui.allocate_exact_size(vec2(DIAMETER, DIAMETER), Sense::click());
-            let center = rect.center();
-            let ink = ui.visuals().text_color();
-            let fill = ui.visuals().extreme_bg_color;
-            let on = self.model.enabled;
-            let label = if self.model.show_busy() {
-                "Подождите…"
-            } else if on {
-                "Отключить"
-            } else {
-                "Подключить"
-            };
-            response
-                .widget_info(|| WidgetInfo::labeled(WidgetType::Button, !self.model.busy, label));
-            let painter = ui.painter();
-            let accent = if on { accent(ui) } else { ink };
-            painter.circle_filled(
-                center,
-                72.,
-                fill.lerp_to_gamma(ink, if response.hovered() { 0.16 } else { 0.09 }),
-            );
-            painter.circle(
-                center,
-                66.,
-                fill,
-                Stroke::new(
-                    if on { 2.0_f32 } else { 1.0_f32 },
-                    if on {
-                        accent
-                    } else {
-                        fill.lerp_to_gamma(ink, 0.2)
-                    },
-                ),
-            );
-            let origin = center - vec2(0., 10.);
-            let arc = (0..=32)
-                .map(|i| {
-                    let t = -std::f32::consts::FRAC_PI_4
-                        + i as f32 * std::f32::consts::TAU * 0.75 / 32.;
-                    origin + vec2(t.cos(), t.sin()) * 12.
-                })
-                .collect();
-            painter.add(Shape::line(arc, Stroke::new(2.5_f32, accent)));
-            painter.line_segment(
-                [origin - vec2(0., 15.), origin - vec2(0., 1.)],
-                Stroke::new(2.5_f32, accent),
-            );
-            painter.text(
-                center + vec2(0., 20.),
-                Align2::CENTER_CENTER,
-                label,
-                FontId::proportional(13.),
-                ink,
-            );
-            if response.clicked() && !self.model.busy {
-                self.model.toggle(self.hwnd());
-            }
-        });
-        ui.add_space(space);
+        TopBottomPanel::bottom("connection-pickers")
+            .frame(Frame::NONE)
+            .show_separator_line(false)
+            .show_inside(ui, |ui| self.connection_pickers(ui));
+        let rect =
+            Rect::from_center_size(ui.available_rect_before_wrap().center(), Vec2::splat(144.));
+        let response = ui.interact(rect, ui.id().with("power"), Sense::click());
+        let center = rect.center();
+        let ink = ui.visuals().text_color();
+        let fill = ui.visuals().extreme_bg_color;
+        let on = self.model.enabled;
+        let label = if self.model.show_busy() {
+            "Подождите…"
+        } else if on {
+            "Отключить"
+        } else {
+            "Подключить"
+        };
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, !self.model.busy, label));
+        let painter = ui.painter();
+        let accent = if on { accent(ui) } else { ink };
+        painter.circle_filled(
+            center,
+            72.,
+            fill.lerp_to_gamma(ink, if response.hovered() { 0.16 } else { 0.09 }),
+        );
+        painter.circle(
+            center,
+            66.,
+            fill,
+            Stroke::new(
+                if on { 2.0_f32 } else { 1.0_f32 },
+                if on {
+                    accent
+                } else {
+                    fill.lerp_to_gamma(ink, 0.2)
+                },
+            ),
+        );
+        let origin = center - vec2(0., 10.);
+        if self.model.show_busy() {
+            Spinner::new()
+                .size(28.)
+                .paint_at(ui, Rect::from_center_size(origin, Vec2::splat(28.)));
+        } else {
+            draw(ui, Icon::Power, origin, 32., accent);
+        }
+        if response.has_focus() {
+            painter.circle_stroke(center, 72., Stroke::new(2., accent));
+        }
+        painter.text(
+            center + vec2(0., 21.),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::new(13., FontFamily::Name("Semibold".into())),
+            ink,
+        );
+        if response.clicked() && !self.model.busy {
+            self.model.toggle(self.hwnd());
+        }
+    }
+
+    fn connection_pickers(&mut self, ui: &mut Ui) {
         ui.add_enabled_ui(!self.model.show_busy(), |ui| {
             lock_during_switch(ui, self.model.busy);
+            ui.spacing_mut().interact_size.y = 28.;
+            let surface = ui.visuals().extreme_bg_color;
+            let ink = ui.visuals().text_color();
+            let field = &mut ui.visuals_mut().widgets.inactive;
+            field.weak_bg_fill = surface.lerp_to_gamma(ink, 0.09);
+            field.bg_stroke = Stroke::new(1., surface.lerp_to_gamma(ink, 0.26));
             let settings = &self.model.settings;
             let selected = settings.selected.filter(|_| !settings.cascade.enabled);
             let name = if settings.cascade.enabled {
@@ -222,10 +282,11 @@ impl Desktop {
             selection_caption(ui, "Сервер", self.model.switching_server());
             let mut choice = None;
             ui.add_enabled_ui(!settings.servers.is_empty(), |ui| {
-                ComboBox::from_id_salt("connection-server")
+                let combo = ComboBox::from_id_salt("connection-server")
+                    .icon(picker_chevron)
                     .width(ui.available_width())
                     .truncate()
-                    .selected_text(name)
+                    .selected_text(RichText::new(name).color(Color32::TRANSPARENT))
                     .show_ui(ui, |ui| {
                         if ui
                             .add_enabled(
@@ -237,19 +298,45 @@ impl Desktop {
                             choice = Some(None);
                         }
                         for (i, server) in settings.servers.iter().enumerate() {
-                            if ui
-                                .selectable_label(selected == Some(i), &server.name)
-                                .clicked()
-                            {
+                            let selected = selected == Some(i);
+                            let button = Button::selectable(
+                                selected,
+                                RichText::new(&server.name).color(Color32::TRANSPARENT),
+                            )
+                            .truncate()
+                            .min_size(vec2(ui.available_width(), 26.));
+                            let option = ui.add(button);
+                            catalog_name(
+                                ui,
+                                &server.name,
+                                option.rect.shrink2(vec2(ui.spacing().button_padding.x, 0.)),
+                                selected,
+                                1,
+                            );
+                            if option.clicked() {
                                 choice = Some(Some(i));
                             }
                         }
                     });
+                let rect = combo
+                    .response
+                    .rect
+                    .shrink2(vec2(ui.spacing().button_padding.x, 0.));
+                catalog_name(
+                    ui,
+                    name,
+                    rect.with_max_x(
+                        rect.right() - ui.spacing().icon_width - ui.spacing().icon_spacing,
+                    ),
+                    false,
+                    1,
+                );
             });
             ui.add_space(6.);
             selection_caption(ui, "Профиль", self.model.switching_profile());
             let mut key = settings.profile.clone();
             ComboBox::from_id_salt("connection-profile")
+                .icon(picker_chevron)
                 .width(ui.available_width())
                 .truncate()
                 .selected_text(
@@ -277,19 +364,14 @@ impl Desktop {
 
     fn server_list_header(&mut self, ui: &mut Ui) {
         let count = self.model.settings.servers.len();
-        let compact = ui.available_width() < 550.;
+        let compact = ui.available_width() < 495.;
         ui.horizontal(|ui| {
-            ui.heading("Серверы");
+            ui.heading(strong("Серверы", 25.));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let add = if compact {
-                    "+"
-                } else {
-                    "Добавить сервер"
-                };
                 if ui
                     .add_enabled(
                         !(self.model.show_busy() || self.model.downloading()),
-                        Button::new(add),
+                        toolbar_button(Icon::Add, "Добавить сервер", compact),
                     )
                     .on_hover_text("Добавить сервер")
                     .clicked()
@@ -299,7 +381,7 @@ impl Desktop {
                 if ui
                     .add_enabled(
                         !self.model.busy && !self.model.checking && count > 0,
-                        Button::new("Проверить"),
+                        toolbar_button(Icon::Pulse, "Проверить", compact),
                     )
                     .clicked()
                 {
@@ -308,26 +390,35 @@ impl Desktop {
                 if ui
                     .add_enabled(
                         count >= 2 && !self.model.show_busy(),
-                        Button::new(if compact { "↕" } else { "Приоритет" }),
+                        toolbar_button(Icon::Priority, "Приоритет", compact),
                     )
                     .on_hover_text("Приоритет автопереключения")
                     .clicked()
                 {
                     let settings = &self.model.settings;
+                    self.error = None;
                     self.priority_draft = Some(
                         settings
                             .priority_indices()
                             .into_iter()
                             .map(|i| {
                                 let s = &settings.servers[i];
-                                (s.uri.clone(), s.name.clone())
+                                PriorityServer {
+                                    uri: s.uri.clone(),
+                                    name: s.name.clone(),
+                                    subscription_host: s
+                                        .subscription
+                                        .as_deref()
+                                        .map(v2dpi_windows_network::subscription_host)
+                                        .unwrap_or_default(),
+                                }
                             })
                             .collect(),
                     );
                 }
             });
         });
-        ui.add_space(8.);
+        ui.add_space(1.);
     }
 
     fn add_item(&mut self, m: Manager) {
@@ -365,6 +456,94 @@ impl Desktop {
             Err(e) => self.error = Some((Manager::Profiles, e)),
         }
     }
+    fn recommended_profiles(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label(strong("Рекомендуемые", 16.));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        !self.model.checking_catalog(),
+                        Button::new("Обновить").frame(false),
+                    )
+                    .clicked()
+                {
+                    self.model.refresh_catalog();
+                }
+            });
+        });
+        if let Some(message) = &self.model.catalog_status {
+            ui.weak(message);
+        }
+        let mut choice = None;
+        let mut copy = None;
+        ui.add_enabled_ui(!self.model.show_busy(), |ui| {
+            lock_during_switch(ui, self.model.busy);
+            ui.spacing_mut().item_spacing.y = 0.;
+            for entry in &self.model.catalog.profiles {
+                let key = entry.key();
+                let selected = self.model.settings.profile == key;
+                ui.push_id(&key, |ui| {
+                    let row = ui
+                        .allocate_ui_with_layout(
+                            vec2(ui.available_width(), 50.),
+                            Layout::right_to_left(Align::Center),
+                            |ui| {
+                                let more = icon_button(ui, Icon::More, "Действия с профилем");
+                                Popup::menu(&more).show(|ui| {
+                                    if ui.button("Создать копию").clicked() {
+                                        copy = Some(key.clone());
+                                        ui.close();
+                                    }
+                                });
+                                if selected
+                                    && !self.model.uses_latest(entry)
+                                    && ui.button("Обновить профиль").clicked()
+                                {
+                                    choice = Some(key.clone());
+                                }
+                                let (rect, response) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 50.),
+                                    Sense::click(),
+                                );
+                                response.widget_info(|| {
+                                    WidgetInfo::selected(
+                                        WidgetType::SelectableLabel,
+                                        ui.is_enabled(),
+                                        selected,
+                                        entry.name(),
+                                    )
+                                });
+                                hover(ui, &response);
+                                catalog_tile(ui, rect, Icon::Profiles, selected);
+                                let label = rect.with_min_x(rect.left() + 40.);
+                                catalog_name(ui, entry.name(), label, true, 2);
+                                if response.clicked() && !selected {
+                                    choice = Some(key.clone());
+                                }
+                            },
+                        )
+                        .response
+                        .rect;
+                    ui.painter().hline(
+                        row.left() + 40. ..=row.right(),
+                        row.bottom(),
+                        ui.visuals().widgets.noninteractive.bg_stroke,
+                    );
+                });
+            }
+        });
+        if let Some(key) = choice {
+            self.model.choose_profile(&key, self.hwnd());
+        }
+        if let Some(key) = copy {
+            self.error = self
+                .model
+                .copy_recommended(&key)
+                .err()
+                .map(|e| (Manager::Profiles, e));
+        }
+    }
+
     fn list(&mut self, ui: &mut Ui, m: Manager) {
         let servers = m == Manager::Servers;
         let count = if servers {
@@ -380,67 +559,34 @@ impl Desktop {
         }
         let mut indices: Vec<_> = (0..count).collect();
         if !servers {
-            ui.horizontal(|ui| {
-                ui.strong("Рекомендуемые");
-                if ui
-                    .add_enabled(!self.model.checking_catalog(), Button::new("Обновить"))
-                    .clicked()
-                {
-                    self.model.refresh_catalog();
-                }
-                if let Some(message) = &self.model.catalog_status {
-                    ui.weak(message);
-                }
-            });
-            let mut choice = None;
-            let mut copy = None;
-            for entry in &self.model.catalog.profiles {
-                let key = entry.key();
-                let selected = self.model.settings.profile == key;
-                ui.horizontal(|ui| {
-                    let response = ui.selectable_label(selected, entry.name());
-                    if response.clicked()
-                        || (selected
-                            && !self.model.uses_latest(entry)
-                            && ui.button("Обновить профиль").clicked())
-                    {
-                        choice = Some(key.clone());
-                    }
-                    ui.menu_button("⋯", |ui| {
-                        if ui.button("Создать копию").clicked() {
-                            copy = Some(key);
-                            ui.close();
-                        }
-                    });
-                });
-            }
-            if let Some(key) = choice {
-                self.model.choose_profile(&key, self.hwnd());
-            }
-            if let Some(key) = copy {
-                self.error = self.model.copy_recommended(&key).err().map(|e| (m, e));
-            }
+            self.recommended_profiles(ui);
             indices.retain(|&i| {
                 !self
                     .model
                     .is_recommended(&self.model.settings.profiles[i].key)
             });
             if !indices.is_empty() {
-                ui.separator();
-                ui.strong("Мои профили");
+                ui.add_space(10.);
+                ui.label(strong("Мои профили", 16.));
             }
         }
         if indices.is_empty() {
             return;
         }
         let settings = &self.model.settings;
-        let active = if servers && settings.cascade.enabled {
-            self.model
+        let mut priority_ranks = Vec::new();
+        let mut active = None;
+        if servers && settings.cascade.enabled {
+            let priority = settings.priority_indices();
+            active = self
+                .model
                 .priority_index
-                .and_then(|rank| settings.priority_indices().get(rank).copied())
-        } else {
-            None
-        };
+                .and_then(|rank| priority.get(rank).copied());
+            priority_ranks.resize(priority.len(), 0);
+            for (rank, index) in priority.into_iter().enumerate() {
+                priority_ranks[index] = rank;
+            }
+        }
         if servers {
             indices.sort_by_key(|&i| settings.servers[i].subscription.as_deref());
         }
@@ -468,9 +614,7 @@ impl Desktop {
                                     let name = v2dpi_windows_network::subscription_host(&url);
                                     let state_id = ui.make_persistent_id(("subscription", &url));
                                     expanded = group_header(ui, state_id, &name, |ui| {
-                                        if ui
-                                            .button("↻")
-                                            .on_hover_text("Обновить подписку")
+                                        if icon_button(ui, Icon::Refresh, "Обновить подписку")
                                             .clicked()
                                         {
                                             self.error = self
@@ -480,11 +624,17 @@ impl Desktop {
                                                 .map(|e| (m, e));
                                         }
                                         if ui
-                                            .add_enabled(
+                                            .add_enabled_ui(
                                                 !self.model.busy && !self.model.checking,
-                                                Button::new("Пинг"),
+                                                |ui| {
+                                                    icon_button(
+                                                        ui,
+                                                        Icon::Pulse,
+                                                        "Проверить серверы подписки",
+                                                    )
+                                                },
                                             )
-                                            .on_hover_text("Проверить серверы подписки")
+                                            .inner
                                             .clicked()
                                         {
                                             self.model.check_servers(Some(&url));
@@ -514,7 +664,7 @@ impl Desktop {
                                 self.model.settings.profile == p.key,
                             )
                         };
-                        let row_height = if servers { 44. } else { 50. };
+                        let row_height = 50.;
                         let (mut r, row_response) = ui.allocate_exact_size(
                             vec2(ui.available_width(), row_height),
                             Sense::hover(),
@@ -523,92 +673,77 @@ impl Desktop {
                             draw_group_guide(ui, r);
                             r.min.x += f32::from(GROUP_INDENT);
                         }
-                        {
-                            let tile = Rect::from_center_size(
-                                pos2(r.left() + 15., r.center().y),
-                                vec2(30., 30.),
-                            );
-                            ui.painter().rect_filled(
-                                tile,
-                                7.,
-                                ui.visuals()
-                                    .extreme_bg_color
-                                    .lerp_to_gamma(ui.visuals().text_color(), 0.09),
-                            );
-                            let (icon, color) = if selected {
-                                (Icon::Check, accent(ui))
+                        catalog_tile(
+                            ui,
+                            r,
+                            if servers {
+                                Icon::Server
                             } else {
-                                (
-                                    if servers {
-                                        Icon::Server
-                                    } else {
-                                        Icon::Profiles
-                                    },
-                                    ui.visuals().weak_text_color(),
-                                )
-                            };
-                            draw(ui, icon, tile.center(), 16., color);
-                        }
+                                Icon::Profiles
+                            },
+                            selected,
+                        );
                         let start = r.right() - (2. * 24. + 6.);
+                        let mut name_right = start - 8.;
+                        if servers {
+                            let mut status = ui.new_child(
+                                UiBuilder::new()
+                                    .id_salt(("server-status", i))
+                                    .max_rect(r.with_min_x(r.left() + 38.).with_max_x(name_right))
+                                    .layout(Layout::right_to_left(Align::Center)),
+                            );
+                            status.spacing_mut().item_spacing.x = 6.;
+                            match self.model.probe(i) {
+                                Probe::Success(ms) => {
+                                    status.label(RichText::new(format!("{ms} мс")).size(12.));
+                                }
+                                Probe::Checking => {
+                                    status
+                                        .add(Spinner::new().size(14.))
+                                        .on_hover_text("Проверка…");
+                                }
+                                Probe::Failure(reason) => {
+                                    let (bounds, tip) = status
+                                        .allocate_exact_size(Vec2::splat(16.), Sense::hover());
+                                    let color = status.visuals().warn_fg_color;
+                                    draw(&status, Icon::Warning, bounds.center(), 16., color);
+                                    tip.on_hover_text(reason);
+                                }
+                                Probe::None => {}
+                            }
+                            if let Some(rank) = priority_ranks.get(i) {
+                                let role = if *rank == 0 {
+                                    "Основной".into()
+                                } else {
+                                    format!("Резерв {rank}")
+                                };
+                                status.label(RichText::new(role).size(12.).weak());
+                            }
+                            name_right = status.available_rect_before_wrap().right();
+                        }
                         let name_rect = Rect::from_min_max(
                             pos2(r.left() + 38., r.top()),
-                            pos2(start - if servers { 80. } else { 8. }, r.bottom()),
+                            pos2(name_right, r.bottom()),
                         );
-                        // Long profile names may occupy the second line of the 44-point row.
-                        let family = if servers && selected {
-                            FontFamily::Name("Semibold".into())
+                        let title_rect = if servers {
+                            name_rect.with_max_y(r.center().y + 3.)
                         } else {
-                            FontFamily::Proportional
+                            name_rect
                         };
-                        let mut job = egui::text::LayoutJob::simple_singleline(
-                            name.clone(),
-                            FontId::new(13., family),
-                            ui.visuals().text_color(),
-                        );
-                        job.wrap = egui::text::TextWrapping {
-                            max_width: name_rect.width().max(1.),
-                            max_rows: if servers { 1 } else { 2 },
-                            ..Default::default()
-                        };
-                        let galley = ui.painter().layout_job(job);
-                        ui.painter().galley(
-                            pos2(
-                                name_rect.left(),
-                                if servers {
-                                    name_rect.top() + 4.
-                                } else {
-                                    name_rect.center().y - galley.size().y / 2.
-                                },
-                            ),
-                            galley,
-                            ui.visuals().text_color(),
-                        );
+                        catalog_name(ui, &name, title_rect, true, if servers { 1 } else { 2 });
                         if servers {
                             let color = ui.visuals().weak_text_color();
-                            if let Ok(host) = v2dpi_windows_network::server_host(
+                            if let Ok(endpoint) = v2dpi_windows_network::server_endpoint(
                                 &self.model.settings.servers[i].uri,
                             ) {
                                 ui.painter().with_clip_rect(name_rect).text(
                                     pos2(name_rect.left(), r.center().y + 1.),
                                     Align2::LEFT_TOP,
-                                    host,
-                                    FontId::monospace(11.),
+                                    endpoint,
+                                    FontId::monospace(12.),
                                     color,
                                 );
                             }
-                            let status = match self.model.probe(i) {
-                                Probe::Success(ms) => format!("{ms} мс"),
-                                Probe::Checking => "Проверка…".into(),
-                                Probe::Failure(_) => "Ошибка".into(),
-                                Probe::None => String::new(),
-                            };
-                            ui.painter().text(
-                                pos2(start - 8., r.center().y),
-                                Align2::RIGHT_CENTER,
-                                status,
-                                FontId::proportional(11.),
-                                color,
-                            );
                         }
                         let mut label_area = name_rect;
                         if servers {
@@ -833,11 +968,14 @@ impl Desktop {
                 save = ui
                     .add_enabled(
                         !self.model.busy,
-                        Button::new(if subscription {
-                            "Загрузить подписку"
-                        } else {
-                            "Сохранить"
-                        }),
+                        accent_button(
+                            ui,
+                            if subscription {
+                                "Загрузить подписку"
+                            } else {
+                                "Сохранить"
+                            },
+                        ),
                     )
                     .clicked()
                     || ui.input(|i| i.key_pressed(Key::Enter));
@@ -887,7 +1025,7 @@ impl Desktop {
             ui.label(strong(title, 15.));
             match prompt {
                 Prompt::Server(_, name) | Prompt::Profile(_, name) => {
-                    ui.label(name.as_str());
+                    server_label(ui, name, vec2(ui.available_width(), 24.), false);
                 }
                 Prompt::Rename(_, name) => {
                     ui.add(
@@ -939,97 +1077,213 @@ impl Desktop {
         };
         let mut save = false;
         let mut cancel = false;
-        let modal = Modal::new(Id::new("server-priority")).show(ctx, |ui| {
-            ui.set_width(300.);
-            ui.heading("Приоритет автопереключения");
-            let mut moved = None;
-            ScrollArea::vertical().max_height(280.).show(ui, |ui| {
-                for (i, (_, name)) in draft.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.weak((i + 1).to_string());
-                        ui.add_sized(
-                            [ui.available_width() - 76., 24.],
-                            Label::new(name).truncate(),
-                        );
-                        if ui
-                            .add_enabled(i > 0, Button::new("↑"))
-                            .on_hover_text("Выше")
-                            .clicked()
-                        {
-                            moved = Some((i, i - 1));
+        let frame = sheet_frame(&ctx.style());
+        let content_size = vec2(440., 320.).min(ctx.content_rect().size() - Vec2::splat(16.))
+            - frame.total_margin().sum();
+        let modal = Modal::new(Id::new("server-priority"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(content_size.x);
+                ui.set_height(content_size.y);
+                ui.spacing_mut().item_spacing.y = 12.;
+                ui.label(strong("Приоритет автопереключения", 14.));
+                TopBottomPanel::bottom("priority-actions")
+                    .frame(Frame::NONE)
+                    .show_separator_line(false)
+                    .show_inside(ui, |ui| {
+                        if let Some((Manager::Servers, error)) = &self.error {
+                            ui.colored_label(ui.visuals().error_fg_color, error);
                         }
-                        if ui
-                            .add_enabled(i + 1 < draft.len(), Button::new("↓"))
-                            .on_hover_text("Ниже")
-                            .clicked()
-                        {
-                            moved = Some((i, i + 1));
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), 24.),
+                            Layout::right_to_left(Align::Center),
+                            |ui| {
+                                save = ui
+                                    .add_enabled(!self.model.busy, accent_button(ui, "Сохранить"))
+                                    .clicked();
+                                cancel = ui.button("Отмена").clicked();
+                            },
+                        );
+                    });
+                let mut moved = None;
+                ui.spacing_mut().item_spacing.y = 0.;
+                ScrollArea::vertical()
+                    .id_salt("priority-servers")
+                    .show(ui, |ui| {
+                        for (i, server) in draft.iter().enumerate() {
+                            let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 24.));
+                            let id = ui.make_persistent_id(&server.uri);
+                            let row = ui
+                                .interact(rect, id, Sense::click_and_drag())
+                                .on_hover_cursor(CursorIcon::Grab)
+                                .on_hover_text(
+                                    "Перетащите строку или измените приоритет клавишами ↑ и ↓.",
+                                );
+                            row.widget_info(|| {
+                                WidgetInfo::labeled(
+                                    WidgetType::Button,
+                                    ui.is_enabled(),
+                                    format!(
+                                        "{}. {}. Изменить приоритет: ↑ или ↓",
+                                        i + 1,
+                                        server.name
+                                    ),
+                                )
+                            });
+                            hover(ui, &row);
+                            let line = rect.shrink2(vec2(8., 0.));
+                            let ink = ui.visuals().weak_text_color();
+                            let number = ui.painter().text(
+                                line.left_center(),
+                                Align2::LEFT_CENTER,
+                                (i + 1).to_string(),
+                                FontId::monospace(11.),
+                                ink,
+                            );
+                            let host = WidgetText::from(
+                                RichText::new(&server.subscription_host)
+                                    .size(11.)
+                                    .color(ink),
+                            )
+                            .into_galley(
+                                ui,
+                                Some(TextWrapMode::Truncate),
+                                line.width() * 0.4,
+                                TextStyle::Small,
+                            );
+                            let host_pos = pos2(
+                                line.right() - host.size().x,
+                                line.center().y - host.size().y / 2.,
+                            );
+                            let label = line
+                                .with_min_x(number.right() + 10.)
+                                .with_max_x(host_pos.x - 6.);
+                            catalog_name(ui, &server.name, label, false, 1);
+                            ui.painter().galley(host_pos, host, ink);
+                            if i + 1 < draft.len() {
+                                ui.painter().hline(
+                                    line.x_range(),
+                                    rect.bottom(),
+                                    ui.visuals().widgets.noninteractive.bg_stroke,
+                                );
+                            }
+
+                            if row.clicked() {
+                                row.request_focus();
+                            }
+                            if row.has_focus() {
+                                ui.memory_mut(|m| {
+                                    m.set_focus_lock_filter(
+                                        id,
+                                        EventFilter {
+                                            vertical_arrows: true,
+                                            ..Default::default()
+                                        },
+                                    )
+                                });
+                                if ui.input_mut(|input| {
+                                    input.consume_key(Modifiers::NONE, Key::ArrowUp)
+                                }) && i > 0
+                                {
+                                    moved = Some((i, i - 1));
+                                }
+                                if ui.input_mut(|input| {
+                                    input.consume_key(Modifiers::NONE, Key::ArrowDown)
+                                }) && i + 1 < draft.len()
+                                {
+                                    moved = Some((i, i + 1));
+                                }
+                            }
+                            row.dnd_set_drag_payload(i);
+                            if let Some(source) = row.dnd_hover_payload::<usize>() {
+                                let after = ui.input(|input| {
+                                    input
+                                        .pointer
+                                        .hover_pos()
+                                        .is_some_and(|p| p.y >= rect.center().y)
+                                });
+                                let insertion = i + usize::from(after);
+                                let destination = insertion - usize::from(*source < insertion);
+                                if *source != destination && *source < draft.len() {
+                                    let y = if after { rect.bottom() } else { rect.top() };
+                                    ui.painter().hline(line.x_range(), y, (2., accent(ui)));
+                                    row.scroll_to_me(None);
+                                    if row.dnd_release_payload::<usize>().is_some() {
+                                        moved = Some((*source, destination));
+                                    }
+                                }
+                            }
                         }
                     });
+                if let Some((from, to)) = moved {
+                    let server = draft.remove(from);
+                    draft.insert(to, server);
                 }
             });
-            if let Some((a, b)) = moved {
-                draft.swap(a, b);
-            }
-            ui.horizontal(|ui| {
-                cancel = ui.button("Отмена").clicked();
-                save = ui
-                    .add_enabled(!self.model.busy, Button::new("Сохранить"))
-                    .clicked();
-            });
-        });
         if save {
-            let order = draft.iter().map(|(uri, _)| uri.clone()).collect::<Vec<_>>();
+            let order = draft
+                .iter()
+                .map(|server| server.uri.clone())
+                .collect::<Vec<_>>();
             self.error = self
                 .model
                 .set_priority(&order)
                 .err()
                 .map(|e| (Manager::Servers, e));
         }
-        if save || cancel || modal.should_close() {
+        if (save && self.error.is_none()) || cancel || modal.should_close() {
             self.priority_draft = None;
         }
     }
 
     fn settings_page(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().item_spacing.y = if self
-            .error
-            .as_ref()
-            .is_some_and(|e| e.0 == Manager::Settings)
-            || self.model.notice.is_some()
-        {
-            8.
-        } else {
-            14.
-        };
+        ui.spacing_mut().item_spacing.y = 12.;
+        ui.label(strong("Оформление", 15.));
         ui.horizontal(|ui| {
             ui.label("Тема");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                for (choice, name) in [
-                    (AppTheme::Dark, "Тёмная"),
-                    (AppTheme::Light, "Светлая"),
-                    (AppTheme::System, "Системная"),
-                ] {
-                    let selected = self.model.settings.theme == choice;
-                    let ink = ui.visuals().text_color();
-                    let surface = ui.visuals().extreme_bg_color;
-                    let button = Button::selectable(
-                        selected,
-                        RichText::new(name).color(if selected { surface } else { ink }),
-                    )
-                    .fill(if selected {
-                        ink
-                    } else {
-                        ui.visuals().faint_bg_color
-                    });
-                    if ui.add_enabled(!self.model.show_busy(), button).clicked() && !self.model.busy
-                    {
-                        match self.model.set_theme(choice) {
-                            Ok(()) => ui.ctx().set_theme(choice.preference()),
-                            Err(e) => self.error = Some((Manager::Settings, e)),
+                let ink = ui.visuals().text_color();
+                let surface = ui.visuals().extreme_bg_color;
+                Frame::new()
+                    .fill(ui.visuals().selection.bg_fill)
+                    .corner_radius(7.)
+                    .inner_margin(3)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.;
+                        ui.spacing_mut().button_padding = vec2(9., 3.);
+                        for (choice, name) in [
+                            (AppTheme::Dark, "Тёмная"),
+                            (AppTheme::Light, "Светлая"),
+                            (AppTheme::System, "Системная"),
+                        ] {
+                            let selected = self.model.settings.theme == choice;
+                            let text = RichText::new(name).size(12.).color(if selected {
+                                surface
+                            } else {
+                                ink
+                            });
+                            let button = Button::selectable(selected, text)
+                                .fill(if selected { ink } else { Color32::TRANSPARENT })
+                                .stroke(Stroke::NONE)
+                                .corner_radius(5.)
+                                .min_size(vec2(0., 25.));
+                            let response = ui.add_enabled(!self.model.show_busy(), button);
+                            if response.has_focus() {
+                                ui.painter().rect_stroke(
+                                    response.rect,
+                                    5.,
+                                    (1.5, accent(ui)),
+                                    StrokeKind::Inside,
+                                );
+                            }
+                            if response.clicked() && !self.model.busy {
+                                match self.model.set_theme(choice) {
+                                    Ok(()) => ui.ctx().set_theme(choice.preference()),
+                                    Err(e) => self.error = Some((Manager::Settings, e)),
+                                }
+                            }
                         }
-                    }
-                }
+                    });
             });
         });
         ui.horizontal(|ui| {
@@ -1102,8 +1356,17 @@ impl Desktop {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(!self.model.show_busy(), |ui| {
                     lock_during_switch(ui, self.model.busy);
-                    Frame::group(ui.style())
-                        .inner_margin(Margin::symmetric(6, 2))
+                    let field_id = ui.make_persistent_id("settings-port");
+                    let border = if ui.memory(|m| m.has_focus(field_id)) {
+                        Stroke::new(1., accent(ui))
+                    } else {
+                        ui.visuals().widgets.inactive.bg_stroke
+                    };
+                    Frame::new()
+                        .fill(ui.visuals().extreme_bg_color)
+                        .corner_radius(6.)
+                        .stroke(border)
+                        .inner_margin(Margin::symmetric(7, 1))
                         .show(ui, |ui| {
                             ui.allocate_ui_with_layout(
                                 vec2(90., 24.),
@@ -1111,6 +1374,8 @@ impl Desktop {
                                 |ui| {
                                     let edit = ui.add(
                                         TextEdit::singleline(&mut self.port)
+                                            .id(field_id)
+                                            .font(FontId::monospace(13.))
                                             .desired_width(60.)
                                             .frame(false)
                                             .char_limit(5),
@@ -1172,13 +1437,33 @@ impl Desktop {
         separator(ui);
         ui.horizontal(|ui| {
             ui.label("Обновления");
-            ui.weak(crate::update::VERSION);
+            ui.label(
+                RichText::new(crate::update::VERSION)
+                    .monospace()
+                    .small()
+                    .weak(),
+            );
+            if !self.updater.status.is_empty()
+                && !self.updater.working()
+                && self.updater.status != "Установлена последняя версия"
+                && !self.updater.status.starts_with("Доступна версия ")
+            {
+                let status = icon_button(ui, Icon::Info, &self.updater.status);
+                Popup::menu(&status).show(|ui| {
+                    ui.set_max_width(280.);
+                    ui.add(Label::new(&self.updater.status).selectable(true).wrap());
+                });
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some(version) = self.updater.available() {
                     if ui
                         .add_enabled(
                             !self.updater.working(),
-                            Button::new(format!("Обновить до {version}")),
+                            Button::new(if self.updater.downloading {
+                                "Загрузка…".to_owned()
+                            } else {
+                                format!("Обновить до {version}")
+                            }),
                         )
                         .clicked()
                     {
@@ -1204,16 +1489,6 @@ impl Desktop {
                         self.updater.check();
                     }
                 }
-                if !self.updater.status.is_empty()
-                    && !self.updater.working()
-                    && self.updater.status != "Установлена последняя версия"
-                {
-                    let status = ui.small_button("ⓘ").on_hover_text(&self.updater.status);
-                    Popup::menu(&status).show(|ui| {
-                        ui.set_max_width(280.);
-                        ui.label(&self.updater.status);
-                    });
-                }
             });
         });
     }
@@ -1230,7 +1505,7 @@ impl Desktop {
                 .small()
                 .weak(),
         );
-        let available = height - if editor.error.is_some() { 74. } else { 40. };
+        let available = height - if editor.error.is_some() { 130. } else { 100. };
         Frame::new()
             .fill(ui.visuals().extreme_bg_color)
             .stroke(ui.visuals().widgets.inactive.bg_stroke)
@@ -1281,7 +1556,7 @@ impl Desktop {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .add_enabled(!self.model.busy, Button::new("Применить"))
+                    .add_enabled(!self.model.busy, accent_button(ui, "Применить"))
                     .clicked()
                 {
                     match self.model.save_profile(&editor.key, &editor.json, hwnd) {

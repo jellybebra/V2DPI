@@ -81,7 +81,7 @@ fn legacy_profile(key: &str) -> Option<&'static str> {
             "../legacy-profiles/youtube-skip-local-caches.json"
         )),
         "youtube-3ggl-direct.json" => {
-            Some(include_str!("../../../profiles/youtube-3ggl-direct.json"))
+            Some(include_str!("../legacy-profiles/youtube-3ggl-direct.json"))
         }
         "all-except-ru-vless.json" => {
             Some(include_str!("../../../profiles/all-except-ru-vless.json"))

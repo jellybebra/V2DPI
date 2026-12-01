@@ -14,6 +14,7 @@ pub(crate) fn builtin(path: &Path) -> Result<Value> {
     }
     let data = match path.file_name().and_then(|s| s.to_str()) {
         Some("youtube-3ggl-direct.json") => profile!("youtube-3ggl-direct"),
+        Some("discord-vless.json") => profile!("discord-vless"),
         Some("all-vless.json") => profile!("all-vless"),
         Some("all-except-ru-vless.json") => profile!("all-except-ru-vless"),
         _ => bail!("Этот профиль не поддерживается в Windows"),
@@ -80,8 +81,9 @@ mod tests {
     #[cfg(windows)]
     use std::path::PathBuf;
 
-    const PROFILES: [&str; 3] = [
+    const PROFILES: [&str; 4] = [
         "all-vless.json",
+        "discord-vless.json",
         "youtube-3ggl-direct.json",
         "all-except-ru-vless.json",
     ];
@@ -96,9 +98,86 @@ mod tests {
             assert_eq!(config["route"]["final"], profile["routing"]["final"]);
             assert_eq!(config["outbounds"][1]["server_port"], 49222);
             let args = winws_args(&profile, 17).unwrap();
-            assert_eq!(args.is_empty(), name != "youtube-3ggl-direct.json");
+            assert_eq!(
+                args.is_empty(),
+                matches!(name, "all-vless.json" | "all-except-ru-vless.json")
+            );
             assert!(!args.join(" ").contains("[списки]"));
         }
+    }
+
+    #[test]
+    fn discord_dynamic_udp_uses_a_process_route_and_a_protocol_scoped_strategy() {
+        let profile = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
+        let config = sing_config(&profile, 49880, 49222, 49223).unwrap();
+        let rules = config["route"]["rules"].as_array().unwrap();
+        let (position, discord) = rules
+            .iter()
+            .enumerate()
+            .find(|(_, rule)| {
+                rule["process_name"]
+                    .as_array()
+                    .is_some_and(|names| names.iter().any(|name| name == "Discord.exe"))
+            })
+            .unwrap();
+        assert_eq!(discord["network"], "udp");
+        assert_eq!(discord["outbound"], "dpi");
+        assert!(discord.get("port").is_none() && discord.get("port_range").is_none());
+        assert!(rules[..position]
+            .iter()
+            .any(|rule| rule["ip_is_private"] == true && rule["outbound"] == "direct"));
+
+        let args = winws_args(&profile, 17).unwrap();
+        let strategy = args
+            .split(|arg| arg == "--new")
+            .find(|section| section.iter().any(|arg| arg == "--filter-udp=*"))
+            .unwrap();
+        assert!(strategy.iter().any(|arg| arg == "--filter-l7=discord,stun"));
+    }
+
+    #[test]
+    fn discord_vless_variant_keeps_the_rest_of_the_base_policy() {
+        let mut base = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
+        let mut variant = builtin(Path::new("discord-vless.json")).unwrap();
+        assert_ne!(base["name"], variant["name"]);
+        variant["name"] = base["name"].clone();
+        let rules = variant["routing"]["rules"].as_array_mut().unwrap();
+        let process_index = rules
+            .iter()
+            .position(|r| r.get("process_name").is_some())
+            .unwrap();
+        let process = rules.remove(process_index);
+        assert!(rules[..process_index]
+            .iter()
+            .any(|r| r["ip_is_private"] == true));
+        assert_eq!(process["outbound"], "vless");
+        assert_eq!(process["network"], json!(["tcp", "udp"]));
+        let domains = rules.remove(
+            rules
+                .iter()
+                .position(|r| {
+                    r["domain_suffix"]
+                        .as_array()
+                        .is_some_and(|domains| domains.contains(&json!("discord.media")))
+                        && r["outbound"] == "vless"
+                })
+                .unwrap(),
+        );
+        assert!(domains["domain_suffix"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("discord.gg")));
+
+        let base_rules = base["routing"]["rules"].as_array_mut().unwrap();
+        let index = base_rules
+            .iter()
+            .position(|r| r.get("process_name").is_some())
+            .unwrap();
+        assert_eq!(
+            base_rules.remove(index)["process_name"],
+            process["process_name"]
+        );
+        assert_eq!(variant, base);
     }
 
     #[test]

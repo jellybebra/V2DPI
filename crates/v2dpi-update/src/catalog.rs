@@ -50,6 +50,7 @@ pub fn bundled() -> Catalog {
             .expect("catalog revision"),
         profiles: vec![
             entry!("youtube-3ggl-direct"),
+            entry!("discord-vless"),
             entry!("all-except-ru-vless"),
             entry!("all-vless"),
         ],

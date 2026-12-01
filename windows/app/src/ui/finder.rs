@@ -109,16 +109,17 @@ impl Finder {
         let id = ui.make_persistent_id("free-servers");
         let mut started = false;
         let mut expanded = group_header(ui, id, "Бесплатные серверы", |ui| {
+            let (icon, label) = if running {
+                (widgets::Icon::Stop, "Остановить поиск")
+            } else {
+                (widgets::Icon::Play, "Начать поиск")
+            };
             if ui
-                .add_enabled(
+                .add_enabled_ui(
                     running || self.options.sources.active().next().is_some(),
-                    Button::new(if running { "■" } else { "▶" }),
+                    |ui| icon_button(ui, icon, label),
                 )
-                .on_hover_text(if running {
-                    "Остановить поиск"
-                } else {
-                    "Начать поиск"
-                })
+                .inner
                 .clicked()
             {
                 if running {
@@ -129,7 +130,7 @@ impl Finder {
                     started = true;
                 }
             }
-            open_options = ui.button("⚙").on_hover_text("Параметры поиска").clicked();
+            open_options = icon_button(ui, widgets::Icon::Sliders, "Параметры поиска").clicked();
         });
         if started {
             expanded = true;
@@ -152,36 +153,41 @@ impl Finder {
 
     pub fn show_options(&mut self, ui: &mut Ui, model: &mut Model) {
         let running = self.job.is_some();
-        ui.add_enabled_ui(!running, |ui| {
-            let height = (ui.available_height() - 70.).max(60.);
-            ScrollArea::vertical()
-                .id_salt("finder-options")
-                .max_height(height)
-                .show(ui, |ui| {
+        TopBottomPanel::bottom("finder-save")
+            .frame(Frame::new().inner_margin(Margin {
+                top: 12,
+                ..Margin::ZERO
+            }))
+            .show_separator_line(false)
+            .show_inside(ui, |ui| {
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 28.),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        if ui.add_enabled(!running, Button::new("Сохранить")).clicked() {
+                            self.message = match model.save_finder(&self.options) {
+                                Ok(()) => "Настройки сохранены".into(),
+                                Err(e) => e,
+                            };
+                        }
+                        if running {
+                            ui.small("Остановите поиск, чтобы изменить настройки.");
+                        }
+                    },
+                );
+            });
+        ScrollArea::vertical()
+            .id_salt("finder-options")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 10.;
+                ui.add_enabled_ui(!running, |ui| {
                     self.sources(ui, 180.);
-                    ui.add_space(6.);
-                    ui.separator();
+                    separator(ui);
                     self.subscription(ui);
                 });
-            ui.add_space(6.);
-            ui.separator();
-            ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), 26.),
-                Layout::right_to_left(Align::Center),
-                |ui| {
-                    if ui.button("Сохранить").clicked() {
-                        self.message = match model.save_finder(&self.options) {
-                            Ok(()) => "Настройки сохранены".into(),
-                            Err(e) => e,
-                        };
-                    }
-                },
-            );
-        });
-        if running {
-            ui.weak("Остановите поиск, чтобы изменить настройки.");
-        }
-        self.messages(ui);
+                self.messages(ui);
+            });
     }
 
     fn messages(&self, ui: &mut Ui) {
@@ -193,8 +199,13 @@ impl Finder {
         }
     }
     fn sources(&mut self, ui: &mut Ui, height: f32) {
-        ui.strong("Подписки и VLESS-ссылки");
-        Frame::group(ui.style()).show(ui, |ui| {
+        ui.label(strong("Подписки и VLESS-ссылки", 15.));
+        let source_box = Frame::new()
+            .fill(ui.visuals().extreme_bg_color)
+            .stroke(ui.visuals().widgets.inactive.bg_stroke)
+            .inner_margin(6)
+            .corner_radius(6.);
+        source_box.show(ui, |ui| {
             ScrollArea::vertical()
                 .id_salt("finder-source-text")
                 .max_height(height)
@@ -210,8 +221,13 @@ impl Finder {
                     }
                 });
         });
-        ui.weak("Одна ссылка на строку. Чтобы отключить ссылку, поставьте # в начале строки.");
-        ui.add_space(6.);
+        ui.label(
+            RichText::new(
+                "Одна ссылка на строку. Чтобы отключить ссылку, поставьте # в начале строки.",
+            )
+            .small()
+            .weak(),
+        );
         ui.add(
             TextEdit::singleline(&mut self.options.countries)
                 .desired_width(f32::INFINITY)
@@ -316,7 +332,12 @@ impl Finder {
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 176.).max(80.);
                 ui.allocate_ui_with_layout(vec2(width, 38.), Layout::top_down(Align::Min), |ui| {
-                    ui.add(Label::new(RichText::new(&server.name).strong()).truncate());
+                    server_label(
+                        ui,
+                        &server.name,
+                        vec2(width, ui.text_style_height(&TextStyle::Body)),
+                        true,
+                    );
                     let mut detail = format!(
                         "{} · {} · {} мс",
                         server.country, server.exit_ip, server.latency_ms

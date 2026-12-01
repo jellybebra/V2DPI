@@ -70,6 +70,12 @@ pub fn server_host(uri: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+pub fn server_endpoint(uri: &str) -> Result<String, String> {
+    parse_link(uri)
+        .map(|p| p.node.endpoint_label())
+        .map_err(|e| e.to_string())
+}
+
 pub fn server_label(uri: &str) -> Result<String, String> {
     parse_link(uri).map(|p| p.name).map_err(|e| e.to_string())
 }

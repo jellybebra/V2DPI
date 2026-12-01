@@ -1,7 +1,9 @@
+use super::flags::{self, Flag};
 use crate::wide;
 use eframe::egui;
 use std::{
     cell::{Cell, RefCell},
+    collections::{hash_map::Entry, HashMap},
     io,
     mem::size_of,
     os::windows::io::{FromRawHandle, OwnedHandle},
@@ -12,14 +14,16 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, POINT, RECT},
     Graphics::Gdi::{
-        ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        ClientToScreen, CreateDIBSection, DeleteObject, GetMonitorInfoW, MonitorFromPoint,
+        BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST,
     },
     System::{
         LibraryLoader::GetModuleHandleW,
         Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD},
         Threading::CreateMutexW,
     },
-    UI::{Shell::*, WindowsAndMessaging::*},
+    UI::{HiDpi::GetDpiForWindow, Shell::*, WindowsAndMessaging::*},
 };
 
 #[derive(Clone, PartialEq)]
@@ -35,6 +39,65 @@ struct SelectionMenu {
     selected: Option<Choice>,
 }
 
+// A native popup owns its item strings, but only borrows its bitmaps.
+struct MenuBitmap(HBITMAP);
+
+impl MenuBitmap {
+    fn new(flags: &[Flag], dpi: u32) -> io::Result<Self> {
+        let scale = dpi.max(96) as usize;
+        let width = 20 * scale / 96;
+        let height = 15 * scale / 96;
+        let gap = 2 * scale / 96;
+        let strip = (width + gap) * flags.len() - gap;
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: strip as i32,
+                biHeight: -(height as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        unsafe {
+            let mut bits = std::ptr::null_mut();
+            let bitmap = CreateDIBSection(
+                std::ptr::null_mut(),
+                &info,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            );
+            if bitmap.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let pixels = std::slice::from_raw_parts_mut(bits.cast::<[u8; 4]>(), strip * height);
+            pixels.fill([0; 4]);
+            for (i, flag) in flags.iter().enumerate() {
+                for y in 0..height {
+                    for x in 0..width {
+                        let [r, g, b, a] = flag.pixel(x, y, width, height);
+                        let premul = |v| (v as u16 * a as u16 / 255) as u8;
+                        pixels[y * strip + i * (width + gap) + x] =
+                            [premul(b), premul(g), premul(r), a];
+                    }
+                }
+            }
+            Ok(Self(bitmap))
+        }
+    }
+}
+
+impl Drop for MenuBitmap {
+    fn drop(&mut self) {
+        unsafe {
+            DeleteObject(self.0);
+        }
+    }
+}
+
 impl SelectionMenu {
     fn track(&self, hwnd: HWND) -> io::Result<Option<Choice>> {
         unsafe {
@@ -42,9 +105,23 @@ impl SelectionMenu {
             if menu.is_null() {
                 return Err(io::Error::last_os_error());
             }
+            let mut bitmaps = HashMap::new();
+            let dpi = GetDpiForWindow(hwnd);
             let result = (|| {
                 for (index, (key, name)) in self.items.iter().enumerate() {
-                    let label = name.replace('&', "&&").replace(char::is_control, " ");
+                    let mut countries = Vec::new();
+                    let mut title = String::new();
+                    let mut start = 0;
+                    for (range, flag) in flags::in_text(name) {
+                        countries.push(flag);
+                        title.push_str(&name[start..range.start]);
+                        start = range.end;
+                    }
+                    title.push_str(&name[start..]);
+                    let label = title
+                        .trim()
+                        .replace('&', "&&")
+                        .replace(char::is_control, " ");
                     let flags = if Some(key) == self.selected.as_ref() {
                         MF_CHECKED
                     } else {
@@ -54,6 +131,24 @@ impl SelectionMenu {
                     let flags = flags | if disabled { MF_GRAYED } else { 0 };
                     if AppendMenuW(menu, MF_STRING | flags, index + 1, wide(label).as_ptr()) == 0 {
                         return Err(io::Error::last_os_error());
+                    }
+                    if !countries.is_empty() {
+                        let bitmap = match bitmaps.entry(countries) {
+                            Entry::Occupied(entry) => entry.into_mut(),
+                            Entry::Vacant(entry) => {
+                                let bitmap = MenuBitmap::new(entry.key(), dpi)?;
+                                entry.insert(bitmap)
+                            }
+                        };
+                        let info = MENUITEMINFOW {
+                            cbSize: size_of::<MENUITEMINFOW>() as u32,
+                            fMask: MIIM_BITMAP,
+                            hbmpItem: bitmap.0,
+                            ..Default::default()
+                        };
+                        if SetMenuItemInfoW(menu, index as u32, 1, &info) == 0 {
+                            return Err(io::Error::last_os_error());
+                        }
                     }
                 }
                 let params = TPMPARAMS {
@@ -367,6 +462,34 @@ impl Drop for Tray {
             KillTimer(self.hwnd, 185);
             icon(self.hwnd, NIM_DELETE);
             RemoveWindowSubclass(self.hwnd, Some(procedure), 1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Graphics::Gdi::{GetObjectW, DIBSECTION};
+
+    #[test]
+    fn native_menu_bitmap_scales_and_preserves_flag_colors() {
+        let flags: Vec<_> = flags::in_text("🇩🇪 🇫🇮").map(|(_, f)| f).collect();
+        let image = MenuBitmap::new(&flags, 192).unwrap();
+        let mut info = DIBSECTION::default();
+        unsafe {
+            let bytes = size_of::<DIBSECTION>() as i32;
+            assert_eq!(
+                GetObjectW(image.0, bytes, (&mut info as *mut DIBSECTION).cast()),
+                bytes
+            );
+            let bitmap = info.dsBm;
+            assert_eq!((bitmap.bmWidth, bitmap.bmHeight), (84, 30));
+            let pixels = std::slice::from_raw_parts(bitmap.bmBits.cast::<[u8; 4]>(), 84 * 30);
+            let band = pixels[84 * 15 + 5];
+            let cross = pixels[84 * 15 + 49];
+            assert!(band[2] > 200 && band[0] < 60);
+            assert!(cross[0] > cross[2] && cross[3] == 255);
+            assert_eq!(pixels[84 * 15 + 42], [0; 4]);
         }
     }
 }

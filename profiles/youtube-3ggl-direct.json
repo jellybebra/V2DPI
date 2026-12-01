@@ -160,6 +160,13 @@
     "--dpi-desync-fake-unknown-udp=[списки]/ACTIVE_DISCORD_UDP.bin",
     "--dpi-desync-repeats=4",
     "--new",
+    "--filter-udp=*",
+    "--filter-l7=discord,stun",
+    "--dpi-desync=fake",
+    "--dpi-desync-fake-discord=[списки]/ACTIVE_DISCORD_UDP.bin",
+    "--dpi-desync-fake-stun=[списки]/ACTIVE_DISCORD_UDP.bin",
+    "--dpi-desync-repeats=4",
+    "--new",
     "--filter-tcp=443",
     "--hostlist=[списки]/list-google.txt",
     "--ip-id=zero",
@@ -417,6 +424,24 @@
           "pin.it"
         ],
         "outbound": "direct"
+      },
+      {
+        "network": "udp",
+        "process_name": [
+          "Discord.exe",
+          "DiscordPTB.exe",
+          "DiscordCanary.exe",
+          "Discord",
+          "Discord Helper",
+          "Discord Helper (Renderer)",
+          "Discord PTB",
+          "Discord PTB Helper",
+          "Discord PTB Helper (Renderer)",
+          "Discord Canary",
+          "Discord Canary Helper",
+          "Discord Canary Helper (Renderer)"
+        ],
+        "outbound": "dpi"
       },
       {
         "network": "udp",

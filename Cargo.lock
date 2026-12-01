@@ -822,6 +822,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "egui-phosphor"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3b2838620355debaeb7fa3cc331a1d8ab77e6387d40e65686fa468c229dbf63"
+dependencies = [
+ "egui",
+]
+
+[[package]]
+name = "egui-probe"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15e4e0e99aeb685e65ff85d983d890a2bfa241f4f1d857af347b13a85801c24e"
+dependencies = [
+ "egui",
+]
+
+[[package]]
 name = "egui-winit"
 version = "0.33.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2970,6 +2988,8 @@ dependencies = [
  "arboard",
  "command-group",
  "eframe",
+ "egui-phosphor",
+ "egui-probe",
  "embed-resource",
  "raw-window-handle",
  "rfd",

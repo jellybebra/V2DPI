@@ -1,6 +1,6 @@
 //! Generate matching private SOCKS listeners, TCP relays and routing rules for both platforms.
 use crate::vless::Node;
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -58,16 +58,27 @@ impl PoolConfig {
         let mut sockets = Vec::new();
         let mut udp_sockets = Vec::new();
         let mut ports = Vec::new();
+        let mut conflicts = 0;
         while ports.len() < 1 + count * 2 {
             let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
             let address = socket.local_addr()?;
             if ports.len() % 2 == 1 {
                 match UdpSocket::bind(address) {
                     Ok(udp) => udp_sockets.push(udp),
-                    Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => continue,
-                    Err(e) => return Err(e.into()),
+                    Err(e) => {
+                        // On Windows a TCP ephemeral port can be inside a UDP-only
+                        // exclusion. Winsock reports WSAEACCES for that specific port.
+                        let unavailable = e.kind() == std::io::ErrorKind::AddrInUse
+                            || (cfg!(windows) && e.raw_os_error() == Some(10013));
+                        conflicts += 1;
+                        if unavailable && conflicts < 1024 {
+                            continue;
+                        }
+                        return Err(e).context("Не удалось зарезервировать общий порт TCP и UDP");
+                    }
                 }
             }
+            conflicts = 0;
             ports.push(address.port());
             sockets.push(socket);
         }

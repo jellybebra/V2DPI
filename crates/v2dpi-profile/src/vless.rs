@@ -323,6 +323,14 @@ pub struct Node {
 }
 
 impl Node {
+    pub fn endpoint_label(&self) -> String {
+        if self.host.contains(':') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+
     pub fn is_reality(&self) -> bool {
         self.security == "reality"
     }

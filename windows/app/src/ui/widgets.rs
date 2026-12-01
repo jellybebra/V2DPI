@@ -1,4 +1,4 @@
-use eframe::egui::{self, *};
+use eframe::egui::*;
 use serde::Deserialize;
 use std::{
     path::PathBuf,
@@ -70,6 +70,33 @@ pub fn accent(ui: &Ui) -> Color32 {
 pub fn strong(text: &str, size: f32) -> RichText {
     RichText::new(text).font(FontId::new(size, FontFamily::Name("Semibold".into())))
 }
+pub fn sheet_frame(style: &Style) -> Frame {
+    let v = &style.visuals;
+    Frame::window(style)
+        .fill(v.panel_fill)
+        .corner_radius(15.)
+        .inner_margin(16)
+}
+
+pub fn accent_button(ui: &Ui, label: &str) -> Button<'static> {
+    let fill = accent(ui);
+    let ink = if fill.intensity() > 0.6 {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    };
+    Button::new(RichText::new(label.to_owned()).color(ink)).fill(fill)
+}
+
+pub fn picker_chevron(ui: &Ui, rect: Rect, visuals: &style::WidgetVisuals, _: bool) {
+    draw(
+        ui,
+        Icon::ChevronDown,
+        rect.center(),
+        10.,
+        visuals.fg_stroke.color,
+    );
+}
 pub fn setup(ctx: &Context, light: &str, dark: &str) {
     let mut fonts = FontDefinitions::default();
     let directory =
@@ -100,14 +127,25 @@ pub fn setup(ctx: &Context, light: &str, dark: &str) {
     fonts
         .families
         .insert(FontFamily::Name("Semibold".into()), bold);
+    for (name, variant) in [
+        (PHOSPHOR, egui_phosphor::Variant::Regular),
+        (PHOSPHOR_FILL, egui_phosphor::Variant::Fill),
+    ] {
+        fonts
+            .font_data
+            .insert(name.into(), variant.font_data().into());
+        fonts
+            .families
+            .insert(FontFamily::Name(name.into()), vec![name.into()]);
+    }
     ctx.set_fonts(fonts);
     ctx.all_styles_mut(|style| {
         style
             .text_styles
-            .insert(TextStyle::Body, FontId::proportional(13.0));
+            .insert(TextStyle::Body, FontId::proportional(14.0));
         style
             .text_styles
-            .insert(TextStyle::Button, FontId::proportional(13.0));
+            .insert(TextStyle::Button, FontId::proportional(14.0));
         style
             .text_styles
             .insert(TextStyle::Small, FontId::proportional(11.0));
@@ -134,7 +172,7 @@ pub fn apply_palettes(ctx: &Context, light: &str, dark: &str) {
         visuals.hyperlink_color = accent;
         visuals.window_fill = surface;
         visuals.panel_fill = blend(0.025);
-        visuals.faint_bg_color = blend(0.05);
+        visuals.faint_bg_color = blend(0.09);
         visuals.extreme_bg_color = surface;
         visuals.window_corner_radius = CornerRadius::same(9);
         visuals.window_stroke = Stroke::new(1., blend(0.18));
@@ -149,11 +187,11 @@ pub fn apply_palettes(ctx: &Context, light: &str, dark: &str) {
             widget.corner_radius = CornerRadius::same(5);
             widget.expansion = 0.;
         }
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., blend(0.14));
-        visuals.widgets.inactive.weak_bg_fill = blend(0.07);
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., blend(0.18));
+        visuals.widgets.inactive.weak_bg_fill = blend(if is_dark { 0.26 } else { 0.085 });
         visuals.widgets.inactive.bg_fill = blend(0.03);
         visuals.widgets.inactive.bg_stroke = Stroke::new(1., blend(0.15));
-        visuals.widgets.hovered.weak_bg_fill = blend(0.12);
+        visuals.widgets.hovered.weak_bg_fill = blend(if is_dark { 0.32 } else { 0.13 });
         visuals.widgets.hovered.bg_fill = blend(0.06);
         visuals.widgets.hovered.bg_stroke = Stroke::new(1., blend(0.24));
         visuals.widgets.active.weak_bg_fill = blend(0.18);
@@ -162,49 +200,35 @@ pub fn apply_palettes(ctx: &Context, light: &str, dark: &str) {
     });
 }
 
-pub fn switch(ui: &mut Ui, on: bool, label: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(32., 20.), Sense::click());
-    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), on, label));
-    let factor = ui.ctx().animate_bool(response.id, on);
-    let track = Rect::from_center_size(rect.center(), vec2(31., 18.));
-    let fill = if on {
-        accent(ui)
-    } else if ui.visuals().dark_mode {
-        Color32::from_gray(98)
-    } else {
-        Color32::from_gray(181)
-    };
-    ui.painter().rect_filled(track, 9., fill);
-    if response.has_focus() {
-        ui.painter().rect_stroke(
-            rect.expand(2.),
-            12.,
-            Stroke::new(1.5, accent(ui)),
-            StrokeKind::Outside,
-        );
-    }
-    let knob = pos2(
-        egui::lerp(track.left() + 9.0..=track.right() - 9.0, factor),
-        track.center().y,
-    );
-    ui.painter()
-        .circle_filled(knob + vec2(0., 0.8), 7.6, Color32::from_black_alpha(31));
-    let knob_color = if on {
-        ui.visuals().extreme_bg_color
-    } else {
-        Color32::WHITE
-    };
-    ui.painter().circle_filled(knob, 7.4, knob_color);
+pub fn switch(ui: &mut Ui, mut on: bool, label: &str) -> Response {
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().interact_size.y = 17.;
+            let accent = accent(ui);
+            let visuals = ui.visuals_mut();
+            let track = Color32::from_gray(if visuals.dark_mode { 98 } else { 158 });
+            for state in [
+                &mut visuals.widgets.inactive,
+                &mut visuals.widgets.hovered,
+                &mut visuals.widgets.active,
+            ] {
+                state.bg_fill = track;
+                state.bg_stroke = Stroke::NONE;
+                state.fg_stroke = Stroke::new(2., Color32::WHITE);
+            }
+            visuals.widgets.active.bg_stroke = Stroke::new(1.5, visuals.text_color());
+            visuals.selection.bg_fill = accent;
+            visuals.selection.stroke = Stroke::new(2., visuals.extreme_bg_color);
+            egui_probe::toggle_switch(&mut on, ui)
+        })
+        .inner;
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_label(label));
     response.on_hover_text(label)
 }
 
 pub fn separator(ui: &mut Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.), Sense::hover());
-    ui.painter().hline(
-        r.x_range(),
-        r.center().y,
-        ui.visuals().widgets.noninteractive.bg_stroke,
-    );
+    ui.add(Separator::default().horizontal().spacing(1.));
 }
 pub fn hover(ui: &Ui, r: &Response) {
     if r.is_pointer_button_down_on() || r.hovered() || r.has_focus() {
@@ -226,73 +250,106 @@ pub fn hover(ui: &Ui, r: &Response) {
     }
 }
 pub fn menu_row(ui: &mut Ui, text: &str) -> Response {
-    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), text));
-    hover(ui, &response);
-    ui.painter().text(
-        pos2(r.left() + 6., r.center().y),
-        Align2::LEFT_CENTER,
-        text,
-        FontId::proportional(13.),
-        ui.visuals().text_color(),
-    );
-    response
+    ui.add(
+        Button::new((RichText::new(text).size(13.), Atom::grow()))
+            .min_size(vec2(ui.available_width(), 28.))
+            .frame_when_inactive(false),
+    )
 }
 
 #[derive(Clone, Copy)]
 pub enum Icon {
+    Add,
+    Priority,
+    Pulse,
+    Refresh,
+    Sliders,
+    Play,
+    Stop,
+    Back,
     Profiles,
     Server,
     Edit,
     More,
+    Info,
     Check,
+    Power,
+    ChevronDown,
+    ChevronRight,
+    Warning,
+    CheckCircle,
 }
-pub fn draw(ui: &Ui, icon: Icon, center: Pos2, size: f32, color: Color32) {
-    let p = ui.painter();
-    let v = |x: f32, y: f32| center + vec2(x, y) * size / 20.;
-    let stroke = Stroke::new((size / 15.).clamp(1.3, 2.), color);
-    let line = |a, b| p.line_segment([a, b], stroke);
-    let frame = |x, y, x2, y2| {
-        p.rect_stroke(
-            Rect::from_two_pos(v(x, y), v(x2, y2)),
-            2.,
-            stroke,
-            StrokeKind::Middle,
-        )
-    };
-    match icon {
-        Icon::Profiles => {
-            frame(-7., -7., 5., 3.);
-            line(v(-4., 7.), v(8., 7.));
-            line(v(8., 7.), v(8., -3.));
-        }
-        Icon::Server => {
-            frame(-8., -7., 8., 7.);
-            line(v(-8., 0.), v(8., 0.));
-            for y in [-3.5, 3.5] {
-                p.circle_filled(v(4., y), size / 16., color);
-            }
-        }
-        Icon::Check => {
-            line(v(-5., 0.), v(-1., 4.));
-            line(v(-1., 4.), v(6., -4.));
-        }
-        Icon::More => {
-            for x in [-5., 0., 5.] {
-                p.circle_filled(v(x, 0.), size / 12., color);
-            }
-        }
-        Icon::Edit => {
-            line(v(-6., -5.), v(-6., 6.));
-            line(v(-6., 6.), v(5., 6.));
-            line(v(5., 6.), v(5., 1.));
-            line(v(-6., -5.), v(-1., -5.));
-            line(v(-1., 1.), v(5., -5.));
-            line(v(0., 2.), v(6., -4.));
-            line(v(-2., 3.), v(0., 2.));
+
+const PHOSPHOR: &str = "Phosphor Regular";
+const PHOSPHOR_FILL: &str = "Phosphor Fill";
+
+impl Icon {
+    fn glyph(self) -> &'static str {
+        use egui_phosphor::{fill, regular};
+        match self {
+            Self::Add => regular::PLUS,
+            Self::Priority => regular::LIST_BULLETS,
+            Self::Pulse => regular::PULSE,
+            Self::Refresh => regular::ARROW_CLOCKWISE,
+            Self::Sliders => regular::SLIDERS_HORIZONTAL,
+            Self::Play => fill::PLAY,
+            Self::Stop => fill::STOP,
+            Self::Back => regular::CARET_LEFT,
+            Self::Profiles => regular::STACK,
+            Self::Server => regular::HARD_DRIVES,
+            Self::Edit => regular::NOTE_PENCIL,
+            Self::More => regular::DOTS_THREE,
+            Self::Info => regular::INFO,
+            Self::Check => regular::CHECK,
+            Self::Power => regular::POWER,
+            Self::ChevronDown => regular::CARET_DOWN,
+            Self::ChevronRight => regular::CARET_RIGHT,
+            Self::Warning => regular::WARNING,
+            Self::CheckCircle => fill::CHECK_CIRCLE,
         }
     }
+
+    fn font(self, size: f32) -> FontId {
+        let family = match self {
+            Self::Play | Self::Stop | Self::CheckCircle => PHOSPHOR_FILL,
+            _ => PHOSPHOR,
+        };
+        FontId::new(size, FontFamily::Name(family.into()))
+    }
+
+    fn text(self, size: f32) -> RichText {
+        RichText::new(self.glyph()).font(self.font(size))
+    }
 }
+
+pub fn draw(ui: &Ui, icon: Icon, center: Pos2, size: f32, color: Color32) {
+    ui.painter().text(
+        center,
+        Align2::CENTER_CENTER,
+        icon.glyph(),
+        icon.font(size),
+        color,
+    );
+}
+pub(super) fn catalog_tile(ui: &Ui, row: Rect, icon: Icon, selected: bool) {
+    let center = pos2(row.left() + 15., row.center().y);
+    let tile = Rect::from_center_size(center, Vec2::splat(30.));
+    let ink = if selected {
+        accent(ui)
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    ui.painter()
+        .rect_filled(tile, 8., ui.visuals().faint_bg_color);
+    draw(
+        ui,
+        if selected { Icon::CheckCircle } else { icon },
+        center,
+        17.,
+        ink,
+    );
+}
+
 pub const GROUP_INDENT: i8 = 30;
 
 pub fn draw_group_guide(ui: &Ui, bounds: Rect) {
@@ -315,62 +372,87 @@ pub fn group_header(ui: &mut Ui, id: Id, title: &str, actions: impl FnOnce(&mut 
         .corner_radius(6)
         .inner_margin(Margin::symmetric(8, 4))
         .show(ui, |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().button_padding = vec2(5., 3.);
-                actions(ui);
-                let (rect, response) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::click());
-                response.widget_info(|| {
-                    WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), title)
-                });
-                if response.clicked() {
-                    expanded = !expanded;
-                    ui.data_mut(|d| d.insert_temp(id, expanded));
-                }
-                let center = pos2(rect.left() + 7., rect.center().y);
-                let stroke = Stroke::new(1.5_f32, ui.visuals().weak_text_color());
-                let (a, b, c) = if expanded {
-                    (vec2(-4., -2.), vec2(0., 2.), vec2(4., -2.))
-                } else {
-                    (vec2(-2., -4.), vec2(2., 0.), vec2(-2., 4.))
-                };
-                ui.painter().line_segment([center + a, center + b], stroke);
-                ui.painter().line_segment([center + b, center + c], stroke);
-                let text = Rect::from_min_max(pos2(rect.left() + 22., rect.top()), rect.max);
-                row_name(ui, title, text, true);
-            });
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), 28.),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    ui.spacing_mut().button_padding = vec2(5., 3.);
+                    actions(ui);
+                    let (rect, response) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 26.), Sense::click());
+                    response.widget_info(|| {
+                        WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), title)
+                    });
+                    if response.clicked() {
+                        expanded = !expanded;
+                        ui.data_mut(|d| d.insert_temp(id, expanded));
+                    }
+                    let center = pos2(rect.left() + 7., rect.center().y);
+                    draw(
+                        ui,
+                        if expanded {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::ChevronRight
+                        },
+                        center,
+                        10.,
+                        ui.visuals().weak_text_color(),
+                    );
+                    let text = Rect::from_min_max(pos2(rect.left() + 22., rect.top()), rect.max);
+                    catalog_name(ui, title, text, true, 1);
+                },
+            );
         });
     expanded
 }
+pub fn toolbar_button(icon: Icon, label: &str, compact: bool) -> impl Widget + '_ {
+    move |ui: &mut Ui| {
+        let symbol = icon.text(15.);
+        let button = if compact {
+            Button::new(symbol)
+        } else {
+            Button::new((symbol, label))
+        };
+        let response = ui
+            .scope(|ui| {
+                ui.spacing_mut().interact_size.y = 21.;
+                ui.spacing_mut().button_padding = vec2(9., 1.);
+                ui.add(button.min_size(vec2(28., 21.)).corner_radius(5.))
+            })
+            .inner;
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
+        response.on_hover_text(label)
+    }
+}
 pub fn icon_button(ui: &mut Ui, icon: Icon, help: &str) -> Response {
-    let (r, response) = ui.allocate_exact_size(vec2(24., 24.), Sense::click());
+    let ink = match icon {
+        Icon::More => accent(ui),
+        Icon::Pulse | Icon::Refresh | Icon::Play | Icon::Stop | Icon::Sliders => {
+            ui.visuals().text_color()
+        }
+        _ => ui.visuals().weak_text_color(),
+    };
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().button_padding = Vec2::ZERO;
+            ui.add(
+                Button::new(icon.text(18.).color(ink))
+                    .frame_when_inactive(false)
+                    .min_size(Vec2::splat(24.)),
+            )
+        })
+        .inner;
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), help));
-    hover(ui, &response);
-    draw(ui, icon, r.center(), 18., ui.visuals().weak_text_color());
     response.on_hover_text(help)
 }
-pub fn row_name(ui: &Ui, text: &str, rect: Rect, selected: bool) {
-    let family = if selected {
+pub(super) fn catalog_name(ui: &Ui, text: &str, rect: Rect, semibold: bool, max_rows: usize) {
+    let family = if semibold {
         FontFamily::Name("Semibold".into())
     } else {
         FontFamily::Proportional
     };
-    let mut job = egui::text::LayoutJob::simple_singleline(
-        text.into(),
-        FontId::new(13., family),
-        ui.visuals().text_color(),
-    );
-    job.wrap = egui::text::TextWrapping {
-        max_width: rect.width().max(1.),
-        max_rows: 1,
-        ..Default::default()
-    };
-    let galley = ui.painter().layout_job(job);
-    ui.painter().galley(
-        pos2(rect.left(), rect.center().y - galley.size().y / 2.),
-        galley,
-        ui.visuals().text_color(),
-    );
+    super::flags::paint_name(ui, text, rect, FontId::new(14., family), max_rows);
 }
 
 // A pending selection owns the connection until the worker acknowledges it.
@@ -393,7 +475,7 @@ pub fn selection_caption(ui: &mut Ui, title: &str, switching: bool) {
             0.0
         }
     });
-    let label = ui.small(title);
+    let label = ui.label(RichText::new(title).size(13.).weak());
     if elapsed >= 0.25 {
         let center = label.rect.right_center() + vec2(10., 0.);
         Spinner::new().paint_at(ui, Rect::from_center_size(center, Vec2::splat(12.)));
@@ -421,12 +503,14 @@ pub fn selection_button(ui: &mut Ui, label: &str, name: &str) -> Response {
         pos2(r.left() + 9., r.top()),
         pos2(r.right() - 23., r.bottom()),
     );
-    row_name(ui, name, label, false);
-    let c = pos2(r.right() - 12., r.center().y);
-    ui.painter().add(Shape::line(
-        vec![c + vec2(-4., -2.), c + vec2(0., 2.), c + vec2(4., -2.)],
-        style.fg_stroke,
-    ));
+    catalog_name(ui, name, label, false, 1);
+    draw(
+        ui,
+        Icon::ChevronDown,
+        pos2(r.right() - 12., r.center().y),
+        10.,
+        style.fg_stroke.color,
+    );
     response
 }
 
@@ -448,7 +532,12 @@ pub fn palette_row(
     let painter = ui.painter();
     let ink = ui.visuals().text_color();
     if trigger || response.hovered() || response.has_focus() {
-        painter.rect_filled(rect, 6., ui.visuals().widgets.hovered.weak_bg_fill);
+        let fill = if response.hovered() || response.has_focus() {
+            ui.visuals().widgets.hovered.weak_bg_fill
+        } else {
+            ui.visuals().selection.bg_fill
+        };
+        painter.rect_filled(rect, 6., fill);
     }
     let radius = if trigger { 10.5 } else { 12. };
     let center = pos2(rect.left() + 8. + radius, rect.center().y);
@@ -473,13 +562,131 @@ pub fn palette_row(
         ink,
     );
     let end = pos2(rect.right() - 13., center.y);
-    let stroke = Stroke::new(1.5_f32, ink);
     if trigger {
-        painter.line_segment([end + vec2(-3.5, -1.5), end + vec2(0., 2.)], stroke);
-        painter.line_segment([end + vec2(0., 2.), end + vec2(3.5, -1.5)], stroke);
+        draw(ui, Icon::ChevronDown, end, 10., ink);
     } else if selected {
-        painter.line_segment([end + vec2(-4., 0.), end + vec2(-1., 3.)], stroke);
-        painter.line_segment([end + vec2(-1., 3.), end + vec2(5., -4.)], stroke);
+        draw(ui, Icon::Check, end, 13., ink);
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switch_exposes_its_name_and_toggles_from_the_keyboard() {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let label = "Автозапуск";
+        let mut on = false;
+        for key in [None, Some(Key::Space)] {
+            let mut input = RawInput::default();
+            if let Some(key) = key {
+                input.events.push(Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            let output = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let response = switch(ui, on, label);
+                    if response.clicked() {
+                        on = !on;
+                    }
+                    response.request_focus();
+                });
+            });
+            assert_eq!(on, key.is_some());
+            let update = output.platform_output.accesskit_update.unwrap();
+            let node = update
+                .nodes
+                .iter()
+                .map(|(_, node)| node)
+                .find(|node| node.label() == Some(label))
+                .expect("named switch");
+            assert_eq!(node.role(), accesskit::Role::CheckBox);
+            assert_eq!(
+                node.toggled(),
+                Some(if on {
+                    accesskit::Toggled::True
+                } else {
+                    accesskit::Toggled::False
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn bundled_phosphor_fonts_cover_all_controls() {
+        let ctx = Context::default();
+        setup(&ctx, "codex", "codex");
+        let icons = [
+            Icon::Add,
+            Icon::Priority,
+            Icon::Pulse,
+            Icon::Refresh,
+            Icon::Sliders,
+            Icon::Play,
+            Icon::Stop,
+            Icon::Back,
+            Icon::Profiles,
+            Icon::Server,
+            Icon::Edit,
+            Icon::More,
+            Icon::Info,
+            Icon::Check,
+            Icon::Power,
+            Icon::ChevronDown,
+            Icon::ChevronRight,
+            Icon::Warning,
+            Icon::CheckCircle,
+        ];
+        let _ = ctx.run(Default::default(), |ctx| {
+            ctx.fonts_mut(|f| {
+                for icon in icons {
+                    assert!(
+                        f.has_glyphs(&icon.font(16.), icon.glyph()),
+                        "Missing bundled Phosphor glyph {}",
+                        icon.glyph()
+                    );
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn catalog_headers_keep_their_height_in_a_scrolling_list() {
+        for height in [480., 960.] {
+            let ctx = Context::default();
+            setup(&ctx, "codex", "codex");
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(520., height))),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    ScrollArea::vertical().show(ui, |ui| {
+                        for title in ["Подписка", "Бесплатные серверы"] {
+                            let before = ui.next_widget_position().y;
+                            group_header(ui, ui.make_persistent_id(title), title, |ui| {
+                                let _ = ui.button("Пинг");
+                            });
+                            let used = ui.next_widget_position().y - before;
+                            assert!((36. ..=60.).contains(&used), "header used {used} points");
+                        }
+                    });
+                });
+            });
+        }
+    }
+}
+
+pub(super) fn server_label(ui: &mut Ui, name: &str, size: Vec2, selected: bool) {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), name));
+    catalog_name(ui, name, rect, selected, 1);
 }

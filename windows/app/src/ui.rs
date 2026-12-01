@@ -1,4 +1,6 @@
+mod chrome;
 mod finder;
+mod flags;
 mod managers;
 mod tray;
 mod widgets;
@@ -139,6 +141,11 @@ enum Prompt {
     Profile(String, String),
     Rename(String, String),
 }
+struct PriorityServer {
+    uri: String,
+    name: String,
+    subscription_host: String,
+}
 struct Desktop {
     model: Model,
     finder: finder::Finder,
@@ -150,7 +157,7 @@ struct Desktop {
     form: Option<ServerForm>,
     editor: Option<Editor>,
     prompt: Option<Prompt>,
-    priority_draft: Option<Vec<(String, String)>>,
+    priority_draft: Option<Vec<PriorityServer>>,
     error: Option<(Manager, String)>,
     resumed: bool,
     background: bool,
@@ -253,12 +260,35 @@ impl Desktop {
         self.model.shutdown();
     }
     fn panel(&mut self, ctx: &Context) {
+        let style = ctx.style();
+        let ink = style.visuals.text_color();
+        let dark = style.visuals.dark_mode;
+        let material = style
+            .visuals
+            .window_fill
+            .lerp_to_gamma(ink, if dark { 0.30 } else { 0.065 });
         let panel = Frame::new()
-            .inner_margin(Margin::symmetric(12, 12))
+            .inner_margin(12.)
             .corner_radius(11.)
-            .fill(ctx.style().visuals.panel_fill)
-            .stroke(ctx.style().visuals.window_stroke);
+            .fill(material)
+            .stroke(Stroke::new(1., material.lerp_to_gamma(ink, 0.24)));
         CentralPanel::default().frame(panel).show(ctx, |ui| {
+            let frame_color = |amount| material.lerp_to_gamma(ink, amount);
+            let visuals = ui.visuals_mut();
+            visuals.weak_text_color = Some(frame_color(0.82));
+            visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., frame_color(0.22));
+            for (widget, strength) in [
+                (&mut visuals.widgets.inactive, 0.22),
+                (&mut visuals.widgets.hovered, 0.30),
+                (&mut visuals.widgets.active, 0.34),
+            ] {
+                widget.weak_bg_fill = if dark {
+                    frame_color(strength)
+                } else {
+                    Color32::WHITE.lerp_to_gamma(material, 0.22)
+                };
+                widget.bg_stroke = Stroke::new(1., frame_color(0.28));
+            }
             let content = ScrollArea::vertical()
                 .id_salt("tray-content")
                 .auto_shrink([false, true])
@@ -277,6 +307,7 @@ impl Desktop {
         ui.spacing_mut().item_spacing = vec2(6., 0.);
         ui.horizontal(|ui| {
             ui.label(strong("V2DPI", 14.));
+            ui.label(RichText::new(crate::update::VERSION).size(11.).weak());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let enabled = self.model.enabled;
                 ui.add_enabled_ui(!self.model.show_busy(), |ui| {
@@ -303,6 +334,7 @@ impl Desktop {
         {
             ui.add_space(10.);
             selection_caption(ui, "Профиль", self.model.switching_profile());
+            ui.add_space(4.);
             ui.add_enabled_ui(!self.model.show_busy(), |ui| {
                 lock_during_switch(ui, self.model.busy);
                 let selected = self
@@ -331,8 +363,9 @@ impl Desktop {
                 picker.on_hover_text(selected);
             });
         }
-        ui.add_space(8.);
+        ui.add_space(10.);
         selection_caption(ui, "Сервер", self.model.switching_server());
+        ui.add_space(4.);
         let settings = &self.model.settings;
         let server = settings
             .selected
