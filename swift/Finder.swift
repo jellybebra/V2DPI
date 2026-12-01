@@ -32,6 +32,13 @@ struct FoundServer: Decodable, Identifiable {
     let uploadMbps: Double?
     let checkedAt: Int
     var id: String { uri }
+
+    var connectionDetails: String {
+        var fields = [country, exitIp, "\(latencyMs) мс"]
+        if let downloadMbps { fields.append(String(format: "↓ %.1f Мбит/с", downloadMbps)) }
+        if let uploadMbps { fields.append(String(format: "↑ %.1f Мбит/с", uploadMbps)) }
+        return fields.joined(separator: " · ")
+    }
 }
 
 struct FinderReport: Decodable {
@@ -245,56 +252,77 @@ struct FinderView: View {
 
     @ViewBuilder private var results: some View {
         if finder.report.servers.isEmpty {
-            VStack(spacing: 10) {
-                if finder.running { ProgressView().controlSize(.small) }
-                else { Image(systemName: "binoculars").font(.system(size: 32)).foregroundStyle(.secondary) }
-                Text(finder.report.phase.isEmpty ? "Пока нет проверенных серверов" : finder.report.phase).font(.headline)
-                Text(finder.report.phase.isEmpty ? "Запустите поиск по подпискам или добавьте свои VLESS-ссылки." : progress)
-                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                if !finder.report.lastFailure.isEmpty { Text(finder.report.lastFailure).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
-                if finder.report.sourcesFailed > 0 { Text("Недоступных или пустых источников: \(finder.report.sourcesFailed)").font(.caption) }
-                if !finder.running { Button("Настроить источники") { tab = 1 } }
-            }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+            emptyResults
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text(progress).font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    if finder.report.servers.count >= 2 {
-                        Button("Использовать для переключения") {
-                            Task {
-                                do { try await model.useFoundServers(finder.report.servers); finder.message = "Список автоматического переключения обновлён" }
-                                catch { finder.message = error.localizedDescription }
-                            }
-                        }.disabled(model.busy).help("Заменить список автоматического переключения первыми тремя проверенными серверами")
-                    }
-                }
+                resultsHeader
                 ScrollView {
                     VStack(spacing: 0) {
                         ForEach(finder.report.servers) { server in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(server.name).fontWeight(.medium).lineLimit(1)
-                                    Text("\(server.country) · \(server.exitIp) · \(server.latencyMs) мс" + (server.downloadMbps.map { String(format: " · ↓ %.1f Мбит/с", $0) } ?? "") + (server.uploadMbps.map { String(format: " · ↑ %.1f Мбит/с", $0) } ?? "")).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                let added = (try? ProxyServer.fromLink(server.uri))?.identity.map { id in model.servers.contains { $0.identity == id } } ?? false
-                                Button(added ? "Добавлен" : "Добавить") {
-                                    do { try model.saveServer(id: nil, name: server.name, link: server.uri); finder.message = "" }
-                                    catch { finder.message = error.localizedDescription }
-                                }.disabled(added || model.busy)
-                                Button {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(server.uri, forType: .string)
-                                } label: { Image(systemName: "doc.on.doc") }
-                                    .buttonStyle(.borderless).accessibilityLabel("Скопировать VLESS-ссылку").help("Скопировать VLESS-ссылку")
-                            }.padding(.vertical, 8)
+                            resultRow(server)
                             Divider()
                         }
                     }
                 }
             }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+    }
+
+    private var emptyResults: some View {
+        VStack(spacing: 10) {
+            if finder.running { ProgressView().controlSize(.small) }
+            else { Image(systemName: "binoculars").font(.system(size: 32)).foregroundStyle(.secondary) }
+            Text(finder.report.phase.isEmpty ? "Пока нет проверенных серверов" : finder.report.phase).font(.headline)
+            Text(finder.report.phase.isEmpty ? "Запустите поиск по подпискам или добавьте свои VLESS-ссылки." : progress)
+                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if !finder.report.lastFailure.isEmpty { Text(finder.report.lastFailure).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+            if finder.report.sourcesFailed > 0 { Text("Недоступных или пустых источников: \(finder.report.sourcesFailed)").font(.caption) }
+            if !finder.running { Button("Настроить источники") { tab = 1 } }
+        }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var resultsHeader: some View {
+        HStack {
+            Text(progress).font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            if finder.report.servers.count >= 2 {
+                Button("Использовать для переключения") {
+                    Task {
+                        do {
+                            try await model.useFoundServers(finder.report.servers)
+                            finder.message = "Список автоматического переключения обновлён"
+                        } catch { finder.message = error.localizedDescription }
+                    }
+                }.disabled(model.busy).help("Заменить список автоматического переключения первыми тремя проверенными серверами")
+            }
+        }
+    }
+
+    private func resultRow(_ server: FoundServer) -> some View {
+        let added = isSaved(server)
+        return HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(server.name).fontWeight(.medium).lineLimit(1)
+                Text(server.connectionDetails).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button(added ? "Добавлен" : "Добавить") {
+                do {
+                    try model.saveServer(id: nil, name: server.name, link: server.uri)
+                    finder.message = ""
+                } catch { finder.message = error.localizedDescription }
+            }.disabled(added || model.busy)
+            Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(server.uri, forType: .string)
+            } label: { Image(systemName: "doc.on.doc") }
+                .buttonStyle(.borderless).accessibilityLabel("Скопировать VLESS-ссылку").help("Скопировать VLESS-ссылку")
+        }.padding(.vertical, 8)
+    }
+
+    private func isSaved(_ server: FoundServer) -> Bool {
+        guard let parsed = try? ProxyServer.fromLink(server.uri), let id = parsed.identity else { return false }
+        return model.servers.contains { $0.identity == id }
     }
 
     private var progress: String { "Проверено \(finder.report.tested) из \(finder.report.candidates) · Готово \(finder.report.servers.count)" }
