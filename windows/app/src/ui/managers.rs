@@ -10,187 +10,322 @@ const EDITOR_ID: &str = "profile-editor";
 const MAX_JSON: u64 = 2 * 1024 * 1024;
 
 impl Desktop {
-    pub(super) fn is_open(&self, m: Manager) -> bool {
-        match m {
-            Manager::Finder => self.finder.visible,
-            Manager::Reserve => self.reserve.is_some(),
-            Manager::Servers => self.servers,
-            Manager::Profiles => self.profiles,
-            Manager::Settings => self.settings,
-        }
-    }
-    fn close_manager(&mut self, m: Manager) {
-        match m {
-            Manager::Profiles => {
-                self.profiles = false;
-                self.editor = None;
-            }
-            Manager::Servers => {
-                self.servers = false;
-                self.form = None;
-            }
-            Manager::Finder => self.finder.visible = false,
-            Manager::Reserve => self.reserve = None,
-            Manager::Settings => self.settings = false,
-        }
-        if matches!(
-            (&self.prompt, m),
-            (Some(Prompt::Server(..)), Manager::Servers)
-                | (
-                    Some(Prompt::Profile(..) | Prompt::Rename(..)),
-                    Manager::Profiles
-                )
-        ) {
-            self.prompt = None;
-        }
-    }
-    pub(super) fn manager_window(&mut self, parent: &Context, m: Manager) {
-        let settings = matches!(m, Manager::Settings | Manager::Reserve | Manager::Finder);
-        let mut builder = ViewportBuilder::default()
-            .with_title(m.title())
-            .with_decorations(settings)
-            .with_resizable(m != Manager::Settings)
+    pub(super) fn manager_window(&self, parent: &Context) {
+        let builder = ViewportBuilder::default()
+            .with_title("V2DPI")
+            .with_inner_size([980., 690.])
+            .with_min_inner_size([760., 480.])
             .with_taskbar(true);
-        builder = if m == Manager::Finder {
-            builder
-                .with_inner_size([640., 550.])
-                .with_min_inner_size([480., 355.])
-        } else if m == Manager::Reserve {
-            builder
-                .with_inner_size([470., 314.])
-                .with_min_inner_size([440., 314.])
-        } else if settings {
-            builder.with_inner_size([380., 270.])
-        } else {
-            builder
-                .with_inner_size([480., 320.])
-                .with_min_inner_size([440., 240.])
-        };
-        parent.show_viewport_deferred(m.id(), builder, move |ctx, _| {
-            with_ui(|app| app.manager_frame(ctx, m))
+        parent.show_viewport_deferred(Manager::window_id(), builder, |ctx, _| {
+            with_ui(|app| app.manager_frame(ctx))
         });
     }
-    fn manager_frame(&mut self, ctx: &Context, m: Manager) {
-        let settings = matches!(m, Manager::Settings | Manager::Reserve | Manager::Finder);
+
+    fn manager_frame(&mut self, ctx: &Context) {
         self.poll();
-        if !self.is_open(m) {
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            return;
-        }
-        if ctx.input(|i| i.viewport().close_requested()) {
-            self.close_manager(m);
+        if self.page.is_none()
+            || ctx.input(|i| i.viewport().close_requested())
+            || ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::W))
+        {
+            self.page = None;
+            self.form = None;
+            self.prompt = None;
+            self.editor = None;
+            self.error = None;
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             ctx.request_repaint_of(ViewportId::ROOT);
             return;
         }
-        if !settings {
-            TopBottomPanel::top(Id::new(("management-toolbar", m)))
-                .frame(
-                    Frame::new()
-                        .fill(ctx.style().visuals.panel_fill)
-                        .inner_margin(Margin::symmetric(12, 5)),
-                )
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        let title = ui.add(Label::new(strong(m.title(), 14.)).sense(Sense::drag()));
-                        if title.drag_started() {
-                            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if icon_button(ui, Icon::Close, "Закрыть").clicked() {
-                                self.close_manager(m);
-                            }
-                            let hint = if m == Manager::Servers {
-                                "Добавить сервер"
-                            } else {
-                                "Добавить профиль"
-                            };
-                            let can_add = !(self.model.busy
-                                || m == Manager::Servers && self.model.downloading())
-                                && (m != Manager::Servers || self.form.is_none())
-                                && (m != Manager::Profiles || self.editor.is_none());
-                            if ui
-                                .add_enabled_ui(can_add, |ui| icon_button(ui, Icon::Plus, hint))
-                                .inner
-                                .clicked()
-                            {
-                                self.add_item(m);
-                            }
-                            let drag = ui.allocate_response(ui.available_size(), Sense::drag());
-                            if drag.drag_started() {
-                                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                            }
-                        });
-                    });
-                });
-        }
-        let margin = if settings { 20 } else { 12 };
-        CentralPanel::default()
+        self.paste_subscription(ctx);
+        let surface = ctx.style().visuals.extreme_bg_color;
+        let width = (ctx.content_rect().width() * 0.42).round();
+        SidePanel::right("connection-panel")
+            .exact_width(width)
+            .resizable(false)
             .frame(
                 Frame::new()
-                    .fill(ctx.style().visuals.panel_fill)
-                    .inner_margin(margin),
+                    .fill(surface)
+                    .inner_margin(Margin::symmetric(22, 28)),
             )
+            .show(ctx, |ui| self.connection_panel(ui));
+        let page = self.page.unwrap();
+        CentralPanel::default()
+            .frame(Frame::central_panel(&ctx.style()).inner_margin(18))
             .show(ctx, |ui| {
-                match m {
-                    Manager::Finder => self.finder.show(ui, &mut self.model),
-                    Manager::Reserve => {
-                        self.reserve_page(ui);
+                ui.horizontal(|ui| {
+                    let active = if page == Manager::Finder {
+                        Manager::Servers
+                    } else {
+                        page
+                    };
+                    for tab in [Manager::Servers, Manager::Profiles, Manager::Settings] {
+                        if ui.selectable_label(active == tab, tab.title()).clicked() {
+                            self.select_page(tab);
+                        }
                     }
-                    Manager::Settings => {
-                        ScrollArea::vertical()
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| self.settings_page(ui));
-                    }
-                    Manager::Servers if self.form.is_some() => self.server_form(ui),
-                    _ => self.list(ui, m),
+                });
+                ui.add_space(8.);
+                ui.separator();
+                ui.add_space(8.);
+                if page != Manager::Servers {
+                    ui.horizontal(|ui| {
+                        if page == Manager::Finder && ui.button("‹  Серверы").clicked() {
+                            self.select_page(Manager::Servers);
+                        }
+                        ui.heading(page.title());
+                        if page == Manager::Profiles && self.editor.is_none() {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add_enabled(
+                                        !self.model.show_busy(),
+                                        Button::new("Добавить профиль"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.add_item(page);
+                                }
+                            });
+                        }
+                    });
+                    ui.add_space(8.);
                 }
-                if !settings {
-                    if let Some(message) = self
+                if matches!(page, Manager::Servers | Manager::Profiles) {
+                    if let Some(msg) = self
                         .error
                         .as_ref()
-                        .filter(|e| e.0 == m)
+                        .filter(|e| e.0 == page)
                         .map(|e| &e.1)
                         .or(self.model.notice.as_ref())
                     {
-                        ui.add_space(6.);
-                        ui.add(
-                            Label::new(RichText::new(message).small().color(if settings {
-                                ui.visuals().error_fg_color
-                            } else {
-                                ui.visuals().weak_text_color()
-                            }))
-                            .selectable(true)
-                            .wrap(),
-                        );
+                        ui.small(msg);
                     }
                 }
-                if !settings {
-                    let corner = ctx.content_rect().max;
-                    let r = Rect::from_min_max(corner - vec2(12., 12.), corner);
-                    let resize = ui
-                        .interact(r, Id::new(("resize", m)), Sense::drag())
-                        .on_hover_cursor(CursorIcon::ResizeNwSe);
-                    if resize.drag_started() {
-                        ctx.send_viewport_cmd(ViewportCommand::BeginResize(
-                            ResizeDirection::SouthEast,
-                        ));
+                match page {
+                    Manager::Servers if self.form.is_some() => {
+                        ScrollArea::vertical().show(ui, |ui| self.server_form(ui));
+                    }
+                    Manager::Servers => {
+                        self.server_list_header(ui);
+                        ScrollArea::vertical()
+                            .id_salt("server-catalog")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                self.list(ui, page);
+                                if self.finder.show_results(ui, &mut self.model) {
+                                    self.select_page(Manager::Finder);
+                                }
+                            });
+                    }
+                    Manager::Finder => self.finder.show_options(ui, &mut self.model),
+                    Manager::Profiles if self.editor.is_some() => {
+                        let height = ui.available_height();
+                        ScrollArea::vertical()
+                            .id_salt("profile-page")
+                            .show(ui, |ui| self.editor_page(ui, height));
+                    }
+                    Manager::Profiles => {
+                        ScrollArea::vertical()
+                            .id_salt("profile-list")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| self.list(ui, page));
+                    }
+                    Manager::Settings => {
+                        ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                self.settings_page(ui);
+                            });
                     }
                 }
             });
-        self.confirmation(ctx, m);
-        if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::W)) {
-            self.close_manager(m);
-        }
-        if m == Manager::Profiles && self.editor.is_some() {
-            self.editor_window(ctx);
-        }
-        if !self.is_open(m) {
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            ctx.request_repaint_of(ViewportId::ROOT);
-        }
+        self.confirmation(ctx, page);
+        self.priority_editor(ctx);
         ctx.request_repaint_after(Duration::from_millis(200));
     }
+
+    fn connection_panel(&mut self, ui: &mut Ui) {
+        const DIAMETER: f32 = 144.;
+        let space = ((ui.available_height() - DIAMETER - 120.) * 0.5).max(0.);
+        ui.add_space(space);
+        ui.vertical_centered(|ui| {
+            let (rect, response) = ui.allocate_exact_size(vec2(DIAMETER, DIAMETER), Sense::click());
+            let center = rect.center();
+            let ink = ui.visuals().text_color();
+            let fill = ui.visuals().extreme_bg_color;
+            let on = self.model.enabled;
+            let label = if self.model.show_busy() {
+                "Подождите…"
+            } else if on {
+                "Отключить"
+            } else {
+                "Подключить"
+            };
+            response
+                .widget_info(|| WidgetInfo::labeled(WidgetType::Button, !self.model.busy, label));
+            let painter = ui.painter();
+            let accent = if on { accent(ui) } else { ink };
+            painter.circle_filled(
+                center,
+                72.,
+                fill.lerp_to_gamma(ink, if response.hovered() { 0.16 } else { 0.09 }),
+            );
+            painter.circle(
+                center,
+                66.,
+                fill,
+                Stroke::new(
+                    if on { 2.0_f32 } else { 1.0_f32 },
+                    if on {
+                        accent
+                    } else {
+                        fill.lerp_to_gamma(ink, 0.2)
+                    },
+                ),
+            );
+            let origin = center - vec2(0., 10.);
+            let arc = (0..=32)
+                .map(|i| {
+                    let t = -std::f32::consts::FRAC_PI_4
+                        + i as f32 * std::f32::consts::TAU * 0.75 / 32.;
+                    origin + vec2(t.cos(), t.sin()) * 12.
+                })
+                .collect();
+            painter.add(Shape::line(arc, Stroke::new(2.5_f32, accent)));
+            painter.line_segment(
+                [origin - vec2(0., 15.), origin - vec2(0., 1.)],
+                Stroke::new(2.5_f32, accent),
+            );
+            painter.text(
+                center + vec2(0., 20.),
+                Align2::CENTER_CENTER,
+                label,
+                FontId::proportional(13.),
+                ink,
+            );
+            if response.clicked() && !self.model.busy {
+                self.model.toggle(self.hwnd());
+            }
+        });
+        ui.add_space(space);
+        ui.add_enabled_ui(!self.model.show_busy(), |ui| {
+            lock_during_switch(ui, self.model.busy);
+            let settings = &self.model.settings;
+            let selected = settings.selected.filter(|_| !settings.cascade.enabled);
+            let name = if settings.cascade.enabled {
+                "Автовыбор"
+            } else {
+                selected
+                    .and_then(|i| settings.servers.get(i))
+                    .map_or("Нет серверов", |s| s.name.as_str())
+            };
+            selection_caption(ui, "Сервер", self.model.switching_server());
+            let mut choice = None;
+            ui.add_enabled_ui(!settings.servers.is_empty(), |ui| {
+                ComboBox::from_id_salt("connection-server")
+                    .width(ui.available_width())
+                    .truncate()
+                    .selected_text(name)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .add_enabled(
+                                settings.servers.len() >= 2,
+                                Button::selectable(settings.cascade.enabled, "Автовыбор"),
+                            )
+                            .clicked()
+                        {
+                            choice = Some(None);
+                        }
+                        for (i, server) in settings.servers.iter().enumerate() {
+                            if ui
+                                .selectable_label(selected == Some(i), &server.name)
+                                .clicked()
+                            {
+                                choice = Some(Some(i));
+                            }
+                        }
+                    });
+            });
+            ui.add_space(6.);
+            selection_caption(ui, "Профиль", self.model.switching_profile());
+            let mut key = settings.profile.clone();
+            ComboBox::from_id_salt("connection-profile")
+                .width(ui.available_width())
+                .truncate()
+                .selected_text(&settings.current_profile().name)
+                .show_ui(ui, |ui| {
+                    for p in &settings.profiles {
+                        ui.selectable_value(&mut key, p.key.clone(), &p.name);
+                    }
+                });
+            if key != settings.profile {
+                self.model.choose_profile(&key, self.hwnd());
+            }
+            match choice {
+                Some(Some(i)) => self.model.choose_server(i, self.hwnd()),
+                Some(None) if !self.model.settings.cascade.enabled => {
+                    self.model.notice = self.model.set_auto_switch(true).err()
+                }
+                _ => {}
+            }
+        });
+    }
+
+    fn server_list_header(&mut self, ui: &mut Ui) {
+        let count = self.model.settings.servers.len();
+        let compact = ui.available_width() < 550.;
+        ui.horizontal(|ui| {
+            ui.heading("Серверы");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let add = if compact {
+                    "+"
+                } else {
+                    "Добавить сервер"
+                };
+                if ui
+                    .add_enabled(
+                        !(self.model.show_busy() || self.model.downloading()),
+                        Button::new(add),
+                    )
+                    .on_hover_text("Добавить сервер")
+                    .clicked()
+                {
+                    self.add_item(Manager::Servers);
+                }
+                if ui
+                    .add_enabled(
+                        !self.model.busy && !self.model.checking && count > 0,
+                        Button::new("Проверить"),
+                    )
+                    .clicked()
+                {
+                    self.model.check_servers(None);
+                }
+                if ui
+                    .add_enabled(
+                        count >= 2 && !self.model.show_busy(),
+                        Button::new(if compact { "↕" } else { "Приоритет" }),
+                    )
+                    .on_hover_text("Приоритет автопереключения")
+                    .clicked()
+                {
+                    let settings = &self.model.settings;
+                    self.priority_draft = Some(
+                        settings
+                            .priority_indices()
+                            .into_iter()
+                            .map(|i| {
+                                let s = &settings.servers[i];
+                                (s.uri.clone(), s.name.clone())
+                            })
+                            .collect(),
+                    );
+                }
+            });
+        });
+        ui.add_space(8.);
+    }
+
     fn add_item(&mut self, m: Manager) {
         self.error = None;
         if m == Manager::Servers {
@@ -240,231 +375,345 @@ impl Desktop {
             });
         }
         if count == 0 {
-            let r = ui.available_rect_before_wrap();
-            draw(
-                ui,
-                if servers {
-                    Icon::Network
-                } else {
-                    Icon::Profiles
-                },
-                r.center() - vec2(0., 15.),
-                38.,
-                ui.visuals().weak_text_color(),
-            );
-            ui.painter().text(
-                r.center() + vec2(0., 20.),
-                Align2::CENTER_CENTER,
-                if servers {
-                    "Нет серверов"
-                } else {
-                    "Нет профилей"
-                },
-                FontId::new(16., FontFamily::Name("Semibold".into())),
-                ui.visuals().weak_text_color(),
-            );
+            if !servers {
+                ui.weak("Нет профилей");
+            }
             return;
         }
-        let max_height = ui.available_height()
-            - if self.model.notice.is_some() || self.error.is_some() {
-                33.
-            } else {
-                0.
-            };
-        ScrollArea::vertical()
-            .id_salt(("list", m))
-            .auto_shrink([false, true])
-            .max_height(max_height.max(44.))
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.;
-                ui.add_enabled_ui(
-                    !(self.model.busy || servers && self.model.downloading())
-                        && (servers || self.editor.is_none()),
-                    |ui| {
-                        for i in 0..count {
-                            let (name, key, selected) = if servers {
-                                (
-                                    self.model.settings.servers[i].name.clone(),
-                                    String::new(),
-                                    if self.model.settings.cascade.enabled {
-                                        self.model
-                                            .priority_index
-                                            .and_then(|index| {
-                                                self.model.settings.cascade.servers.get(index)
-                                            })
-                                            .is_some_and(|key| {
-                                                self.model.settings.servers[i].key().as_ref()
-                                                    == Ok(key)
-                                            })
-                                    } else {
-                                        self.model.settings.selected == Some(i)
-                                    },
-                                )
-                            } else {
-                                let p = &self.model.settings.profiles[i];
-                                (
-                                    p.name.clone(),
-                                    p.key.clone(),
-                                    self.model.settings.profile == p.key,
-                                )
-                            };
-                            let (r, _) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 44.),
-                                Sense::hover(),
-                            );
-                            if selected {
-                                draw(
-                                    ui,
-                                    Icon::Check,
-                                    pos2(r.left() + 14., r.center().y),
-                                    14.,
-                                    accent(ui),
-                                );
-                            }
-                            let n = if servers { 2 } else { 3 };
-                            let start = r.right() - 8. - (n as f32 * 30. - 6.);
-                            let name_rect = Rect::from_min_max(
-                                pos2(r.left() + 34., r.top()),
-                                pos2(start - 8., r.bottom()),
-                            );
-                            // Long profile names may occupy the second line of the 44-point row.
-                            let family = if selected {
-                                FontFamily::Name("Semibold".into())
-                            } else {
-                                FontFamily::Proportional
-                            };
-                            let mut job = egui::text::LayoutJob::simple_singleline(
-                                name.clone(),
-                                FontId::new(13., family),
-                                ui.visuals().text_color(),
-                            );
-                            job.wrap = egui::text::TextWrapping {
-                                max_width: name_rect.width().max(1.),
-                                max_rows: 2,
-                                ..Default::default()
-                            };
-                            let galley = ui.painter().layout_job(job);
-                            ui.painter().galley(
-                                pos2(
-                                    name_rect.left(),
-                                    name_rect.center().y - galley.size().y / 2.,
-                                ),
-                                galley,
-                                ui.visuals().text_color(),
-                            );
-                            let actions = Rect::from_min_max(
-                                pos2(start, r.center().y - 12.),
-                                pos2(r.right() - 8., r.center().y + 12.),
-                            );
-                            let mut row = ui.new_child(
-                                UiBuilder::new()
-                                    .id_salt(("actions", i, m))
-                                    .max_rect(actions)
-                                    .layout(Layout::left_to_right(Align::Center)),
-                            );
-                            row.spacing_mut().item_spacing.x = 6.;
-                            if !servers
-                                && icon_button(&mut row, Icon::Copy, "Создать копию").clicked()
+        let mut indices: Vec<_> = (0..count).collect();
+        let settings = &self.model.settings;
+        let active = if servers && settings.cascade.enabled {
+            self.model
+                .priority_index
+                .and_then(|rank| settings.priority_indices().get(rank).copied())
+        } else {
+            None
+        };
+        if servers {
+            indices.sort_by_key(|&i| settings.servers[i].subscription.as_deref());
+        }
+        let mut moved = None;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.;
+            ui.add_enabled_ui(
+                !(self.model.show_busy() || servers && self.model.downloading())
+                    && (servers || self.editor.is_none()),
+                |ui| {
+                    lock_during_switch(ui, self.model.busy);
+                    let mut expanded = true;
+                    for (position, &i) in indices.iter().enumerate() {
+                        if servers {
+                            if let Some(source) =
+                                self.model.settings.servers[i].subscription.as_deref()
                             {
-                                self.error =
-                                    self.model.duplicate_profile(&key).err().map(|e| (m, e));
-                            }
-                            if icon_button(
-                                &mut row,
-                                Icon::Edit,
-                                if servers {
-                                    "Редактировать сервер"
-                                } else {
-                                    "Редактировать профиль"
-                                },
-                            )
-                            .clicked()
-                            {
-                                self.error = None;
-                                if servers {
-                                    self.form = Some(ServerForm {
-                                        index: Some(i),
-                                        name: name.clone(),
-                                        link: String::new(),
-                                    });
-                                } else {
-                                    self.edit_profile(key.clone(), name.clone());
-                                }
-                            }
-                            let more = icon_button(
-                                &mut row,
-                                Icon::More,
-                                if servers {
-                                    "Действия с сервером"
-                                } else {
-                                    "Действия с профилем"
-                                },
-                            );
-                            Popup::menu(&more).show(|ui| {
-                                if servers {
-                                    if let Some(url) =
-                                        self.model.settings.servers[i].subscription.clone()
-                                    {
-                                        if ui.button("Обновить подписку").clicked()
+                                if position == 0
+                                    || self.model.settings.servers[indices[position - 1]]
+                                        .subscription
+                                        .as_deref()
+                                        != Some(source)
+                                {
+                                    let url = source.to_owned();
+                                    let name = v2dpi_windows_network::subscription_host(&url);
+                                    let state_id = ui.make_persistent_id(("subscription", &url));
+                                    expanded = group_header(ui, state_id, &name, |ui| {
+                                        if ui
+                                            .button("↻")
+                                            .on_hover_text("Обновить подписку")
+                                            .clicked()
                                         {
                                             self.error = self
                                                 .model
                                                 .import_subscription(&url)
                                                 .err()
                                                 .map(|e| (m, e));
-                                            ui.close();
                                         }
-                                    }
-                                    if ui
-                                        .add_enabled(
-                                            !selected && !self.model.settings.cascade.enabled,
-                                            Button::new("Использовать").frame(false),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.model.choose_server(i, self.hwnd());
-                                        ui.close();
-                                    }
-                                } else if ui.button("Переименовать…").clicked() {
-                                    self.prompt = Some(Prompt::Rename(key.clone(), name.clone()));
-                                    ui.close();
+                                        if ui
+                                            .add_enabled(
+                                                !self.model.busy && !self.model.checking,
+                                                Button::new("Пинг"),
+                                            )
+                                            .on_hover_text("Проверить серверы подписки")
+                                            .clicked()
+                                        {
+                                            self.model.check_servers(Some(&url));
+                                        }
+                                    });
                                 }
+                                if !expanded {
+                                    continue;
+                                }
+                            }
+                        }
+                        let (name, key, selected) = if servers {
+                            (
+                                self.model.settings.servers[i].name.clone(),
+                                String::new(),
+                                if self.model.settings.cascade.enabled {
+                                    active == Some(i)
+                                } else {
+                                    self.model.settings.selected == Some(i)
+                                },
+                            )
+                        } else {
+                            let p = &self.model.settings.profiles[i];
+                            (
+                                p.name.clone(),
+                                p.key.clone(),
+                                self.model.settings.profile == p.key,
+                            )
+                        };
+                        let row_height = if servers { 44. } else { 50. };
+                        let (mut r, row_response) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), row_height),
+                            Sense::hover(),
+                        );
+                        if servers && self.model.settings.servers[i].subscription.is_some() {
+                            draw_group_guide(ui, r);
+                            r.min.x += f32::from(GROUP_INDENT);
+                        }
+                        {
+                            let tile = Rect::from_center_size(
+                                pos2(r.left() + 15., r.center().y),
+                                vec2(30., 30.),
+                            );
+                            ui.painter().rect_filled(
+                                tile,
+                                7.,
+                                ui.visuals()
+                                    .extreme_bg_color
+                                    .lerp_to_gamma(ui.visuals().text_color(), 0.09),
+                            );
+                            let (icon, color) = if selected {
+                                (Icon::Check, accent(ui))
+                            } else {
+                                (
+                                    if servers {
+                                        Icon::Server
+                                    } else {
+                                        Icon::Profiles
+                                    },
+                                    ui.visuals().weak_text_color(),
+                                )
+                            };
+                            draw(ui, icon, tile.center(), 16., color);
+                        }
+                        let start = r.right() - (2. * 24. + 6.);
+                        let name_rect = Rect::from_min_max(
+                            pos2(r.left() + 38., r.top()),
+                            pos2(start - if servers { 80. } else { 8. }, r.bottom()),
+                        );
+                        // Long profile names may occupy the second line of the 44-point row.
+                        let family = if servers && selected {
+                            FontFamily::Name("Semibold".into())
+                        } else {
+                            FontFamily::Proportional
+                        };
+                        let mut job = egui::text::LayoutJob::simple_singleline(
+                            name.clone(),
+                            FontId::new(13., family),
+                            ui.visuals().text_color(),
+                        );
+                        job.wrap = egui::text::TextWrapping {
+                            max_width: name_rect.width().max(1.),
+                            max_rows: if servers { 1 } else { 2 },
+                            ..Default::default()
+                        };
+                        let galley = ui.painter().layout_job(job);
+                        ui.painter().galley(
+                            pos2(
+                                name_rect.left(),
+                                if servers {
+                                    name_rect.top() + 4.
+                                } else {
+                                    name_rect.center().y - galley.size().y / 2.
+                                },
+                            ),
+                            galley,
+                            ui.visuals().text_color(),
+                        );
+                        if servers {
+                            let color = ui.visuals().weak_text_color();
+                            if let Ok(host) = v2dpi_windows_network::server_host(
+                                &self.model.settings.servers[i].uri,
+                            ) {
+                                ui.painter().with_clip_rect(name_rect).text(
+                                    pos2(name_rect.left(), r.center().y + 1.),
+                                    Align2::LEFT_TOP,
+                                    host,
+                                    FontId::monospace(11.),
+                                    color,
+                                );
+                            }
+                            let status = match self.model.probe(i) {
+                                Probe::Success(ms) => format!("{ms} мс"),
+                                Probe::Checking => "Проверка…".into(),
+                                Probe::Failure(_) => "Ошибка".into(),
+                                Probe::None => String::new(),
+                            };
+                            ui.painter().text(
+                                pos2(start - 8., r.center().y),
+                                Align2::RIGHT_CENTER,
+                                status,
+                                FontId::proportional(11.),
+                                color,
+                            );
+                        }
+                        let mut label_area = name_rect;
+                        if servers {
+                            label_area.min.x = r.left();
+                        }
+                        let response = ui.interact(
+                            label_area,
+                            ui.make_persistent_id(("select", m, i)),
+                            Sense::click_and_drag(),
+                        );
+                        response.dnd_set_drag_payload(position);
+                        if let Some(source) = row_response.dnd_hover_payload::<usize>() {
+                            if *source < count
+                                && (!servers
+                                    || self.model.settings.servers[indices[*source]].subscription
+                                        == self.model.settings.servers[i].subscription)
+                            {
+                                let below = ui.input(|input| {
+                                    input
+                                        .pointer
+                                        .hover_pos()
+                                        .is_some_and(|p| p.y >= r.center().y)
+                                });
+                                let insertion = position + usize::from(below);
+                                let to = insertion - usize::from(*source < insertion);
+                                if to != *source {
+                                    ui.painter().hline(
+                                        r.x_range(),
+                                        if below { r.bottom() } else { r.top() },
+                                        (2., accent(ui)),
+                                    );
+                                }
+                                row_response.scroll_to_me(None);
+                                if row_response.dnd_release_payload::<usize>().is_some() {
+                                    moved = Some((indices[*source], indices[to]));
+                                }
+                            }
+                        }
+                        if !selected
+                            && !(servers && self.model.settings.cascade.enabled)
+                            && response.clicked()
+                        {
+                            if servers {
+                                self.model.choose_server(i, self.hwnd());
+                            } else {
+                                self.model.choose_profile(&key, self.hwnd());
+                            }
+                        }
+                        let actions = Rect::from_min_max(
+                            pos2(start, r.center().y - 12.),
+                            pos2(r.right(), r.center().y + 12.),
+                        );
+                        let mut row = ui.new_child(
+                            UiBuilder::new()
+                                .id_salt(("actions", i, m))
+                                .max_rect(actions)
+                                .layout(Layout::left_to_right(Align::Center)),
+                        );
+                        row.spacing_mut().item_spacing.x = 6.;
+                        if icon_button(
+                            &mut row,
+                            Icon::Edit,
+                            if servers {
+                                "Редактировать сервер"
+                            } else {
+                                "Редактировать профиль"
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.error = None;
+                            if servers {
+                                self.form = Some(ServerForm {
+                                    index: Some(i),
+                                    name: name.clone(),
+                                    link: String::new(),
+                                });
+                            } else {
+                                self.edit_profile(key.clone(), name.clone());
+                            }
+                        }
+                        let more = icon_button(
+                            &mut row,
+                            Icon::More,
+                            if servers {
+                                "Действия с сервером"
+                            } else {
+                                "Действия с профилем"
+                            },
+                        );
+                        Popup::menu(&more).show(|ui| {
+                            if servers {
                                 if ui
                                     .add_enabled(
-                                        servers || !selected,
-                                        Button::new("Удалить…").frame(false),
+                                        !selected && !self.model.settings.cascade.enabled,
+                                        Button::new("Использовать").frame(false),
                                     )
                                     .clicked()
                                 {
-                                    if servers
-                                        && selected
-                                        && self.model.enabled
-                                        && !self.model.settings.cascade.enabled
-                                    {
-                                        self.error = Some((
-                                            m,
-                                            "Сначала выберите другой сервер или выключите V2DPI"
-                                                .into(),
-                                        ));
-                                    } else {
-                                        self.prompt = Some(if servers {
-                                            Prompt::Server(i, name.clone())
-                                        } else {
-                                            Prompt::Profile(key.clone(), name.clone())
-                                        });
-                                    }
+                                    self.model.choose_server(i, self.hwnd());
                                     ui.close();
                                 }
-                            });
-                            ui.painter().hline(
-                                (r.left() + 34.)..=r.right(),
-                                r.bottom(),
-                                ui.visuals().widgets.noninteractive.bg_stroke,
-                            );
-                        }
-                    },
-                );
-            });
+                            } else {
+                                if ui.button("Создать копию").clicked() {
+                                    self.error =
+                                        self.model.duplicate_profile(&key).err().map(|e| (m, e));
+                                    ui.close();
+                                }
+                                if ui.button("Переименовать…").clicked() {
+                                    self.prompt = Some(Prompt::Rename(key.clone(), name.clone()));
+                                    ui.close();
+                                }
+                            }
+                            if ui
+                                .add_enabled(
+                                    servers || !selected,
+                                    Button::new("Удалить…").frame(false),
+                                )
+                                .clicked()
+                            {
+                                if servers
+                                    && selected
+                                    && self.model.enabled
+                                    && !self.model.settings.cascade.enabled
+                                {
+                                    self.error = Some((
+                                        m,
+                                        "Сначала выберите другой сервер или выключите V2DPI".into(),
+                                    ));
+                                } else {
+                                    self.prompt = Some(if servers {
+                                        Prompt::Server(i, name.clone())
+                                    } else {
+                                        Prompt::Profile(key.clone(), name.clone())
+                                    });
+                                }
+                                ui.close();
+                            }
+                        });
+                        ui.painter().hline(
+                            name_rect.left()..=r.right(),
+                            r.bottom(),
+                            ui.visuals().widgets.noninteractive.bg_stroke,
+                        );
+                    }
+                },
+            );
+        });
+        if let Some((from, to)) = moved {
+            self.error = (if servers {
+                self.model.move_server(from, to)
+            } else {
+                self.model.move_profile(from, to)
+            })
+            .err()
+            .map(|e| (m, e));
+        }
     }
     fn server_form(&mut self, ui: &mut Ui) {
         let Some(form) = self.form.as_mut() else {
@@ -544,7 +793,7 @@ impl Desktop {
             })
         });
         if save {
-            let result = if !editing && is_subscription(&form.link) {
+            let result = if subscription {
                 self.model.import_subscription(&form.link)
             } else {
                 self.model.save_server(form.index, &form.name, &form.link)
@@ -627,114 +876,67 @@ impl Desktop {
         let settings = &self.model.settings;
         self.model
             .priority_index
-            .and_then(|i| settings.cascade.servers.get(i))
-            .and_then(|key| {
-                settings
-                    .servers
-                    .iter()
-                    .find(|s| s.key().as_ref() == Ok(key))
-            })
-            .map(|s| format!("Активен: {}", s.name))
+            .and_then(|rank| settings.priority_indices().get(rank).copied())
+            .map(|i| format!("Активен: {}", settings.servers[i].name))
             .unwrap_or_else(|| "Ожидание доступного сервера".into())
     }
 
-    fn reserve_page(&mut self, ui: &mut Ui) {
-        let Some(draft) = self.reserve.as_mut() else {
+    fn priority_editor(&mut self, ctx: &Context) {
+        let Some(draft) = self.priority_draft.as_mut() else {
             return;
         };
-        let settings = &self.model.settings;
-        let servers: Vec<_> = settings
-            .servers
-            .iter()
-            .filter_map(|s| Some((s.key().ok()?, s.name.as_str())))
-            .collect();
-        ui.add_enabled_ui(!self.model.busy, |ui| {
-            ui.checkbox(&mut draft.enabled, RichText::new("Автоматически выбирать доступный сервер").strong());
-            ui.add_space(6.);
-            ui.weak("Первый доступный сервер принимает новые соединения. После минуты стабильной работы приоритетный сервер снова становится активным.");
-            ui.add_space(12.);
-            let can_add = draft.servers.len() < 3 && servers.iter().any(|(key, _)| !draft.servers.contains(key));
-            ui.horizontal(|ui| {
-                ui.strong("Порядок серверов");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_enabled_ui(can_add, |ui| {
-                        ui.menu_button("Добавить сервер", |ui| {
-                            for (key, name) in &servers {
-                                if !draft.servers.contains(key) && ui.button(*name).clicked() {
-                                    draft.servers.push(key.clone());
-                                    ui.close();
-                                }
-                            }
-                        });
+        let mut save = false;
+        let mut cancel = false;
+        let modal = Modal::new(Id::new("server-priority")).show(ctx, |ui| {
+            ui.set_width(300.);
+            ui.heading("Приоритет автопереключения");
+            let mut moved = None;
+            ScrollArea::vertical().max_height(280.).show(ui, |ui| {
+                for (i, (_, name)) in draft.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.weak((i + 1).to_string());
+                        ui.add_sized(
+                            [ui.available_width() - 76., 24.],
+                            Label::new(name).truncate(),
+                        );
+                        if ui
+                            .add_enabled(i > 0, Button::new("↑"))
+                            .on_hover_text("Выше")
+                            .clicked()
+                        {
+                            moved = Some((i, i - 1));
+                        }
+                        if ui
+                            .add_enabled(i + 1 < draft.len(), Button::new("↓"))
+                            .on_hover_text("Ниже")
+                            .clicked()
+                        {
+                            moved = Some((i, i + 1));
+                        }
                     });
-                });
-            });
-            ui.separator();
-            if draft.servers.is_empty() {
-                ui.add_space(6.);
-                ui.vertical_centered(|ui| {
-                    ui.weak(if servers.len() < 2 {
-                        "Добавьте хотя бы два VLESS-сервера в разделе «Управление серверами»."
-                    } else {
-                        "Выберите основной сервер, затем добавьте резервный."
-                    });
-                });
-            }
-            let mut action = None;
-            for (index, key) in draft.servers.iter().enumerate() {
-                let name = servers.iter().find(|(k, _)| k == key)
-                    .map_or("Сервер удалён", |(_, name)| *name);
-                ui.horizontal(|ui| {
-                    ui.weak((index + 1).to_string());
-                    let label = Label::new(name).halign(Align::Min).truncate();
-                    ui.add_sized([ui.available_width() - 105., 28.], label);
-                    if ui.add_enabled(index > 0, Button::new("↑")).on_hover_text("Повысить приоритет").clicked() {
-                        action = Some((index, Some(index - 1)));
-                    }
-                    if ui.add_enabled(index + 1 < draft.servers.len(), Button::new("↓")).on_hover_text("Понизить приоритет").clicked() {
-                        action = Some((index, Some(index + 1)));
-                    }
-                    if ui.button("−").on_hover_text("Убрать из списка").clicked() {
-                        action = Some((index, None));
-                    }
-                });
-            }
-            if let Some((index, destination)) = action {
-                if let Some(other) = destination {
-                    draft.servers.swap(index, other);
-                } else {
-                    draft.servers.remove(index);
                 }
+            });
+            if let Some((a, b)) = moved {
+                draft.swap(a, b);
             }
+            ui.horizontal(|ui| {
+                cancel = ui.button("Отмена").clicked();
+                save = ui
+                    .add_enabled(!self.model.busy, Button::new("Сохранить"))
+                    .clicked();
+            });
         });
-        let dirty = *draft != settings.cascade;
-        let valid = !draft.enabled
-            || ((2..=3).contains(&draft.servers.len())
-                && draft
-                    .servers
-                    .iter()
-                    .all(|k| servers.iter().any(|(key, _)| key == k)));
-        let copy = draft.clone();
-        ui.add_space(10.);
-        if let Some((Manager::Reserve, err)) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, err);
-        } else if let Some(err) = &self.model.notice {
-            ui.weak(err);
-        } else if settings.cascade.enabled {
-            ui.weak(self.reserve_status());
+        if save {
+            let order = draft.iter().map(|(uri, _)| uri.clone()).collect::<Vec<_>>();
+            self.error = self
+                .model
+                .set_priority(&order)
+                .err()
+                .map(|e| (Manager::Servers, e));
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add_enabled(dirty && valid && !self.model.busy, Button::new("Сохранить"))
-                .clicked()
-            {
-                self.error = self
-                    .model
-                    .configure_cascade(copy)
-                    .err()
-                    .map(|e| (Manager::Reserve, e));
-            }
-        });
+        if save || cancel || modal.should_close() {
+            self.priority_draft = None;
+        }
     }
 
     fn settings_page(&mut self, ui: &mut Ui) {
@@ -748,6 +950,78 @@ impl Desktop {
         } else {
             14.
         };
+        ui.horizontal(|ui| {
+            ui.label("Тема");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                for (choice, name) in [
+                    (AppTheme::Dark, "Тёмная"),
+                    (AppTheme::Light, "Светлая"),
+                    (AppTheme::System, "Системная"),
+                ] {
+                    let selected = self.model.settings.theme == choice;
+                    let ink = ui.visuals().text_color();
+                    let surface = ui.visuals().extreme_bg_color;
+                    let button = Button::selectable(
+                        selected,
+                        RichText::new(name).color(if selected { surface } else { ink }),
+                    )
+                    .fill(if selected {
+                        ink
+                    } else {
+                        ui.visuals().faint_bg_color
+                    });
+                    if ui.add_enabled(!self.model.show_busy(), button).clicked() && !self.model.busy
+                    {
+                        match self.model.set_theme(choice) {
+                            Ok(()) => ui.ctx().set_theme(choice.preference()),
+                            Err(e) => self.error = Some((Manager::Settings, e)),
+                        }
+                    }
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.label("Палитра");
+            let dark = ui.visuals().dark_mode;
+            let stored = if dark {
+                &self.model.settings.dark_preset
+            } else {
+                &self.model.settings.light_preset
+            };
+            let current = preset(stored, dark);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_enabled_ui(!self.model.show_busy(), |ui| {
+                    lock_during_switch(ui, self.model.busy);
+                    let button = palette_row(ui, current, dark, false, true);
+                    Popup::menu(&button).width(232.).show(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.;
+                        ScrollArea::vertical().max_height(320.).show(ui, |ui| {
+                            let available = presets().iter().filter(|p| p.colors(dark).is_some());
+                            for choice in available
+                                .clone()
+                                .filter(|p| p.id != "codex")
+                                .chain(available.filter(|p| p.id == "codex"))
+                            {
+                                if palette_row(ui, choice, dark, choice.id == current.id, false)
+                                    .clicked()
+                                {
+                                    match self.model.set_palette(dark, &choice.id) {
+                                        Ok(()) => apply_palettes(
+                                            ui.ctx(),
+                                            &self.model.settings.light_preset,
+                                            &self.model.settings.dark_preset,
+                                        ),
+                                        Err(e) => self.error = Some((Manager::Settings, e)),
+                                    }
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                });
+            });
+        });
+        separator(ui);
         ui.horizontal(|ui| {
             ui.label("Автозапуск");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -769,17 +1043,64 @@ impl Desktop {
             });
         });
         separator(ui);
+        let saved_port = self.model.settings.port.to_string();
+        let mut save = false;
         ui.horizontal(|ui| {
             ui.label("Локальный порт");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(
-                    TextEdit::singleline(&mut self.port)
-                        .hint_text("1024–65535")
-                        .desired_width(94.)
-                        .char_limit(5),
-                );
+                ui.add_enabled_ui(!self.model.show_busy(), |ui| {
+                    lock_during_switch(ui, self.model.busy);
+                    Frame::group(ui.style())
+                        .inner_margin(Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.allocate_ui_with_layout(
+                                vec2(90., 24.),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    let edit = ui.add(
+                                        TextEdit::singleline(&mut self.port)
+                                            .desired_width(60.)
+                                            .frame(false)
+                                            .char_limit(5),
+                                    );
+                                    if edit.lost_focus() || edit.has_focus() {
+                                        if ui.input(|i| i.key_pressed(Key::Escape)) {
+                                            self.port.clone_from(&saved_port);
+                                            self.error = None;
+                                        } else if ui.input(|i| i.key_pressed(Key::Enter)) {
+                                            save = true;
+                                        }
+                                    }
+                                    if edit.changed() {
+                                        self.error = None;
+                                    }
+                                    if self.port != saved_port
+                                        && icon_button(ui, Icon::Check, "Сохранить порт").clicked()
+                                    {
+                                        save = true;
+                                    }
+                                },
+                            );
+                        });
+                });
             });
         });
+        if save && self.port != saved_port {
+            let hwnd = self.hwnd();
+            let result = self
+                .port
+                .trim()
+                .parse::<u16>()
+                .map_err(|_| "Введите номер порта".to_owned())
+                .and_then(|port| self.model.set_port(port, hwnd).map(|_| port));
+            match result {
+                Ok(port) => {
+                    self.error = None;
+                    self.port = port.to_string();
+                }
+                Err(message) => self.error = Some((Manager::Settings, message)),
+            }
+        }
         if let Some(error) = self
             .error
             .as_ref()
@@ -796,167 +1117,133 @@ impl Desktop {
                 .wrap(),
             );
         }
+        separator(ui);
         ui.horizontal(|ui| {
+            ui.label("Обновления");
+            ui.weak(crate::update::VERSION);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let changed = self.port != self.model.settings.port.to_string();
-                if ui
-                    .add_enabled(!self.model.busy && changed, Button::new("Применить"))
-                    .clicked()
-                {
-                    let hwnd = self.hwnd();
-                    let result = self
-                        .port
-                        .trim()
-                        .parse::<u16>()
-                        .map_err(|_| "Введите номер порта".to_owned())
-                        .and_then(|p| self.model.set_port(p, hwnd));
-                    self.error = result.err().map(|e| (Manager::Settings, e));
-                    if self.error.is_none() {
-                        self.port = self.model.settings.port.to_string();
+                if let Some(version) = self.updater.available() {
+                    if ui
+                        .add_enabled(
+                            !self.updater.working(),
+                            Button::new(format!("Обновить до {version}")),
+                        )
+                        .clicked()
+                    {
+                        self.updater.download();
+                    }
+                } else {
+                    let label = if self.updater.working() {
+                        "Проверка…"
+                    } else if self.updater.status == "Установлена последняя версия"
+                    {
+                        "Актуально"
+                    } else {
+                        "Проверить"
+                    };
+                    if ui
+                        .add_enabled(
+                            !self.updater.working(),
+                            Button::new(label).min_size(vec2(100., 26.)),
+                        )
+                        .on_hover_text("Проверить обновления")
+                        .clicked()
+                    {
+                        self.updater.check();
                     }
                 }
-                if self.model.busy {
-                    ui.add(Spinner::new().size(14.));
+                if !self.updater.status.is_empty()
+                    && !self.updater.working()
+                    && self.updater.status != "Установлена последняя версия"
+                {
+                    let status = ui.small_button("ⓘ").on_hover_text(&self.updater.status);
+                    Popup::menu(&status).show(|ui| {
+                        ui.set_max_width(280.);
+                        ui.label(&self.updater.status);
+                    });
                 }
             });
         });
-        separator(ui);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!("Версия {}", crate::update::VERSION));
-            if let Some(version) = self.updater.available() {
-                if ui
-                    .add_enabled(
-                        !self.updater.working(),
-                        Button::new(format!("Обновить до {version}")),
-                    )
-                    .clicked()
-                {
-                    self.updater.download();
-                }
-            } else if ui
-                .add_enabled(!self.updater.working(), Button::new("Проверить обновления"))
-                .clicked()
-            {
-                self.updater.check();
-            }
-        });
-        if !self.updater.status.is_empty() {
-            ui.small(&self.updater.status);
-        }
     }
 
-    pub(super) fn editor_window(&mut self, parent: &Context) {
-        let Some(editor) = &self.editor else { return };
-        let viewport = ViewportBuilder::default()
-            .with_title(format!("Профиль: {}", editor.name))
-            .with_decorations(false)
-            .with_inner_size([720., 500.])
-            .with_min_inner_size([580., 360.]);
-        parent.show_viewport_deferred(ViewportId::from_hash_of(EDITOR_ID), viewport, |ctx, _| {
-            with_ui(|app| app.editor_frame(ctx))
-        });
-    }
-    fn editor_frame(&mut self, ctx: &Context) {
+    fn editor_page(&mut self, ui: &mut Ui, height: f32) {
         let hwnd = self.hwnd();
         let Some(editor) = &mut self.editor else {
             return;
         };
-        let mut close = false;
-        if ctx.input(|i| i.viewport().close_requested() || i.key_pressed(Key::Escape)) {
-            self.editor = None;
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            ctx.request_repaint_of(Manager::Profiles.id());
-            return;
-        }
-        CentralPanel::default()
-            .frame(
-                Frame::new()
-                    .inner_margin(20)
-                    .fill(ctx.style().visuals.panel_fill),
-            )
-            .show(ctx, |ui| {
-                let heading = ui.add(
-                    Label::new(strong(&format!("Профиль: {}", editor.name), 20.))
-                        .sense(Sense::drag()),
-                );
-                if heading.drag_started() {
-                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                }
-                ui.label(
-                    RichText::new("Пути к спискам: [списки]/имя.txt.")
-                        .small()
-                        .weak(),
-                );
-                let available =
-                    ui.available_height() - if editor.error.is_some() { 74. } else { 40. };
-                Frame::new()
-                    .fill(ui.visuals().extreme_bg_color)
-                    .stroke(ui.visuals().widgets.inactive.bg_stroke)
-                    .inner_margin(5)
+        let mut close = ui.input(|i| i.key_pressed(Key::Escape));
+        ui.label(strong(&editor.name, 16.));
+        ui.label(
+            RichText::new("Пути к спискам: [списки]/имя.txt.")
+                .small()
+                .weak(),
+        );
+        let available = height - if editor.error.is_some() { 74. } else { 40. };
+        Frame::new()
+            .fill(ui.visuals().extreme_bg_color)
+            .stroke(ui.visuals().widgets.inactive.bg_stroke)
+            .inner_margin(5)
+            .show(ui, |ui| {
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .max_height(available.max(100.) - 10.)
                     .show(ui, |ui| {
-                        ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .max_height(available.max(100.) - 10.)
-                            .show(ui, |ui| {
-                                let edit = TextEdit::multiline(&mut editor.json)
-                                    .id_salt(EDITOR_ID)
-                                    .font(FontId::monospace(12.))
-                                    .desired_width(f32::INFINITY)
-                                    .frame(false)
-                                    .code_editor()
-                                    .lock_focus(true);
-                                ui.add(edit);
-                            });
+                        let edit = TextEdit::multiline(&mut editor.json)
+                            .id_salt(EDITOR_ID)
+                            .font(FontId::monospace(12.))
+                            .desired_width(f32::INFINITY)
+                            .frame(false)
+                            .code_editor()
+                            .lock_focus(true);
+                        ui.add(edit);
                     });
-                if let Some(e) = &editor.error {
-                    ui.label(RichText::new(e).small().color(ui.visuals().error_fg_color));
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("Открыть файл…").clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("JSON", &["json"])
-                            .pick_file()
-                        {
-                            match read_json(&path) {
-                                Ok(json) => {
-                                    editor.json = json;
-                                    editor.error = None;
-                                }
-                                Err(e) => editor.error = Some(e),
-                            }
-                        }
-                    }
-                    if ui.button("Сохранить в файл…").clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .set_file_name("v2dpi-configuration.json")
-                            .add_filter("JSON", &["json"])
-                            .save_file()
-                        {
-                            editor.error = write_json(&path, &editor.json).err();
-                        }
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add_enabled(!self.model.busy, Button::new("Проверить и применить"))
-                            .clicked()
-                        {
-                            match self.model.save_profile(&editor.key, &editor.json, hwnd) {
-                                Ok(()) => close = true,
-                                Err(e) => {
-                                    editor.error = Some(format!("Конфигурация не применена: {e}"))
-                                }
-                            }
-                        }
-                        if ui.button("Отмена").clicked() {
-                            close = true;
-                        }
-                    });
-                });
             });
+        if let Some(e) = &editor.error {
+            ui.label(RichText::new(e).small().color(ui.visuals().error_fg_color));
+        }
+        ui.horizontal(|ui| {
+            ui.menu_button("Файл", |ui| {
+                if ui.button("Открыть файл…").clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("JSON", &["json"])
+                        .pick_file()
+                    {
+                        match read_json(&path) {
+                            Ok(json) => {
+                                editor.json = json;
+                                editor.error = None;
+                            }
+                            Err(e) => editor.error = Some(e),
+                        }
+                    }
+                }
+                if ui.button("Сохранить в файл…").clicked() {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_file_name("v2dpi-configuration.json")
+                        .add_filter("JSON", &["json"])
+                        .save_file()
+                    {
+                        editor.error = write_json(&path, &editor.json).err();
+                    }
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(!self.model.busy, Button::new("Применить"))
+                    .clicked()
+                {
+                    match self.model.save_profile(&editor.key, &editor.json, hwnd) {
+                        Ok(()) => close = true,
+                        Err(e) => editor.error = Some(format!("Конфигурация не применена: {e}")),
+                    }
+                }
+                if ui.button("Отмена").clicked() {
+                    close = true;
+                }
+            });
+        });
         if close {
             self.editor = None;
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            ctx.request_repaint_of(Manager::Profiles.id());
         }
     }
 }

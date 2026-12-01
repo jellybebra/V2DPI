@@ -50,7 +50,7 @@ impl Model {
         let url = self.subscription.take().unwrap().url;
         let result = result.and_then(|nodes| {
             let next = replace(&self.settings, &url, nodes, self.enabled)?;
-            self.persist(next)?;
+            self.save_catalog(next)?;
             self.probes.cancel();
             Ok(())
         });
@@ -97,20 +97,13 @@ fn replace(
                 name: name.clone(),
                 uri: uri.clone(),
                 subscription: Some(url.into()),
+                priority: None,
             });
         }
     }
     next.deduplicate_servers();
     if next.selected.is_none() && !next.servers.is_empty() {
         next.selected = Some(0);
-    }
-    if next.cascade.enabled {
-        next.route().map_err(|_|"В подписке больше нет одного из выбранных серверов. Измените список автоматического переключения и повторите обновление.")?;
-    }
-    if !next.cascade.enabled {
-        let available: std::collections::HashSet<_> =
-            next.servers.iter().filter_map(|s| s.key().ok()).collect();
-        next.cascade.servers.retain(|key| available.contains(key));
     }
     Ok(next)
 }
@@ -146,6 +139,7 @@ mod tests {
             name: "My server".into(),
             uri: node("a").1.replace("#a", "&sni=A.EXAMPLE.COM#personal"),
             subscription: None,
+            priority: None,
         });
         state.selected = Some(0);
         let state = replace(&state, first, vec![node("a"), node("b")], true).unwrap();

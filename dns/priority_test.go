@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,6 +39,30 @@ func TestPriorityRecovery(t *testing.T) {
 	} {
 		if got := p.choose(zero.Add(time.Duration(c.second)*time.Second), c.up); got != c.want {
 			t.Fatalf("at %d: want %d, got %d", c.second, c.want, got)
+		}
+	}
+}
+
+func TestPriorityStatusEncoding(t *testing.T) {
+	for _, sample := range []struct {
+		index int32
+		want  []byte
+	}{
+		{0, []byte{0}}, {4, []byte{4}}, {254, []byte{254}},
+		{255, []byte{255, 0, 0, 0, 255}}, {256, []byte{255, 0, 0, 1, 0}},
+	} {
+		var active atomic.Int32
+		active.Store(sample.index)
+		client, server := net.Pipe()
+		go func() { defer server.Close(); routeClient(server, nil, &active) }()
+		client.SetDeadline(time.Now().Add(time.Second))
+		if _, err := client.Write([]byte{0xfe}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(client)
+		client.Close()
+		if err != nil || !bytes.Equal(got, sample.want) {
+			t.Fatalf("position %d: got %x, err %v", sample.index, got, err)
 		}
 	}
 }

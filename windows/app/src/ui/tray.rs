@@ -22,14 +22,21 @@ use windows_sys::Win32::{
     UI::{Shell::*, WindowsAndMessaging::*},
 };
 
-struct ProfileMenu {
-    anchor: RECT,
-    items: Vec<(String, String)>,
-    selected: String,
+#[derive(Clone, PartialEq)]
+pub enum Choice {
+    Profile(String),
+    Automatic,
+    Server(String),
 }
 
-impl ProfileMenu {
-    fn track(&self, hwnd: HWND) -> io::Result<Option<String>> {
+struct SelectionMenu {
+    anchor: RECT,
+    items: Vec<(Choice, String)>,
+    selected: Option<Choice>,
+}
+
+impl SelectionMenu {
+    fn track(&self, hwnd: HWND) -> io::Result<Option<Choice>> {
         unsafe {
             let menu = CreatePopupMenu();
             if menu.is_null() {
@@ -38,11 +45,13 @@ impl ProfileMenu {
             let result = (|| {
                 for (index, (key, name)) in self.items.iter().enumerate() {
                     let label = name.replace('&', "&&").replace(char::is_control, " ");
-                    let flags = if *key == self.selected {
+                    let flags = if Some(key) == self.selected.as_ref() {
                         MF_CHECKED
                     } else {
                         MF_UNCHECKED
                     };
+                    let disabled = matches!(key, Choice::Automatic) && self.items.len() < 3;
+                    let flags = flags | if disabled { MF_GRAYED } else { 0 };
                     if AppendMenuW(menu, MF_STRING | flags, index + 1, wide(label).as_ptr()) == 0 {
                         return Err(io::Error::last_os_error());
                     }
@@ -73,13 +82,13 @@ impl ProfileMenu {
 }
 
 pub enum Event {
-    Profile(String),
+    Select(Choice),
     MenuError(String),
     Open,
     Hide,
     Exit,
 }
-const PROFILE_MENU: u32 = WM_APP + 186;
+const SELECTION_MENU: u32 = WM_APP + 186;
 const MESSAGE: u32 = WM_APP + 185;
 fn reopen_message() -> u32 {
     unsafe { RegisterWindowMessageW(wide("V2DPI.Windows.OpenPanel").as_ptr()) }
@@ -112,7 +121,7 @@ struct State {
     created: u32,
     reopen: u32,
     hidden: Cell<Option<Instant>>,
-    pending_menu: RefCell<Option<ProfileMenu>>,
+    pending_menu: RefCell<Option<SelectionMenu>>,
     tracking_menu: Cell<bool>,
 }
 unsafe fn icon(hwnd: HWND, command: u32) -> bool {
@@ -157,14 +166,14 @@ unsafe extern "system" fn procedure(
     };
     // TrackPopupMenuEx runs a nested message loop. Open it after egui finishes
     // the frame, so native callbacks can still poll the connection model.
-    if msg == PROFILE_MENU {
+    if msg == SELECTION_MENU {
         let pending = state.pending_menu.take();
         if let Some(menu) = pending.filter(|_| IsWindowVisible(hwnd) != 0) {
             state.tracking_menu.set(true);
             let result = menu.track(hwnd);
             state.tracking_menu.set(false);
             match result {
-                Ok(Some(key)) => send(Event::Profile(key)),
+                Ok(Some(key)) => send(Event::Select(key)),
                 Err(e) => send(Event::MenuError(e.to_string())),
                 Ok(None) => {}
             }
@@ -251,12 +260,12 @@ impl Tray {
             callback_state: state,
         })
     }
-    pub fn show_profiles(
+    pub fn show_choices(
         &self,
         rect: egui::Rect,
         scale: f32,
-        items: Vec<(String, String)>,
-        selected: String,
+        items: Vec<(Choice, String)>,
+        selected: Option<Choice>,
     ) -> io::Result<()> {
         let mut origin = POINT::default();
         unsafe {
@@ -269,12 +278,14 @@ impl Tray {
                 right: origin.x + (rect.right() * scale).ceil() as i32,
                 bottom: origin.y + (rect.bottom() * scale).ceil() as i32,
             };
-            self.callback_state.pending_menu.replace(Some(ProfileMenu {
-                anchor,
-                items,
-                selected,
-            }));
-            if PostMessageW(self.hwnd, PROFILE_MENU, 0, 0) == 0 {
+            self.callback_state
+                .pending_menu
+                .replace(Some(SelectionMenu {
+                    anchor,
+                    items,
+                    selected,
+                }));
+            if PostMessageW(self.hwnd, SELECTION_MENU, 0, 0) == 0 {
                 self.callback_state.pending_menu.take();
                 return Err(io::Error::last_os_error());
             }

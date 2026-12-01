@@ -292,7 +292,11 @@ func routeClient(c net.Conn, members []poolMember, active *atomic.Int32) {
 	_ = c.SetReadDeadline(time.Time{})
 	selected := active.Load()
 	if first[0] == 0xfe {
-		_, _ = c.Write([]byte{byte(selected)})
+		if selected < 0xff {
+			_, _ = c.Write([]byte{byte(selected)})
+		} else {
+			_, _ = c.Write(binary.BigEndian.AppendUint32([]byte{0xff}, uint32(selected)))
+		}
 		return
 	}
 	if first[0] != 5 || selected == 0 {
@@ -311,10 +315,10 @@ func routeClient(c net.Conn, members []poolMember, active *atomic.Int32) {
 
 func runPriority(iface string, input io.Reader) error {
 	var conf poolConfig
-	if err := json.NewDecoder(io.LimitReader(input, 65536)).Decode(&conf); err != nil {
+	if err := json.NewDecoder(io.LimitReader(input, 2<<20)).Decode(&conf); err != nil {
 		return err
 	}
-	if len(conf.Members) < 2 || len(conf.Members) > 3 || conf.Listen == 0 {
+	if len(conf.Members) < 2 || conf.Listen == 0 {
 		return errors.New("invalid priority pool")
 	}
 	return servePool(context.Background(), iface, conf, publicChecks.healthy)

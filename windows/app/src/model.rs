@@ -64,6 +64,24 @@ impl Model {
         self.settings = next;
         Ok(())
     }
+    pub fn switching_server(&self) -> bool {
+        self.pending_server.is_some()
+            || self
+                .candidate
+                .as_ref()
+                .is_some_and(|next| next.cascade.enabled != self.settings.cascade.enabled)
+    }
+
+    pub fn switching_profile(&self) -> bool {
+        self.candidate
+            .as_ref()
+            .is_some_and(|next| next.profile != self.settings.profile)
+    }
+
+    pub fn show_busy(&self) -> bool {
+        self.busy && !self.switching_server() && !self.switching_profile()
+    }
+
     fn ready(&self) -> Result<(), String> {
         if self.busy || self.exiting {
             Err("Дождитесь завершения переключения".into())
@@ -76,42 +94,25 @@ impl Model {
             self.notice = Some(message);
         }
     }
-    pub fn use_found_servers(&mut self, found: &[v2dpi_finder::Server]) -> Result<(), String> {
+    pub fn set_palette(&mut self, dark: bool, id: &str) -> Result<(), String> {
         self.ready()?;
-        let cutoff = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            .saturating_sub(100);
         let mut next = self.settings.clone();
-        let mut keys = Vec::new();
-        for row in found.iter().filter(|s| s.checked_at >= cutoff).take(3) {
-            let item = Server {
-                name: row.name.clone(),
-                uri: row.uri.clone(),
-                subscription: None,
-            };
-            let key = item.key()?;
-            if !next
-                .servers
-                .iter()
-                .any(|server| server.key().as_ref() == Ok(&key))
-            {
-                next.selected.get_or_insert(next.servers.len());
-                next.servers.push(item);
-            }
-            keys.push(key);
-        }
-        if keys.len() < 2 {
-            return Err("Для переключения нужны два недавно проверенных сервера".into());
-        }
-        next.cascade = settings::Cascade {
-            enabled: true,
-            servers: keys,
+        let preset = if dark {
+            &mut next.dark_preset
+        } else {
+            &mut next.light_preset
         };
-        next.route()?;
-        self.apply(next)
+        *preset = id.to_owned();
+        self.persist(next)
     }
+
+    pub fn set_theme(&mut self, theme: settings::AppTheme) -> Result<(), String> {
+        self.ready()?;
+        let mut next = self.settings.clone();
+        next.theme = theme;
+        self.persist(next)
+    }
+
     pub fn save_finder(&mut self, options: &v2dpi_finder::Settings) -> Result<(), String> {
         self.ready()?;
         options.validate().map_err(|e| e.to_string())?;
@@ -119,22 +120,85 @@ impl Model {
         next.finder = options.clone();
         self.persist(next)
     }
-    pub fn configure_cascade(&mut self, cascade: settings::Cascade) -> Result<(), String> {
+    pub fn set_auto_switch(&mut self, enabled: bool) -> Result<(), String> {
         self.ready()?;
-        let mut next = self.settings.clone();
-        next.cascade = cascade;
-        if next.cascade.enabled {
-            next.route()?;
-        }
-        if next.cascade == self.settings.cascade {
+        if enabled == self.settings.cascade.enabled {
             return Ok(());
         }
-        if self.settings.cascade.enabled || next.cascade.enabled {
+        let mut next = self.settings.clone();
+        next.cascade.enabled = enabled;
+        if enabled {
+            next.route()?;
+        }
+        self.apply(next)
+    }
+
+    fn save_catalog(&mut self, mut next: Settings) -> Result<(), String> {
+        if next.servers.len() < 2 {
+            next.cascade.enabled = false;
+        }
+        if self.settings.cascade.enabled
+            && self.enabled
+            && self
+                .settings
+                .priority_indices()
+                .iter()
+                .map(|&i| &self.settings.servers[i].uri)
+                .ne(next
+                    .priority_indices()
+                    .iter()
+                    .map(|&i| &next.servers[i].uri))
+        {
             self.apply(next)
         } else {
             self.persist(next)
         }
     }
+
+    pub fn move_server(&mut self, from: usize, to: usize) -> Result<(), String> {
+        self.ready()?;
+        if from == to {
+            return Ok(());
+        }
+        let mut next = self.settings.clone();
+        if from >= next.servers.len() || to >= next.servers.len() {
+            return Err("Список серверов изменился".into());
+        }
+        for (rank, i) in next.priority_indices().into_iter().enumerate() {
+            next.servers[i].priority = Some(rank);
+        }
+        let selected = next.selected.map(|i| next.servers[i].uri.clone());
+        let server = next.servers.remove(from);
+        next.servers.insert(to, server);
+        next.selected = selected.and_then(|uri| next.servers.iter().position(|s| s.uri == uri));
+        self.save_catalog(next)
+    }
+
+    pub fn set_priority(&mut self, order: &[String]) -> Result<(), String> {
+        self.ready()?;
+        let mut next = self.settings.clone();
+        let ranks: std::collections::HashMap<_, _> =
+            order.iter().enumerate().map(|(i, uri)| (uri, i)).collect();
+        if ranks.len() != next.servers.len() {
+            return Err("Список серверов изменился".into());
+        }
+        for server in &mut next.servers {
+            server.priority = Some(*ranks.get(&server.uri).ok_or("Список серверов изменился")?);
+        }
+        self.save_catalog(next)
+    }
+
+    pub fn move_profile(&mut self, from: usize, to: usize) -> Result<(), String> {
+        self.ready()?;
+        let mut next = self.settings.clone();
+        if from >= next.profiles.len() || to >= next.profiles.len() {
+            return Err("Список профилей изменился".into());
+        }
+        let profile = next.profiles.remove(from);
+        next.profiles.insert(to, profile);
+        self.persist(next)
+    }
+
     fn connect(&mut self, hwnd: isize) -> Result<(), String> {
         let uri = self.settings.route()?;
         let profile = self.settings.current_profile();
@@ -193,9 +257,8 @@ impl Model {
         Ok(())
     }
     pub fn choose_server(&mut self, index: usize, _hwnd: isize) {
-        if self.settings.cascade.enabled
-            || self.ready().is_err()
-            || self.settings.selected == Some(index)
+        if self.ready().is_err()
+            || (!self.settings.cascade.enabled && self.settings.selected == Some(index))
         {
             return;
         }
@@ -213,6 +276,7 @@ impl Model {
         } else {
             let mut next = self.settings.clone();
             next.selected = Some(index);
+            next.cascade.enabled = false;
             let result = self.persist(next);
             self.remember_error(result);
         }
@@ -223,12 +287,16 @@ impl Model {
             .and_then(|p| p["fastRetry"].as_bool())
             .unwrap_or(false)
     }
-    pub fn check_all(&mut self) {
+    pub fn check_servers(&mut self, subscription: Option<&str>) {
         if self.busy || self.checking {
             return;
         }
         self.probes.begin(
-            self.settings.servers.iter().map(|s| s.uri.clone()),
+            self.settings
+                .servers
+                .iter()
+                .filter(|s| subscription.is_none() || s.subscription.as_deref() == subscription)
+                .map(|s| s.uri.clone()),
             self.fast_retry(),
         );
         self.checking = self.probes.busy();
@@ -253,6 +321,7 @@ impl Model {
             Probe::Success(_) => {
                 let mut next = self.settings.clone();
                 next.selected = Some(i);
+                next.cascade.enabled = false;
                 self.apply(next)
             }
             Probe::Failure(e) => Err(format!("Сервер не прошёл проверку. {e}")),
@@ -360,8 +429,7 @@ impl Model {
             .transpose()?;
         if old.is_some()
             && self.enabled
-            && !self.settings.cascade.enabled
-            && self.settings.selected == index
+            && index.is_some_and(|i| self.settings.uses_server(i))
             && !link.is_empty()
         {
             return Err(
@@ -385,6 +453,7 @@ impl Model {
             value => value.into(),
         };
         let entry = Server {
+            priority: old.and_then(|s| s.priority),
             name,
             uri: uri.into(),
             subscription: old
@@ -393,24 +462,12 @@ impl Model {
         };
         let changed_uri = old.filter(|s| s.uri != entry.uri).map(|s| s.uri.clone());
         if let Some(i) = index {
-            if changed_uri.is_some() {
-                let old_key = next.servers[i].key()?;
-                if let Some(key) = next.cascade.servers.iter_mut().find(|k| **k == old_key) {
-                    let new_key = entry.key()?;
-                    if self.enabled && next.cascade.enabled && new_key != old_key {
-                        return Err(
-                            "Для замены ссылки выключите автоматическое переключение".into()
-                        );
-                    }
-                    *key = new_key;
-                }
-            }
             next.servers[i] = entry;
         } else {
             next.selected.get_or_insert(next.servers.len());
             next.servers.push(entry);
         }
-        self.persist(next)?;
+        self.save_catalog(next)?;
         if let Some(uri) = changed_uri {
             self.probes.forget(&uri);
         }
@@ -426,18 +483,12 @@ impl Model {
             return Err("Сервер уже удалён".into());
         }
         let removed = next.servers.remove(index);
-        if let Ok(key) = removed.key() {
-            if next.cascade.enabled && next.cascade.servers.contains(&key) {
-                return Err("Сначала уберите сервер из списка автоматического переключения".into());
-            }
-            next.cascade.servers.retain(|s| *s != key);
-        }
         next.selected = match next.selected {
             Some(i) if i > index => Some(i - 1),
             Some(i) if i == index => (!next.servers.is_empty()).then_some(0),
             other => other,
         };
-        self.persist(next)?;
+        self.save_catalog(next)?;
         self.probes.forget(&removed.uri);
         Ok(())
     }

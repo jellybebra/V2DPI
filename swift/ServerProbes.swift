@@ -7,14 +7,31 @@ enum ServerProbeResult: Equatable {
     case failure(String)
 }
 
-// Serial checks avoid flooding the network or measuring competing test requests.
-// This actor is separate from the service that controls the active connection.
-private actor ServerProbeRunner {
-    static let shared = ServerProbeRunner()
+// Each measurement blocks while its helper runs. Keep those waits off Swift's
+// cooperative executor and limit how many Xray processes run at once.
+enum ServerProbeQueue {
+    private static let workers: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "V2DPI server probes"
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 4
+        return queue
+    }()
 
-    func measure(_ server: ProxyServer, fastRetry: Bool) async throws -> Int {
-        try Task.checkCancellation()
-        return try VLESSProfile.measure(server, fastRetry: fastRetry)
+    static func run(_ measure: @escaping @Sendable (Progress) throws -> Int) async throws -> Int {
+        let progress = Progress(totalUnitCount: 1)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { completion in
+                workers.addOperation {
+                    completion.resume(with: Result {
+                        guard !progress.isCancelled else { throw CancellationError() }
+                        return try measure(progress)
+                    })
+                }
+            }
+        } onCancel: {
+            progress.cancel()
+        }
     }
 }
 
@@ -29,8 +46,10 @@ final class ServerProbes: ObservableObject {
     private var profiles: [String: Data] = [:]
     private let measure: @Sendable (ProxyServer, Bool) async throws -> Int
 
-    init(measure: @escaping @Sendable (ProxyServer, Bool) async throws -> Int = {
-        try await ServerProbeRunner.shared.measure($0, fastRetry: $1)
+    init(measure: @escaping @Sendable (ProxyServer, Bool) async throws -> Int = { server, fastRetry in
+        try await ServerProbeQueue.run { progress in
+            try VLESSProfile.measure(server, fastRetry: fastRetry, isCancelled: { progress.isCancelled })
+        }
     }) {
         self.measure = measure
     }

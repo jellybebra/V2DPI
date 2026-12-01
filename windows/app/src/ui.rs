@@ -8,6 +8,7 @@ use super::{
     update::Updater,
     wide,
 };
+use crate::settings::AppTheme;
 use eframe::egui::{self, *};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
@@ -15,12 +16,22 @@ use std::{
     rc::{Rc, Weak},
     time::Duration,
 };
-use tray::{Event, Tray};
+use tray::{Choice, Event, Tray};
 use widgets::*;
 use windows_sys::Win32::{
     Foundation::HWND,
     UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK},
 };
+
+impl AppTheme {
+    fn preference(self) -> ThemePreference {
+        match self {
+            Self::System => ThemePreference::System,
+            Self::Light => ThemePreference::Light,
+            Self::Dark => ThemePreference::Dark,
+        }
+    }
+}
 
 pub fn show_error(hwnd: HWND, message: &str) {
     unsafe {
@@ -74,7 +85,12 @@ pub fn run(background: bool) -> Result<(), String> {
         "V2DPI",
         options,
         Box::new(move |cc| {
-            setup(&cc.egui_ctx);
+            setup(
+                &cc.egui_ctx,
+                &model.settings.light_preset,
+                &model.settings.dark_preset,
+            );
+            cc.egui_ctx.set_theme(model.settings.theme.preference());
             let RawWindowHandle::Win32(raw) = cc.window_handle()?.as_raw() else {
                 return Err("Требуется рабочий стол Windows".into());
             };
@@ -91,7 +107,6 @@ pub fn run(background: bool) -> Result<(), String> {
 #[derive(Copy, Clone, Eq, PartialEq, Hash)]
 enum Manager {
     Finder,
-    Reserve,
     Servers,
     Profiles,
     Settings,
@@ -99,15 +114,14 @@ enum Manager {
 impl Manager {
     fn title(self) -> &'static str {
         match self {
-            Self::Finder => "Поиск серверов REALITY",
-            Self::Reserve => "Автоматическое переключение",
-            Self::Servers => "VLESS-серверы",
+            Self::Finder => "Параметры поиска",
+            Self::Servers => "Серверы",
             Self::Profiles => "Профили",
             Self::Settings => "Настройки",
         }
     }
-    fn id(self) -> ViewportId {
-        ViewportId::from_hash_of(self)
+    fn window_id() -> ViewportId {
+        ViewportId::from_hash_of("management")
     }
 }
 #[derive(Default)]
@@ -132,15 +146,13 @@ struct Desktop {
     finder: finder::Finder,
     updater: Updater,
     tray: Tray,
-    reserve: Option<crate::settings::Cascade>,
-    servers: bool,
-    profiles: bool,
-    settings: bool,
+    page: Option<Manager>,
     port: String,
     autostart: bool,
     form: Option<ServerForm>,
     editor: Option<Editor>,
     prompt: Option<Prompt>,
+    priority_draft: Option<Vec<(String, String)>>,
     error: Option<(Manager, String)>,
     resumed: bool,
     background: bool,
@@ -156,15 +168,13 @@ impl Desktop {
             model,
             updater: Updater::default(),
             tray,
-            reserve: None,
-            servers: false,
-            profiles: false,
-            settings: false,
+            page: None,
             port,
             autostart,
             form: None,
             editor: None,
             prompt: None,
+            priority_draft: None,
             error: None,
             resumed: false,
             background,
@@ -177,24 +187,54 @@ impl Desktop {
     }
     fn open(&mut self, ctx: &Context, m: Manager) {
         self.tray.hide();
-        match m {
-            Manager::Finder => self.finder.visible = true,
-            Manager::Reserve => {
-                if self.reserve.is_none() {
-                    self.reserve = Some(self.model.settings.cascade.clone());
-                }
-            }
-            Manager::Servers => self.servers = true,
-            Manager::Profiles => self.profiles = true,
-            Manager::Settings => {
-                self.settings = true;
-                self.port = self.model.settings.port.to_string();
-                self.autostart = self.model.autostart();
-            }
-        }
-        self.error = None;
-        ctx.send_viewport_cmd_to(m.id(), ViewportCommand::Focus);
+        self.select_page(m);
+        ctx.send_viewport_cmd_to(Manager::window_id(), ViewportCommand::Focus);
         ctx.request_repaint();
+    }
+
+    fn paste_subscription(&mut self, ctx: &Context) {
+        let (focus, modal) = ctx.memory(|m| (m.focused(), m.top_modal_layer()));
+        if modal.is_some()
+            || Popup::is_any_open(ctx)
+            || focus.is_some_and(|id| TextEdit::load_state(ctx, id).is_some())
+            || (self.page == Some(Manager::Servers) && self.form.is_some())
+            || (self.page == Some(Manager::Profiles) && self.editor.is_some())
+        {
+            return;
+        }
+        let pasted = ctx.input_mut(|i| {
+            let at = i
+                .events
+                .iter()
+                .position(|e| matches!(e, egui::Event::Paste(_)))?;
+            match i.events.remove(at) {
+                egui::Event::Paste(text) => Some(text),
+                _ => None,
+            }
+        });
+        if let Some(text) = pasted {
+            if ctx.viewport_id() == ViewportId::ROOT {
+                self.open(ctx, Manager::Servers);
+            } else {
+                self.select_page(Manager::Servers);
+            }
+            self.error = self
+                .model
+                .import_subscription(&text)
+                .err()
+                .map(|message| (Manager::Servers, message));
+        }
+    }
+
+    fn select_page(&mut self, page: Manager) {
+        if self.page == Some(page) {
+            return;
+        }
+        if page == Manager::Settings {
+            self.port = self.model.settings.port.to_string();
+            self.autostart = self.model.autostart();
+        }
+        self.page = Some(page);
     }
     fn poll(&mut self) {
         self.finder.poll();
@@ -203,7 +243,7 @@ impl Desktop {
             self.exit();
             // A secondary viewport can hide the root HWND via ShowWindow. Wake
             // the actual Win32 window so eframe finishes shutdown after the worker.
-            self.settings = false;
+            self.page = None;
             self.tray.open();
         }
     }
@@ -241,7 +281,8 @@ impl Desktop {
             ui.label(strong("V2DPI", 14.));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let enabled = self.model.enabled;
-                ui.add_enabled_ui(!self.model.busy, |ui| {
+                ui.add_enabled_ui(!self.model.show_busy(), |ui| {
+                    lock_during_switch(ui, self.model.busy);
                     if switch(
                         ui,
                         enabled,
@@ -256,63 +297,83 @@ impl Desktop {
                         self.model.toggle(self.hwnd());
                     }
                 });
-                if self.model.busy {
+                if self.model.show_busy() {
                     ui.add(Spinner::new().size(14.));
                 }
             });
         });
         if !self.model.settings.profiles.is_empty() {
             ui.add_space(10.);
-            ui.horizontal(|ui| {
-                ui.label("Профиль");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_enabled_ui(!self.model.busy, |ui| {
-                        let selected = &self.model.settings.current_profile().name;
-                        let picker = profile_button(ui, selected);
-                        if picker.clicked() {
-                            let items = self
-                                .model
-                                .settings
-                                .profiles
-                                .iter()
-                                .map(|p| (p.key.clone(), p.name.clone()))
-                                .collect();
-                            if let Err(err) = self.tray.show_profiles(
-                                picker.rect,
-                                ctx.pixels_per_point(),
-                                items,
-                                self.model.settings.profile.clone(),
-                            ) {
-                                self.model.notice = Some(err.to_string());
-                            }
-                        }
-                        picker.on_hover_text(selected);
-                    });
-                });
+            selection_caption(ui, "Профиль", self.model.switching_profile());
+            ui.add_enabled_ui(!self.model.show_busy(), |ui| {
+                lock_during_switch(ui, self.model.busy);
+                let selected = &self.model.settings.current_profile().name;
+                let picker = selection_button(ui, "Профиль", selected);
+                if picker.clicked() {
+                    let items = self
+                        .model
+                        .settings
+                        .profiles
+                        .iter()
+                        .map(|p| (Choice::Profile(p.key.clone()), p.name.clone()))
+                        .collect();
+                    if let Err(err) = self.tray.show_choices(
+                        picker.rect,
+                        ctx.pixels_per_point(),
+                        items,
+                        Some(Choice::Profile(self.model.settings.profile.clone())),
+                    ) {
+                        self.model.notice = Some(err.to_string());
+                    }
+                }
+                picker.on_hover_text(selected);
             });
-            ui.add_space(10.);
-            separator(ui);
         }
-        ui.add_space(10.);
-        if self.model.settings.cascade.enabled {
-            ui.label(self.reserve_status());
-        } else if self.model.settings.servers.is_empty() {
-            ui.weak("Нет серверов");
+        ui.add_space(8.);
+        selection_caption(ui, "Сервер", self.model.switching_server());
+        let settings = &self.model.settings;
+        let server = settings
+            .selected
+            .and_then(|index| settings.servers.get(index));
+        let name = if settings.cascade.enabled {
+            "Автовыбор"
         } else {
-            let height = (self.model.settings.servers.len().min(8) * 32) as f32;
-            Frame::new()
-                .outer_margin(Margin::symmetric(-6, 0))
-                .show(ui, |ui| {
-                    ScrollArea::vertical()
-                        .min_scrolled_height(height)
-                        .max_height(height)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            for i in 0..self.model.settings.servers.len() {
-                                ui.add_enabled_ui(!self.model.busy, |ui| self.server_row(ui, i));
-                            }
-                        });
-                });
+            server.map_or("Нет серверов", |s| s.name.as_str())
+        };
+        let picker = ui
+            .add_enabled_ui(
+                !self.model.show_busy() && !settings.servers.is_empty(),
+                |ui| {
+                    lock_during_switch(ui, self.model.busy);
+                    selection_button(ui, "Сервер", name)
+                },
+            )
+            .inner;
+        if picker.clicked() {
+            let selected = if settings.cascade.enabled {
+                Some(Choice::Automatic)
+            } else {
+                server.map(|s| Choice::Server(s.uri.clone()))
+            };
+            let mut items = vec![(Choice::Automatic, "Автовыбор".to_owned())];
+            for (i, s) in settings.servers.iter().enumerate() {
+                let label = match self.model.probe(i) {
+                    Probe::Success(ms) => format!("{} · {ms} мс", s.name),
+                    Probe::Failure(_) => format!("{} · Ошибка", s.name),
+                    Probe::Checking => format!("{} · Проверка…", s.name),
+                    Probe::None => s.name.clone(),
+                };
+                items.push((Choice::Server(s.uri.clone()), label));
+            }
+            if let Err(e) =
+                self.tray
+                    .show_choices(picker.rect, ctx.pixels_per_point(), items, selected)
+            {
+                self.model.notice = Some(e.to_string());
+            }
+        }
+        if settings.cascade.enabled {
+            picker.on_hover_text(self.reserve_status());
         }
         if self.updater.download_failed {
             ui.add_space(8.);
@@ -359,34 +420,8 @@ impl Desktop {
         Frame::new()
             .outer_margin(Margin::symmetric(-6, 0))
             .show(ui, |ui| {
-                let can_check = !self.model.checking && !self.model.settings.servers.is_empty();
-                if ui
-                    .add_enabled_ui(can_check, |ui| {
-                        menu_row(
-                            ui,
-                            if self.model.checking {
-                                "Проверка…"
-                            } else {
-                                "Проверить все"
-                            },
-                        )
-                    })
-                    .inner
-                    .on_hover_text("Проверить HTTPS-соединение через каждый VLESS-сервер")
-                    .clicked()
-                {
-                    self.model.check_all();
-                }
-                for (text, dest) in [
-                    ("Управление серверами…", Manager::Servers),
-                    ("Поиск серверов REALITY…", Manager::Finder),
-                    ("Автоматическое переключение…", Manager::Reserve),
-                    ("Профили…", Manager::Profiles),
-                    ("Настройки…", Manager::Settings),
-                ] {
-                    if menu_row(ui, text).clicked() {
-                        self.open(ctx, dest);
-                    }
+                if menu_row(ui, "Открыть V2DPI").clicked() {
+                    self.open(ctx, self.page.unwrap_or(Manager::Servers));
                 }
                 if let Some(version) = self.updater.available() {
                     let caption = if self.updater.downloading {
@@ -406,88 +441,6 @@ impl Desktop {
                     self.exit();
                 }
             });
-    }
-
-    fn server_row(&mut self, ui: &mut Ui, index: usize) {
-        let selected = self.model.settings.selected == Some(index);
-        let pending = self.model.pending_server == Some(index);
-        let name = &self.model.settings.servers[index].name;
-        let result = self.model.probe(index);
-        let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::click());
-        response.widget_info(|| {
-            WidgetInfo::selected(WidgetType::RadioButton, ui.is_enabled(), selected, name)
-        });
-        hover(ui, &response);
-        let ink = ui.visuals().weak_text_color();
-        let dot = pos2(r.left() + 14., r.center().y);
-        if pending {
-            Spinner::new()
-                .size(14.)
-                .paint_at(ui, Rect::from_center_size(dot, vec2(14., 14.)));
-        } else {
-            let stroke = if selected { accent(ui) } else { ink };
-            ui.painter()
-                .circle_stroke(dot, 6.2, Stroke::new(1.4, stroke));
-            if selected {
-                ui.painter().circle_filled(dot, 3.4, stroke);
-            }
-        }
-        row_name(
-            ui,
-            name,
-            Rect::from_min_max(
-                pos2(r.left() + 32., r.top()),
-                pos2(r.right() - 71., r.bottom()),
-            ),
-            false,
-        );
-        let latency = match &result {
-            Probe::None => "—".into(),
-            Probe::Checking => String::new(),
-            Probe::Success(ms) => format!("{ms} мс"),
-            Probe::Failure(_) => "Ошибка".into(),
-        };
-        if matches!(result, Probe::Checking) {
-            Spinner::new().size(12.).paint_at(
-                ui,
-                Rect::from_center_size(pos2(r.right() - 12., r.center().y), vec2(12., 12.)),
-            );
-        } else {
-            ui.painter().text(
-                pos2(r.right() - 6., r.center().y),
-                Align2::RIGHT_CENTER,
-                latency,
-                FontId::proportional(11.),
-                ink,
-            );
-        }
-        let status = if pending {
-            if self.model.enabled {
-                "Подключение…"
-            } else {
-                "Выбор…"
-            }
-        } else if selected {
-            if self.model.enabled {
-                "Подключён"
-            } else {
-                "Выбран"
-            }
-        } else {
-            "Выбрать сервер"
-        };
-        let explanation = match result {
-            Probe::None => "Задержка ещё не проверена".into(),
-            Probe::Checking => "Проверка соединения через VLESS…".into(),
-            Probe::Success(ms) => format!("HTTPS через VLESS: {ms} мс"),
-            Probe::Failure(msg) => msg,
-        };
-        if response
-            .on_hover_text(format!("{name} — {status}\n{explanation}"))
-            .clicked()
-        {
-            self.model.choose_server(index, self.hwnd());
-        }
     }
 }
 
@@ -517,7 +470,23 @@ impl Desktop {
                     ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 }
                 Event::Hide => self.tray.hide(),
-                Event::Profile(key) => self.model.choose_profile(&key, self.hwnd()),
+                Event::Select(Choice::Automatic) => {
+                    if !self.model.settings.cascade.enabled {
+                        self.model.notice = self.model.set_auto_switch(true).err();
+                    }
+                }
+                Event::Select(Choice::Server(uri)) => {
+                    if let Some(i) = self
+                        .model
+                        .settings
+                        .servers
+                        .iter()
+                        .position(|s| s.uri == uri)
+                    {
+                        self.model.choose_server(i, self.hwnd());
+                    }
+                }
+                Event::Select(Choice::Profile(key)) => self.model.choose_profile(&key, self.hwnd()),
                 Event::MenuError(message) => self.model.notice = Some(message),
                 Event::Exit => self.exit(),
             }
@@ -537,17 +506,10 @@ impl Desktop {
         if ctx.input(|i| i.key_pressed(Key::Escape)) && !Popup::is_any_open(ctx) {
             self.tray.hide();
         }
+        self.paste_subscription(ctx);
         self.panel(ctx);
-        for manager in [
-            Manager::Finder,
-            Manager::Reserve,
-            Manager::Servers,
-            Manager::Profiles,
-            Manager::Settings,
-        ] {
-            if self.is_open(manager) {
-                self.manager_window(ctx, manager);
-            }
+        if self.page.is_some() {
+            self.manager_window(ctx);
         }
 
         ctx.request_repaint_after(if self.model.busy || self.model.checking || self.exiting {

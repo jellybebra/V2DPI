@@ -21,7 +21,7 @@ if (!existsSync(helper) || !existsSync(join(resources, 'manifest.json'))) {
 const compiled = join(root, '.build/swift', target);
 mkdirSync(compiled, { recursive: true });
 const sdk = output('xcrun', ['--show-sdk-path']);
-const sources = ['App.swift','Finder.swift','AppUpdates.swift','ManagementViews.swift','Authorization.swift','HelperClient.swift','ProxyModel.swift','ProfileManager.swift','ProfileConfiguration.swift','VLESSProfile.swift','ProxyServer.swift','ServerLibrary.swift','ServerManager.swift','ServerProbes.swift','ProcessShutdown.swift'].map(name => join(root, 'swift', name));
+const sources = ['App.swift','Appearance.swift','Finder.swift','AppUpdates.swift','ManagementViews.swift','Authorization.swift','HelperClient.swift','ProxyModel.swift','ProfileManager.swift','ProfileConfiguration.swift','VLESSProfile.swift','ProxyServer.swift','ServerLibrary.swift','ServerManager.swift','ServerProbes.swift','ProcessShutdown.swift'].map(name => join(root, 'swift', name));
 if (!sources.length) throw new Error('SwiftUI application sources are missing.');
 const binaries = [];
 const updaters = [];
@@ -50,6 +50,7 @@ else cpSync(updaters[0], join(macos, 'v2dpi-update'));
 cpSync(helper, join(macos, 'zapret-helper'));
 cpSync(resources, join(bundledResources, 'engine'), { recursive: true });
 cpSync(network, join(bundledResources, 'network'), { recursive: true });
+cpSync(join(root, 'resources/interface-palettes.json'), join(bundledResources, 'interface-palettes.json'));
 for (const name of ['icon.icns', 'tray.png', 'tray@2x.png']) {
   cpSync(join(root, 'resources/icons', name), join(bundledResources, name));
 }

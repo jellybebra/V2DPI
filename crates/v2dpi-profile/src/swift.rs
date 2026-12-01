@@ -39,6 +39,23 @@ pub unsafe extern "C" fn v2dpi_parse_link(link: *const u8, len: usize) -> Parsed
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn v2dpi_subscription_links(text: *const u8, len: usize) -> *mut c_char {
+    if text.is_null() || len == 0 {
+        return ptr::null_mut();
+    }
+    let bytes = unsafe { slice::from_raw_parts(text, len) };
+    let result = match crate::subscription::parse_subscription(bytes) {
+        Ok(nodes) => {
+            serde_json::json!({"links": nodes.into_iter().map(|(_, link)| link).collect::<Vec<_>>()})
+        }
+        Err(error) => serde_json::json!({"error": error}),
+    };
+    CString::new(result.to_string())
+        .unwrap_or_default()
+        .into_raw()
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn v2dpi_outbound_identity(json: *const u8, len: usize) -> *mut c_char {
     if json.is_null() {
         return ptr::null_mut();

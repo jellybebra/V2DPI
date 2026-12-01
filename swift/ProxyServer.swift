@@ -1,9 +1,18 @@
 import Foundation
 
-struct ProxyServer: Identifiable, Codable, Sendable {
+struct ProxyServer: Identifiable, Codable, Equatable, Sendable {
     let id: String
     var name: String
     let outbound: Data
+    var subscription: String?
+
+    var endpointLabel: String? {
+        guard let config = (try? JSONSerialization.jsonObject(with: outbound)) as? [String: Any],
+              let settings = config["settings"] as? [String: Any] else { return nil }
+        let peer = (settings["vnext"] as? [[String: Any]])?.first ?? settings
+        guard let host = peer["address"] as? String, let port = peer["port"] as? Int else { return nil }
+        return host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
+    }
 
     var identity: String? {
         outbound.withUnsafeBytes { bytes in
@@ -11,6 +20,37 @@ struct ProxyServer: Identifiable, Codable, Sendable {
             defer { v2dpi_free_string(text) }
             return String(cString: text)
         }
+    }
+
+    static func downloadSubscription(_ url: URL) async throws -> [ProxyServer] {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = 25
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        var data = Data()
+        let limit = 4 * 1024 * 1024
+        do {
+            let (bytes, response) = try await session.bytes(from: url)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw ProxyError("Не удалось загрузить подписку")
+            }
+            guard response.expectedContentLength <= limit else { throw ProxyError("Подписка больше 4 МиБ") }
+            for try await byte in bytes {
+                guard data.count < limit else { throw ProxyError("Подписка больше 4 МиБ") }
+                data.append(byte)
+            }
+        } catch let error as ProxyError { throw error }
+        catch { throw ProxyError("Не удалось загрузить подписку. Проверьте ссылку и подключение") }
+        struct Parsed: Decodable { let links: [String]?; let error: String? }
+        let parsed: Parsed = try data.withUnsafeBytes { bytes in
+            guard let text = v2dpi_subscription_links(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count) else {
+                throw ProxyError("Подписка пуста")
+            }
+            defer { v2dpi_free_string(text) }
+            return try JSONDecoder().decode(Parsed.self, from: Data(bytes: text, count: strlen(text)))
+        }
+        guard let links = parsed.links else { throw ProxyError(parsed.error ?? "Не удалось прочитать подписку") }
+        return try links.map { try fromLink($0) }
     }
 
     static func fromLink(_ text: String, name: String = "", id: String = UUID().uuidString) throws -> ProxyServer {

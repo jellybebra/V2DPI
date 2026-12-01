@@ -11,6 +11,7 @@ typedef struct {
 
 // Input is borrowed for the call. Release each returned string with v2dpi_free_string.
 V2DPIParsedServer v2dpi_parse_link(const uint8_t *link, size_t length);
+char *v2dpi_subscription_links(const uint8_t *text, size_t length);
 char *v2dpi_outbound_identity(const uint8_t *json, size_t length);
 char *v2dpi_finder_source_text(const uint8_t *json, size_t length);
 // Returns NULL when valid, otherwise a message owned by the caller.

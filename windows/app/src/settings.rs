@@ -20,21 +20,16 @@ pub struct Server {
     pub uri: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscription: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<usize>,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Cascade {
     pub enabled: bool,
-    pub servers: Vec<String>,
-}
-
-impl Server {
-    pub fn key(&self) -> Result<String, String> {
-        use sha2::{Digest, Sha256};
-        let identity = v2dpi_windows_network::server_identity(&self.uri)?;
-        Ok(format!("{:x}", Sha256::digest(identity.as_bytes())))
-    }
+    #[serde(rename = "servers", skip_serializing)]
+    legacy_keys: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -44,9 +39,21 @@ pub struct Profile {
     pub json: String,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppTheme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub theme: AppTheme,
+    pub light_preset: String,
+    pub dark_preset: String,
     pub servers: Vec<Server>,
     pub selected: Option<usize>,
     pub cascade: Cascade,
@@ -93,6 +100,9 @@ fn default_profiles() -> Vec<Profile> {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            theme: AppTheme::System,
+            light_preset: "codex".into(),
+            dark_preset: "codex".into(),
             servers: Vec::new(),
             selected: None,
             cascade: Cascade::default(),
@@ -155,13 +165,15 @@ fn protect(input: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
 }
 
 impl Settings {
+    pub fn priority_indices(&self) -> Vec<usize> {
+        let mut order: Vec<_> = (0..self.servers.len()).collect();
+        order.sort_by_key(|&i| self.servers[i].priority.unwrap_or(usize::MAX));
+        order
+    }
+
     pub fn uses_server(&self, index: usize) -> bool {
         if self.cascade.enabled {
-            return self
-                .servers
-                .get(index)
-                .and_then(|s| s.key().ok())
-                .is_some_and(|k| self.cascade.servers.contains(&k));
+            return index < self.servers.len();
         }
         self.selected == Some(index)
     }
@@ -175,21 +187,11 @@ impl Settings {
                 .map(|s| ServerRoute::Single(s.uri.clone()))
                 .ok_or_else(|| "Добавьте VLESS-сервер в меню «Управление серверами»".into());
         }
-        let by_key: HashMap<_, _> = self
-            .servers
-            .iter()
-            .filter_map(|s| Some((s.key().ok()?, s)))
-            .collect();
         let route = ServerRoute::Priority(
-            self.cascade
-                .servers
-                .iter()
-                .map(|key| {
-                    by_key.get(key).map(|s| s.uri.clone()).ok_or(
-                        "Сервер удалён. Проверьте список автоматического переключения".to_string(),
-                    )
-                })
-                .collect::<Result<_, _>>()?,
+            self.priority_indices()
+                .into_iter()
+                .map(|i| self.servers[i].uri.clone())
+                .collect(),
         );
         route.parse().map_err(|e| e.to_string())?;
         Ok(route)
@@ -207,6 +209,23 @@ impl Settings {
     fn from_data(data: &[u8]) -> io::Result<Self> {
         let mut state: Self = serde_json::from_slice(data)?;
         state.deduplicate_servers();
+        if !state.cascade.legacy_keys.is_empty() {
+            use sha2::{Digest, Sha256};
+            let ranks: HashMap<_, _> = std::mem::take(&mut state.cascade.legacy_keys)
+                .into_iter()
+                .enumerate()
+                .map(|(i, k)| (k, i))
+                .collect();
+            for server in &mut state.servers {
+                if let Ok(identity) = v2dpi_windows_network::server_identity(&server.uri) {
+                    let key = format!("{:x}", Sha256::digest(identity.as_bytes()));
+                    server.priority = ranks.get(&key).copied();
+                }
+            }
+        }
+        if state.servers.len() < 2 {
+            state.cascade.enabled = false;
+        }
         if state.selected.is_none_or(|i| i >= state.servers.len()) {
             state.selected = (!state.servers.is_empty()).then_some(0);
         }
@@ -496,33 +515,22 @@ mod tests {
                 name: name.into(),
                 uri: format!("vless://test@{name}.example.com:443?security=tls"),
                 subscription: None,
+                priority: None,
             });
         }
         settings.selected = Some(0);
-        let keys: Vec<_> = settings
-            .servers
-            .iter()
-            .rev()
-            .map(|s| s.key().unwrap())
-            .collect();
-        settings.cascade = Cascade {
-            enabled: true,
-            servers: keys.clone(),
-        };
-        let mut loaded = Settings::from_data(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        let mut legacy = serde_json::to_value(&settings).unwrap();
+        legacy["cascade"] = serde_json::json!({"enabled":true, "servers":["obsolete"]});
+        let mut loaded = Settings::from_data(&serde_json::to_vec(&legacy).unwrap()).unwrap();
         loaded.servers.swap(1, 2);
         let route = loaded.route().unwrap().parse().unwrap();
-        assert_eq!(route.first.host, "three.example.com");
-        assert_eq!(route.reserves[0].host, "two.example.com");
+        assert_eq!(route.first.host, "one.example.com");
+        assert_eq!(route.reserves[0].host, "three.example.com");
         loaded.cascade.enabled = false;
         assert_eq!(
             loaded.route().unwrap().parse().unwrap().first.host,
             "one.example.com"
         );
-        assert_eq!(loaded.cascade.servers, keys);
-        loaded.cascade.enabled = true;
-        loaded.servers.pop();
-        assert!(loaded.route().is_err());
     }
 
     #[test]

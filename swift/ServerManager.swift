@@ -2,23 +2,79 @@ import SwiftUI
 import AppKit
 
 struct ServerManager: View {
+    @Environment(\.managementSize) private var windowSize
+    @Environment(\.interfacePalette) private var palette
     @ObservedObject var model: ProxyModel
+    @ObservedObject var finder: FinderModel
+    let openSearchSettings: () -> Void
+    @State private var collapsedSources = Set<String>()
+    @ObservedObject private var probes: ServerProbes
+
+    init(model: ProxyModel, finder: FinderModel, openSearchSettings: @escaping () -> Void) {
+        self.model = model
+        self.finder = finder
+        self.openSearchSettings = openSearchSettings
+        self.probes = model.probes
+    }
     @State private var editing: ProxyServer?
     @State private var formOpen = false
     @State private var deleting: ProxyServer?
     @State private var name = ""
     @State private var link = ""
     @State private var message: String?
+    @State private var priorityOpen = false
+    @State private var priorityDraft: [ProxyServer] = []
+
+    private var sources: [String] {
+        var seen = Set<String>()
+        return model.servers.compactMap(\.subscription).filter { seen.insert($0).inserted }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if formOpen {
-                Text(editing == nil ? "Добавить сервер" : "Изменить сервер").font(.headline)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Серверы").font(.system(size: 25, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { serverButtons }.fixedSize()
+                    HStack(spacing: 6) { serverButtons }.labelStyle(.iconOnly).fixedSize()
+                }
+            }
+            List {
+                let groups = Dictionary(grouping: model.servers, by: \.subscription)
+                if let manual = groups[nil] { serverRows(manual) }
+                ForEach(sources, id: \.self) { source in
+                    let servers = groups[source] ?? []
+                    let expanded = !collapsedSources.contains(source)
+                    ServerGroupHeader(title: URL(string: source)?.host ?? "Подписка", expanded: expanded) {
+                        if expanded { collapsedSources.insert(source) } else { collapsedSources.remove(source) }
+                    } actions: {
+                        Button { probes.checkAll(servers) } label: {
+                            Image(systemName: "waveform.path.ecg").frame(width: 26, height: 26)
+                        }.accessibilityLabel("Проверить серверы подписки").help("Проверить серверы подписки")
+                            .disabled(servers.contains { probes.results[$0.id] == .checking })
+                        Button { perform { try await model.importSubscription(source) } } label: {
+                            Image(systemName: "arrow.clockwise").frame(width: 26, height: 26)
+                        }.accessibilityLabel("Обновить подписку").help("Обновить подписку").disabled(model.working).allowsHitTesting(!model.busy)
+                    }.catalogRow()
+                    if expanded { serverRows(servers) }
+                }
+                FinderGroup(finder: finder, model: model, openSettings: openSearchSettings)
+            }.catalogList()
+            if !formOpen, model.operation == .importingSubscription {
+                Text("Загрузка подписки…").font(.caption).foregroundStyle(.secondary)
+            } else if !formOpen, let info = model.notice ?? message ?? model.state.error {
+                Text(info).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+
+        .sheet(isPresented: $formOpen) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(editing == nil ? "Добавить сервер или подписку" : "Изменить сервер").font(.headline)
                 TextField("Название сервера", text: $name).textFieldStyle(.roundedBorder)
                 if !model.serverInUse(editing?.id) {
                     HStack {
-                        SecureField(editing == nil ? "Ссылка vless://" : "Новая ссылка vless://", text: $link)
-                            .accessibilityLabel("Ссылка VLESS")
+                        SecureField(editing == nil ? "Ссылка VLESS или подписки" : "Новая ссылка vless://", text: $link)
                         Button("Вставить") {
                             if let text = NSPasteboard.general.string(forType: .string) { link = text }
                         }
@@ -30,53 +86,98 @@ struct ServerManager: View {
                     Button("Отмена") { closeForm() }.keyboardShortcut(.cancelAction)
                     Button("Сохранить") {
                         perform {
-                            try model.saveServer(id: editing?.id, name: name, link: link)
+                            if editing == nil, let scheme = URLComponents(string: link.trimmingCharacters(in: .whitespacesAndNewlines))?.scheme?.lowercased(), ["https","http"].contains(scheme) {
+                                try await model.importSubscription(link)
+                            } else {
+                                try await model.saveServer(id: editing?.id, name: name, link: link)
+                            }
                             closeForm()
                         }
                     }.keyboardShortcut(.defaultAction).disabled(model.busy)
                 }
-                Spacer()
-            } else {
-                if model.servers.isEmpty {
-                    ManagementEmptyState(title: "Нет серверов", symbol: "network", actionTitle: "Добавить сервер…") {
-                        edit(nil)
-                    }.disabled(model.busy)
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(model.servers) { server in
-                                let selected = model.cascade.enabled ? model.activeReserveID == server.id : server.id == model.selectedServer?.id
-                                ManagementRow(name: server.name, selected: selected) {
-                                    Button { edit(server) } label: { Image(systemName: "square.and.pencil").frame(width: 24, height: 24) }
-                                        .buttonStyle(.borderless).help("Редактировать сервер")
-                                        .accessibilityLabel("Редактировать сервер \(server.name)")
-                                    Menu {
-                                        Button("Использовать") { model.choose(server) }.disabled(selected || model.cascade.enabled)
-                                        Button("Удалить…", role: .destructive) {
-                                            if selected && model.state.enabled && !model.cascade.enabled {
-                                                message = "Сначала выберите другой сервер или выключите V2DPI"
-                                            } else { deleting = server }
-                                        }
-                                    } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
-                                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                                    .accessibilityLabel("Действия с сервером \(server.name)")
-                                }
+                if let message { Text(message).font(.caption).foregroundStyle(.red) }
+            }.padding(16).frame(width: min(440, windowSize.width - 16))
+        }
+        .sheet(isPresented: $priorityOpen) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Приоритет автопереключения").font(.headline)
+                List {
+                    ForEach(Array(priorityDraft.enumerated()), id: \.element.id) { index, server in
+                        HStack(spacing: 10) {
+                            Text(String(index + 1)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            Text(server.name).lineLimit(1)
+                            Spacer()
+                            if let source = server.subscription, let host = URL(string: source)?.host {
+                                Text(host).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                         }
-                    }.disabled(model.busy)
+                    }.onMove { priorityDraft.move(fromOffsets: $0, toOffset: $1) }
+                }.listStyle(.plain)
+                if let message { Text(message).font(.caption).foregroundStyle(.red) }
+                HStack {
+                    Spacer()
+                    Button("Отмена") { priorityOpen = false }.keyboardShortcut(.cancelAction)
+                    Button("Сохранить") {
+                        perform { try await model.setPriority(priorityDraft.map(\.id)); priorityOpen = false }
+                    }.keyboardShortcut(.defaultAction)
                 }
-            }
-            if let info = message ?? model.state.error ?? model.notice {
-                Text(info).font(.caption).foregroundStyle(.secondary)
-            }
+            }.disabled(model.busy).padding(16).frame(width: min(440, windowSize.width - 16), height: 320)
         }
-        .padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(ManagementToolbar(label: "Добавить сервер", isEnabled: !model.busy && !formOpen) { edit(nil) })
         .alert("Удалить сервер из V2DPI?", isPresented: Binding(get: { deleting != nil },
             set: { if !$0 { deleting = nil } }), presenting: deleting) { server in
-            Button("Удалить", role: .destructive) { perform { try model.removeServer(server.id) } }
+            Button("Удалить", role: .destructive) { perform { try await model.removeServer(server.id) } }
             Button("Отмена", role: .cancel) {}
         } message: { server in Text(server.name) }
+    }
+
+    private func serverRows(_ group: [ProxyServer]) -> some View {
+        ForEach(group) { server in
+            serverRow(server)
+                .catalogRow(nested: server.subscription != nil).disabled(model.working)
+        }.onMove { offsets, destination in
+            guard !model.busy, let from = offsets.first, offsets.count == 1 else { return }
+            let target = destination > from ? destination - 1 : destination
+            guard let index = model.servers.firstIndex(where: { $0.id == group[target].id }) else { return }
+            perform { try await model.moveServer(group[from].id, to: index) }
+        }
+    }
+
+    private func serverRow(_ server: ProxyServer) -> some View {
+        let selected = model.cascade.enabled ? model.activeReserveID == server.id : server.id == model.selectedServer?.id
+        return ManagementRow(name: server.name, selected: selected, detail: server.endpointLabel, isServer: true, select: model.cascade.enabled || selected ? nil : { model.choose(server) }) {
+            if model.cascade.enabled, let index = model.priorityServers.firstIndex(where: { $0.id == server.id }) {
+                Text(index == 0 ? "Основной" : "Резерв \(index)")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            switch probes.results[server.id] {
+            case .checking: ProgressView().controlSize(.small)
+            case .success(let ms): Text("\(ms) мс").font(.caption.monospacedDigit()).foregroundStyle(palette.ink)
+            case .failure(let reason): Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).help(reason)
+            case nil: EmptyView()
+            }
+            Button { edit(server) } label: { Image(systemName: "square.and.pencil").frame(width: 24, height: 24) }
+                .buttonStyle(.borderless).help("Редактировать сервер")
+                .accessibilityLabel("Редактировать сервер \(server.name)")
+            Menu {
+                Button("Удалить…", role: .destructive) {
+                    if selected && model.state.enabled && !model.cascade.enabled {
+                        message = "Сначала выберите другой сервер или выключите V2DPI"
+                    } else { deleting = server }
+                }
+            } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .accessibilityLabel("Действия с сервером \(server.name)")
+        }
+    }
+
+    @ViewBuilder private var serverButtons: some View {
+        Button("Приоритет", systemImage: "list.number") {
+            priorityDraft = model.priorityServers; message = nil; priorityOpen = true
+        }.disabled(model.working || model.servers.count < 2).help("Приоритет автопереключения")
+        Button("Проверить", systemImage: "waveform.path.ecg") {
+            probes.checkAll(model.servers)
+        }.disabled(probes.isChecking || model.servers.isEmpty).help("Проверить серверы")
+        Button("Добавить сервер", systemImage: "plus") { edit(nil) }.disabled(model.working).help("Добавить сервер")
     }
 
     private func edit(_ server: ProxyServer?) {
@@ -95,85 +196,10 @@ struct ServerManager: View {
         formOpen = false
     }
 
-    private func perform(_ action: () throws -> Void) {
+    private func perform(_ action: @escaping () async throws -> Void) {
         message = nil
-        do { try action() } catch { message = error.localizedDescription }
-    }
-}
-
-struct ReserveManager: View {
-    @ObservedObject var model: ProxyModel
-    @State private var draft = ServerCascade()
-    @State private var saved = false
-
-    private var available: [ProxyServer] {
-        model.servers.filter { !draft.serverIDs.contains($0.id) }
-    }
-    private var ready: Bool {
-        !draft.enabled || ((2...3).contains(draft.serverIDs.count) && (try? draft.members(in: model.servers)) != nil)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Автоматически выбирать доступный сервер").font(.headline)
-                Spacer()
-                Toggle("Автоматически выбирать доступный сервер", isOn: $draft.enabled)
-                    .labelsHidden().toggleStyle(.switch)
-            }
-            Text("Первый доступный сервер принимает новые соединения. После минуты стабильной работы приоритетный сервер снова становится активным.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Порядок серверов").font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Menu("Добавить сервер") {
-                        ForEach(available) { server in
-                            Button(server.name) { draft.serverIDs.append(server.id) }
-                        }
-                    }.fixedSize().disabled(available.isEmpty || draft.serverIDs.count >= 3)
-                }
-                VStack(spacing: 0) {
-                    if draft.serverIDs.isEmpty {
-                        Text(model.servers.count < 2 ? "Добавьте хотя бы два VLESS-сервера в разделе «Управление серверами»." : "Выберите основной сервер, затем добавьте резервный.")
-                            .foregroundStyle(.secondary).multilineTextAlignment(.center)
-                            .frame(maxWidth: .infinity).padding(14)
-                    } else {
-                        ForEach(Array(draft.serverIDs.enumerated()), id: \.element) { index, id in
-                            HStack(spacing: 10) {
-                                Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary).frame(width: 16)
-                                Text(model.servers.first { $0.id == id }?.name ?? "Сервер удалён")
-                                    .fontWeight(index == 0 ? .medium : .regular).lineLimit(1)
-                                Spacer()
-                                icon("chevron.up", "Повысить приоритет", index == 0) { draft.serverIDs.swapAt(index, index - 1) }
-                                icon("chevron.down", "Понизить приоритет", index + 1 == draft.serverIDs.count) { draft.serverIDs.swapAt(index, index + 1) }
-                                icon("minus.circle", "Убрать из списка", false) { draft.serverIDs.remove(at: index) }
-                            }.padding(.horizontal, 10).frame(height: 32)
-                            if index + 1 < draft.serverIDs.count { Divider() }
-                        }
-                    }
-                }
-                .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
-            }
-            Spacer(minLength: 0)
-            HStack {
-                if let error = model.state.error { Text(error).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
-                else if model.cascade.enabled { Text(model.reserveStatus).font(.caption).foregroundStyle(.secondary) }
-                else if saved { Text("Сохранено").font(.caption).foregroundStyle(.secondary) }
-                Spacer()
-                Button("Сохранить") {
-                    Task { await model.configureCascade(draft); saved = model.state.error == nil }
-                }.keyboardShortcut(.defaultAction).disabled(draft == model.cascade || !ready)
-            }
+        Task {
+            do { try await action() } catch { message = error.localizedDescription }
         }
-        .padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .disabled(model.busy)
-        .onAppear { draft = model.cascade }
-        .onChange(of: draft) { _, _ in saved = false }
-    }
-
-    private func icon(_ symbol: String, _ label: String, _ disabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: symbol).frame(width: 20, height: 24) }
-            .buttonStyle(.borderless).help(label).accessibilityLabel(label).disabled(disabled)
     }
 }

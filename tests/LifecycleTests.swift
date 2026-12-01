@@ -105,6 +105,38 @@ struct LifecycleTests {
             }
         }
 
+        let (starts, entered) = AsyncStream<Void>.makeStream()
+        var startEvents = starts.makeAsyncIterator()
+        let release = DispatchSemaphore(value: 0)
+        let slots = DispatchSemaphore(value: 4)
+        let batch = (0..<7).map { index in
+            Task {
+                try await ServerProbeQueue.run { _ in
+                    precondition(slots.wait(timeout: .now()) == .success, "More than four simultaneous probes")
+                    defer { slots.signal() }
+                    entered.yield(())
+                    precondition(release.wait(timeout: .now() + 5) == .success, "Probe queue stalled")
+                    return index
+                }
+            }
+        }
+        for _ in 0..<4 { _ = await startEvents.next() }
+        let cancelled = Task {
+            try await ServerProbeQueue.run { _ in preconditionFailure("Launched a cancelled queued probe") }
+        }
+        cancelled.cancel()
+        release.signal()
+        _ = await startEvents.next()
+        for _ in 1..<batch.count { release.signal() }
+        for (index, task) in batch.enumerated() {
+            let result = try await task.value
+            precondition(result == index)
+        }
+        entered.finish()
+        do { _ = try await cancelled.value; preconditionFailure("Expected cancellation") }
+        catch is CancellationError {}
+        print("PASS: four concurrent blocking probes, rolling queue and queued cancellation")
+
         probes.check(first)
         probes.check(first)
         probes.checkAll([first, second])
@@ -163,17 +195,39 @@ struct LifecycleTests {
                                              name: "Мой сервер", id: "selected-alias")
         precondition(first.identity != nil && first.identity == alias.identity)
         let reserve = try ProxyServer.fromLink(uri.replacingOccurrences(of: "vpn.example.com", with: "reserve.example.com"), id: "reserve")
-        var savedRoute = ServerLibrary(servers: [first, reserve], cascade: ServerCascade(enabled: true, serverIDs: [reserve.id, first.id]), selectedID: first.id)
-        let roundTrip = try JSONDecoder().decode(ServerLibrary.self, from: JSONEncoder().encode(savedRoute))
-        let members = try roundTrip.cascade!.members(in: roundTrip.servers)
+        let savedRoute = ServerLibrary(servers: [first, reserve], cascade: ServerCascade(enabled: true), selectedID: first.id)
+        var old = try JSONSerialization.jsonObject(with: JSONEncoder().encode(savedRoute)) as! [String: Any]
+        old["cascade"] = ["enabled": true, "serverIDs": [reserve.id, first.id]]
+        var roundTrip = try JSONDecoder().decode(ServerLibrary.self, from: JSONSerialization.data(withJSONObject: old))
+        let initialRoute = try JSONSerialization.jsonObject(with: roundTrip.connectionData()) as! [String: [NSDictionary]]
+        let firstNode = try JSONSerialization.jsonObject(with: first.outbound) as! NSDictionary
+        precondition(initialRoute["priority"]?.last == firstNode)
+        try roundTrip.setPriority([first.id, reserve.id])
+        roundTrip.servers.swapAt(0, 1)
         let payload = try JSONSerialization.jsonObject(with: roundTrip.connectionData()) as! [String: Any]
-        precondition(members.map(\.id) == [reserve.id, first.id] && (payload["priority"] as? [Any])?.count == 2)
-        precondition((try? savedRoute.remove(reserve.id, enabled: true)) == nil)
-        savedRoute.cascade?.enabled = false
-        let single = try savedRoute.connectionData()
-        precondition(single == first.outbound && savedRoute.cascade?.serverIDs == [reserve.id, first.id])
-        savedRoute.cascade = ServerCascade(enabled: true, serverIDs: ["missing", first.id])
-        precondition((try? savedRoute.connectionData()) == nil)
+        let nodes = payload["priority"] as! [NSDictionary]
+        let expected = try [first, reserve].map { try JSONSerialization.jsonObject(with: $0.outbound) as! NSDictionary }
+        precondition(nodes == expected)
+        try roundTrip.remove(reserve.id, enabled: true)
+        let single = try roundTrip.connectionData()
+        precondition(single == first.outbound && roundTrip.cascade?.enabled == false)
+        let source = "https://example.com/subscription"
+        var subscription = ServerLibrary(servers: [first], selectedID: first.id)
+        try subscription.replaceSubscription(source, nodes: [alias, reserve, reserve], connected: false)
+        precondition(subscription.servers.map(\.id) == [first.id, reserve.id])
+        precondition(subscription.servers.map(\.subscription) == [nil, source])
+        try subscription.setPriority([reserve.id, first.id])
+        let refreshed = ProxyServer(id: "new-id", name: "Renamed", outbound: reserve.outbound)
+        try subscription.replaceSubscription(source, nodes: [refreshed], connected: false)
+        precondition(subscription.priorityServers.map(\.id) == [reserve.id, first.id])
+        precondition(subscription.servers.last?.name == "Renamed")
+        subscription.selectedID = reserve.id
+        let beforeRefresh = subscription
+        do {
+            try subscription.replaceSubscription(source, nodes: [alias], connected: true)
+            fatalError("Refresh removed the active manual selection")
+        } catch is ProxyError {}
+        precondition(subscription == beforeRefresh)
         let legacy = ServerLibrary(servers: [first, alias], selectedID: alias.id)
         let catalog = clean.appendingPathComponent("servers.json")
         try JSONEncoder().encode(legacy).write(to: catalog)
@@ -392,14 +446,24 @@ struct LifecycleTests {
         let badPort = await service.setPort(80); precondition(badPort.running && badPort.port == 49945 && badPort.error != nil)
         _ = await service.setEnabled(false)
         let stoppedCount = starts.count
-        let selectedWhileOff = await service.selectConfiguration(idA)
+        let offline = ProxyService(settingsURL: url, clientFactory: {
+            fatalError("Selecting or copying a saved profile offline must never contact the system helper")
+        })
+        let offlineCopy = await offline.createConfiguration(copying: idB)
+        precondition(offlineCopy.error == nil && offlineCopy.selectedProfileID == idB)
+        precondition(offlineCopy.configurations.last?.name == "Работа (2)")
+        let selectedWhileOff = await offline.selectConfiguration(idA)
+        precondition(selectedWhileOff.error == nil && !selectedWhileOff.enabled)
         precondition(!selectedWhileOff.running && selectedWhileOff.selectedProfileID == idA && starts.count == stoppedCount)
         let disk = try JSONDecoder().decode(ProxySettings.self, from: Data(contentsOf: url))
         precondition(disk.selectedProfileID == idA && disk.port == 49945)
+        _ = await service.selectConfiguration(idA)
         drift = true
         let changed = await service.setEnabled(true); precondition(!changed.running && changed.error != nil && starts.count == stoppedCount)
         await service.shutdown(); fake.finish()
         precondition(ProfileConfiguration.copyName("Work (2)", among: ["Work", "Work (2)", "work (3)"]) == "Work (4)")
+        let longName = String(repeating: "Я", count: 100)
+        precondition(ProfileConfiguration.copyName(longName, among: [longName]) == String(longName.prefix(96)) + " (2)")
         settings.lastEnabled = false
         for networkKey: String? in [String(repeating: "c", count: 64), nil] {
             try JSONEncoder().encode(settings).write(to: url)

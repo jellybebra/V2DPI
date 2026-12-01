@@ -31,8 +31,8 @@ impl ServerRoute {
             Self::Single(link) => std::slice::from_ref(link),
             Self::Priority(links) => {
                 anyhow::ensure!(
-                    (2..=3).contains(&links.len()),
-                    "Для автоматического переключения выберите два или три сервера"
+                    links.len() >= 2,
+                    "Для автопереключения нужны хотя бы два сервера"
                 );
                 links.as_slice()
             }
@@ -64,6 +64,12 @@ pub fn server_identity(uri: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+pub fn server_host(uri: &str) -> Result<String, String> {
+    parse_link(uri)
+        .map(|p| p.node.host)
+        .map_err(|e| e.to_string())
+}
+
 pub fn server_label(uri: &str) -> Result<String, String> {
     parse_link(uri).map(|p| p.name).map_err(|e| e.to_string())
 }
@@ -76,4 +82,4 @@ pub use validate_profile as validate_profile_for_storage;
 mod subscription;
 #[cfg(windows)]
 pub use subscription::download_subscription;
-pub use subscription::subscription_url;
+pub use subscription::{subscription_host, subscription_url};

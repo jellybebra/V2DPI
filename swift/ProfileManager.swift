@@ -109,37 +109,48 @@ struct ProfileManager: View {
     @State private var name = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Профили").font(.system(size: 25, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if !model.state.configurations.isEmpty {
+                    Button("Добавить профиль", systemImage: "plus", action: addProfile).disabled(model.working)
+                }
+            }
             if model.state.configurations.isEmpty {
                 ManagementEmptyState(title: "Нет профилей", symbol: "slider.horizontal.3", actionTitle: "Добавить профиль…", action: addProfile)
-                    .disabled(model.busy)
+                    .disabled(model.working)
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 0) {
+                List {
                         ForEach(model.state.configurations) { config in
                             let selected = config.key == model.state.selectedProfileID
-                            ManagementRow(name: config.name, selected: selected) {
-                                Button { Task { _ = await model.createConfiguration(copying: config.key) } } label: {
-                                    Image(systemName: "square.on.square").frame(width: 24, height: 24)
-                                }.buttonStyle(.borderless).help("Создать копию")
-                                    .accessibilityLabel("Создать копию профиля \(config.name)")
+                            ManagementRow(name: config.name, selected: selected, select: selected ? nil : { model.selectConfiguration(config.key) }) {
                                 Button { editing = config } label: { Image(systemName: "square.and.pencil").frame(width: 24, height: 24) }
                                     .buttonStyle(.borderless).help("Редактировать профиль")
                                     .accessibilityLabel("Редактировать профиль \(config.name)")
                                 Menu {
+                                    Button("Создать копию") {
+                                        Task { _ = await model.createConfiguration(copying: config.key) }
+                                    }.disabled(model.busy)
                                     Button("Переименовать…") { name = config.name; renaming = config }
                                     Button("Удалить…", role: .destructive) { deleting = config }.disabled(selected)
                                 } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
                                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                                     .accessibilityLabel("Действия с профилем \(config.name)")
                             }
+                            .catalogRow()
                         }
-                    }
-                }.disabled(model.busy)
+                        .onMove { offsets, destination in
+                            guard let from = offsets.first, offsets.count == 1 else { return }
+                            let key = model.state.configurations[from].key
+                            Task { await model.moveConfiguration(key, to: destination > from ? destination - 1 : destination) }
+                        }
+                }.catalogList()
+                    .disabled(model.working)
             }
             if let error = model.state.error { Text(error).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
-        }.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(ManagementToolbar(label: "Добавить профиль", isEnabled: !model.busy, onAdd: addProfile))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .sheet(item: $editing) { ConfigurationEditor(model: model, configuration: $0) }
         .alert("Название профиля", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { original in
             TextField("Название", text: $name)
@@ -160,6 +171,7 @@ struct ProfileManager: View {
 }
 
 private struct ConfigurationEditor: View {
+    @Environment(\.managementSize) private var windowSize
     @ObservedObject var model: ProxyModel
     @Environment(\.dismiss) private var dismiss
     let configuration: ProfileConfiguration
@@ -175,23 +187,25 @@ private struct ConfigurationEditor: View {
                 .accessibilityLabel("JSON конфигурации")
             if let message = error ?? model.state.error { Text(message).foregroundStyle(.red).textSelection(.enabled) }
             HStack {
-                Button("Открыть файл…") {
-                    let panel = NSOpenPanel(); panel.canChooseDirectories = false
-                    if panel.runModal() == .OK, let url = panel.url {
-                        do { text = try String(contentsOf: url, encoding: .utf8); error = nil }
-                        catch { self.error = error.localizedDescription }
+                Menu("Файл") {
+                    Button("Открыть файл…") {
+                        let panel = NSOpenPanel(); panel.canChooseDirectories = false
+                        if panel.runModal() == .OK, let url = panel.url {
+                            do { text = try String(contentsOf: url, encoding: .utf8); error = nil }
+                            catch { self.error = error.localizedDescription }
+                        }
                     }
-                }
-                Button("Сохранить в файл…") {
-                    let panel = NSSavePanel(); panel.nameFieldStringValue = "v2dpi-configuration.json"
-                    if panel.runModal() == .OK, let url = panel.url {
-                        do { try Data(text.utf8).write(to: url, options: .atomic); try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) }
-                        catch { self.error = error.localizedDescription }
+                    Button("Сохранить в файл…") {
+                        let panel = NSSavePanel(); panel.nameFieldStringValue = "v2dpi-configuration.json"
+                        if panel.runModal() == .OK, let url = panel.url {
+                            do { try Data(text.utf8).write(to: url, options: .atomic); try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) }
+                            catch { self.error = error.localizedDescription }
+                        }
                     }
-                }
+                }.fixedSize()
                 Spacer()
                 Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Проверить и применить") {
+                Button("Применить") {
                     Task {
                         do {
                             let document = try EditableProfileConfiguration.parse(text)
@@ -203,7 +217,7 @@ private struct ConfigurationEditor: View {
                     }
                 }.disabled(model.busy)
             }
-        }.padding(20).frame(width: 720, height: 500)
+        }.padding(16).frame(width: min(720, windowSize.width - 16), height: min(500, windowSize.height - 24))
         .task {
             do { text = try EditableProfileConfiguration(configuration).text() }
             catch { self.error = error.localizedDescription }

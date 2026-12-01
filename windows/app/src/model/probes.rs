@@ -15,6 +15,7 @@ pub enum Probe {
     Failure(String),
 }
 
+const MAX_PARALLEL: usize = 4;
 const TIMEOUT: Duration = Duration::from_secs(42);
 
 pub fn probe_worker() -> i32 {
@@ -100,7 +101,7 @@ impl Running {
 pub(super) struct Probes {
     results: HashMap<String, Probe>,
     queue: VecDeque<String>,
-    running: Option<Running>,
+    running: Vec<Running>,
     retry: bool,
 }
 
@@ -109,33 +110,38 @@ impl Probes {
         self.results.get(uri).cloned().unwrap_or(Probe::None)
     }
     pub fn busy(&self) -> bool {
-        self.running.is_some() || !self.queue.is_empty()
+        !self.running.is_empty() || !self.queue.is_empty()
     }
 
     pub fn begin(&mut self, uris: impl Iterator<Item = String>, retry: bool) {
         self.cancel();
         self.retry = retry;
         for uri in uris {
-            self.results.insert(uri.clone(), Probe::Checking);
+            if matches!(
+                self.results.insert(uri.clone(), Probe::Checking),
+                Some(Probe::Checking)
+            ) {
+                continue;
+            }
             self.queue.push_back(uri);
         }
     }
     pub fn cancel(&mut self) {
-        self.running = None;
+        self.running.clear();
         self.queue.clear();
         self.results
             .retain(|_, status| !matches!(status, Probe::Checking));
     }
     pub fn forget(&mut self, uri: &str) {
         self.queue.retain(|v| v != uri);
-        if self.running.as_ref().is_some_and(|r| r.uri == uri) {
-            self.running = None;
-        }
+        self.running.retain(|job| job.uri != uri);
         self.results.remove(uri);
     }
     pub fn poll(&mut self) {
-        if let Some(r) = &mut self.running {
-            let Some(result) = r.result() else { return };
+        self.running.retain_mut(|r| {
+            let Some(result) = r.result() else {
+                return true;
+            };
             self.results.insert(
                 r.uri.clone(),
                 match result {
@@ -143,11 +149,14 @@ impl Probes {
                     Err(e) => Probe::Failure(e),
                 },
             );
-            self.running = None;
-        }
-        if let Some(uri) = self.queue.pop_front() {
+            false
+        });
+        for _ in self.running.len()..MAX_PARALLEL {
+            let Some(uri) = self.queue.pop_front() else {
+                break;
+            };
             match Running::launch(uri.clone(), self.retry) {
-                Ok(job) => self.running = Some(job),
+                Ok(job) => self.running.push(job),
                 Err(e) => {
                     self.results.insert(uri, Probe::Failure(e));
                 }

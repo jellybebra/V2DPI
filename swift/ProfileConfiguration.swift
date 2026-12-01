@@ -26,8 +26,14 @@ struct ProfileConfiguration: Codable, Identifiable, Sendable {
     static func copyName(_ name: String, among names: [String]) -> String {
         let base = name.replacingOccurrences(of: #" \(\d+\)$"#, with: "", options: .regularExpression)
         var number = 2
-        while names.contains(where: { $0.localizedCaseInsensitiveCompare("\(base) (\(number))") == .orderedSame }) { number += 1 }
-        return "\(base) (\(number))"
+        while true {
+            let suffix = " (\(number))"
+            let candidate = String(base.prefix(100 - suffix.count)) + suffix
+            if !names.contains(where: { $0.localizedCaseInsensitiveCompare(candidate) == .orderedSame }) {
+                return candidate
+            }
+            number += 1
+        }
     }
 }
 

@@ -3,31 +3,61 @@ import Darwin
 
 struct ServerCascade: Codable, Equatable, Sendable {
     var enabled = false
-    var serverIDs: [String] = []
-
-    func members(in servers: [ProxyServer]) throws -> [ProxyServer] {
-        guard Set(serverIDs).count == serverIDs.count else { throw ProxyError("Сервер в списке повторяется") }
-        return try serverIDs.map { id in
-            guard let server = servers.first(where: { $0.id == id }) else {
-                throw ProxyError("Сервер удалён. Проверьте список автоматического переключения")
-            }
-            return server
-        }
-    }
+    var serverIDs: [String]?
 }
 
 /// The selected ID and its outbound change together, in one private file.
-struct ServerLibrary: Codable {
+struct ServerLibrary: Codable, Equatable, Sendable {
     var servers: [ProxyServer] = []
     var cascade: ServerCascade?
     var selectedID: String?
     var selected: ProxyServer? { servers.first { $0.id == selectedID } }
 
+    var priorityServers: [ProxyServer] {
+        let byID = Dictionary(servers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var seen = Set<String>()
+        let ordered = (cascade?.serverIDs ?? []).compactMap { id in
+            seen.insert(id).inserted ? byID[id] : nil
+        }
+        return ordered + servers.filter { !seen.contains($0.id) }
+    }
+
+    mutating func setPriority(_ ids: [String]) throws {
+        guard ids.count == servers.count, Set(ids) == Set(servers.map(\.id)) else {
+            throw ProxyError("Список серверов изменился. Откройте приоритет заново")
+        }
+        cascade = ServerCascade(enabled: cascade?.enabled ?? false, serverIDs: ids)
+    }
+
+    mutating func replaceSubscription(_ source: String, nodes: [ProxyServer], connected: Bool) throws {
+        var incoming = Dictionary(nodes.compactMap { node in node.identity.map { ($0, node) } },
+                                  uniquingKeysWith: { first, _ in first })
+        let existing = Set(servers.compactMap(\.identity))
+        var updated: [ProxyServer] = []
+        for old in servers {
+            guard old.subscription == source else { updated.append(old); continue }
+            if let key = old.identity, let node = incoming.removeValue(forKey: key) {
+                updated.append(ProxyServer(id: old.id, name: node.name, outbound: node.outbound, subscription: source))
+            } else if connected && cascade?.enabled != true && old.id == selectedID {
+                throw ProxyError("Подписка больше не содержит активный сервер. Выберите другой сервер")
+            }
+        }
+        for var node in nodes {
+            guard let key = node.identity, !existing.contains(key), incoming.removeValue(forKey: key) != nil else { continue }
+            node.subscription = source
+            updated.append(node)
+        }
+        servers = updated
+        let remainingIDs = Set(updated.map(\.id))
+        cascade?.serverIDs?.removeAll { !remainingIDs.contains($0) }
+        if selected == nil { selectedID = servers.first?.id }
+        if servers.count < 2 { cascade?.enabled = false }
+    }
+
     func connectionData() throws -> Data {
         if let cascade, cascade.enabled {
-            let members = try cascade.members(in: servers)
-            guard (2...3).contains(members.count) else { throw ProxyError("Для автоматического переключения выберите два или три сервера") }
-            let nodes = try members.map { try JSONSerialization.jsonObject(with: $0.outbound) }
+            guard servers.count >= 2 else { throw ProxyError("Для автопереключения нужны хотя бы два сервера") }
+            let nodes = try priorityServers.map { try JSONSerialization.jsonObject(with: $0.outbound) }
             return try JSONSerialization.data(withJSONObject: ["priority": nodes])
         }
         guard let selected else { throw ProxyError("Для подключения нужен VLESS-сервер") }
@@ -47,15 +77,8 @@ struct ServerLibrary: Codable {
             }
             unique.append(server)
         }
-        if var saved = cascade, unique.count < servers.count {
-            let ids = Dictionary(uniqueKeysWithValues: unique.compactMap { server in server.identity.map { ($0, server.id) } })
-            saved.serverIDs = saved.serverIDs.map { id in
-                guard let identity = servers.first(where: { $0.id == id })?.identity else { return id }
-                return ids[identity] ?? id
-            }
-            cascade = saved
-        }
         servers = unique
+        if servers.count < 2 { cascade?.enabled = false }
     }
 
     mutating func put(_ server: ProxyServer, select: Bool = false) throws {
@@ -74,12 +97,10 @@ struct ServerLibrary: Codable {
         if selectedID == id && enabled && cascade?.enabled != true {
             throw ProxyError("Сначала выберите другой сервер или выключите V2DPI")
         }
-        if cascade?.serverIDs.contains(id) == true {
-            guard cascade?.enabled != true else { throw ProxyError("Сначала уберите сервер из списка автоматического переключения") }
-            cascade?.serverIDs.removeAll { $0 == id }
-        }
         servers.removeAll { $0.id == id }
+        cascade?.serverIDs?.removeAll { $0 == id }
         if selectedID == id { selectedID = servers.first?.id }
+        if servers.count < 2 { cascade?.enabled = false }
     }
 }
 

@@ -1,6 +1,63 @@
 import SwiftUI
 import AppKit
 
+private struct ManagementSizeKey: EnvironmentKey {
+    static let defaultValue = CGSize(width: 920, height: 716)
+}
+
+extension EnvironmentValues {
+    var managementSize: CGSize {
+        get { self[ManagementSizeKey.self] }
+        set { self[ManagementSizeKey.self] = newValue }
+    }
+}
+
+extension View {
+    func catalogList() -> some View {
+        // macOS adds a gutter on both sides of a plain List, outside the row insets.
+        listStyle(.plain).scrollContentBackground(.hidden).padding(.horizontal, -8)
+    }
+
+    func catalogRow(nested: Bool = false) -> some View {
+        padding(.leading, nested ? 30 : 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .leading) {
+                if nested {
+                    Rectangle().fill(.primary.opacity(0.13)).frame(width: 1)
+                        .padding(.leading, 14.5).allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
+    }
+}
+
+struct ServerGroupHeader<Actions: View>: View {
+    @Environment(\.interfacePalette) private var palette
+    let title: String
+    let expanded: Bool
+    let toggle: () -> Void
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button(action: toggle) {
+                HStack(spacing: 8) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                        .frame(width: 14)
+                    Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    Spacer(minLength: 0)
+                }.frame(maxHeight: .infinity).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel(title)
+                .accessibilityValue(expanded ? "Развёрнуто" : "Свёрнуто")
+            actions().labelStyle(.iconOnly).buttonStyle(.borderless)
+        }
+        .padding(.horizontal, 8).frame(height: 36)
+        .background(palette.selection, in: RoundedRectangle(cornerRadius: 6))
+        .padding(.top, 6)
+    }
+}
+
 struct ManagementEmptyState: View {
     let title: String
     let symbol: String
@@ -22,93 +79,47 @@ struct ManagementEmptyState: View {
 }
 
 struct ManagementRow<Actions: View>: View {
+    @Environment(\.interfacePalette) private var palette
     let name: String
     let selected: Bool
+    var detail: String? = nil
+    var isServer = false
+    var select: (() -> Void)? = nil
     @ViewBuilder var actions: () -> Actions
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .opacity(selected ? 1 : 0)
-                    .frame(width: 16)
+            HStack(spacing: isServer ? 8 : 10) {
+                Image(systemName: selected ? "checkmark.circle.fill" : (isServer ? "server.rack" : "square.stack.3d.up"))
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(selected ? palette.accent : Color.secondary)
+                    .frame(width: 30, height: 30)
+                    .background(Color.secondary.opacity(0.10),
+                                in: RoundedRectangle(cornerRadius: 8))
                     .accessibilityHidden(true)
-                Text(name).font(.system(size: 13, weight: selected ? .medium : .regular))
-                    .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityValue(selected ? "Выбран" : "")
+                if let select {
+                    Button(action: select) { rowLabel.contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Выбрать " + name)
+                } else {
+                    rowLabel
+                }
                 HStack(spacing: 6) { actions() }
                     .font(.system(size: 14)).foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 8).padding(.vertical, 8)
+            .padding(.vertical, 8)
             .frame(minHeight: 44)
-            Divider().padding(.leading, 34)
-        }
-    }
-}
-
-/// Installs a native toolbar in the AppKit window hosting a manager.
-struct ManagementToolbar: NSViewRepresentable {
-    let label: String
-    let isEnabled: Bool
-    var onAdd: () -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> AttachmentView {
-        let view = AttachmentView()
-        view.coordinator = context.coordinator
-        updateNSView(view, context: context)
-        return view
-    }
-
-    func updateNSView(_ view: AttachmentView, context: Context) {
-        context.coordinator.onAdd = onAdd
-        context.coordinator.item.label = label
-        context.coordinator.item.toolTip = label
-        context.coordinator.item.isEnabled = isEnabled
-    }
-
-    final class AttachmentView: NSView {
-        var coordinator: Coordinator?
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            guard let window, let coordinator else { return }
-            window.toolbarStyle = .unifiedCompact
-            window.toolbar = coordinator.toolbar
+            .padding(.vertical, isServer ? 0 : 2)
+            Divider().padding(.leading, isServer ? 38 : 40)
         }
     }
 
-    final class Coordinator: NSObject, NSToolbarDelegate {
-        var onAdd: () -> Void = {}
-        let item = NSToolbarItem(itemIdentifier: NSToolbarItem.Identifier("add"))
-        lazy var toolbar: NSToolbar = {
-            let toolbar = NSToolbar(identifier: "management")
-            toolbar.delegate = self
-            toolbar.displayMode = .iconOnly
-            toolbar.allowsUserCustomization = false
-            return toolbar
-        }()
-
-        override init() {
-            super.init()
-            item.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
-            item.target = self
-            item.action = #selector(add)
-            item.autovalidates = false
-        }
-
-        @objc private func add() { onAdd() }
-        func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-            [.flexibleSpace, item.itemIdentifier]
-        }
-        func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-            [.flexibleSpace, item.itemIdentifier]
-        }
-        func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
-                     willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-            identifier == item.itemIdentifier ? item : nil
-        }
+    private var rowLabel: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(name).font(.system(size: 13, weight: .medium)).lineLimit(detail == nil ? 2 : 1)
+            if let detail { Text(detail).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1) }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityValue(selected ? "Выбран" : "")
     }
+
 }

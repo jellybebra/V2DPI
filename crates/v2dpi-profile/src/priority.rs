@@ -16,10 +16,7 @@ pub struct Route {
 
 impl Route {
     pub fn from_nodes(nodes: Vec<Node>) -> Result<Self> {
-        ensure!(
-            (1..=3).contains(&nodes.len()),
-            "Выберите от одного до трёх VLESS-серверов"
-        );
+        ensure!(!nodes.is_empty(), "Добавьте VLESS-сервер");
         let mut keys = HashSet::new();
         ensure!(
             nodes.iter().all(|n| keys.insert(n.identity())),
@@ -36,10 +33,8 @@ impl Route {
         if let Some(items) = value.get("priority") {
             let nodes = items
                 .as_array()
-                .filter(|v| (2..=3).contains(&v.len()))
-                .ok_or_else(|| {
-                    anyhow::anyhow!("Для автоматического переключения выберите два или три сервера")
-                })?;
+                .filter(|v| v.len() >= 2)
+                .ok_or_else(|| anyhow::anyhow!("Для автопереключения нужны хотя бы два сервера"))?;
             let mut route =
                 Self::from_nodes(nodes.iter().map(Node::import).collect::<Result<_>>()?)?;
             route.first.fast_connect_retry = value["fastConnectRetry"] == true;
@@ -58,10 +53,7 @@ pub struct PoolConfig {
 impl PoolConfig {
     pub fn new(route: &Route, fast: bool) -> Result<Self> {
         let count = 1 + route.reserves.len();
-        ensure!(
-            (2..=3).contains(&count),
-            "Для автоматического переключения выберите два или три сервера"
-        );
+        ensure!(count >= 2, "Для автопереключения нужны хотя бы два сервера");
         // Hold all temporary reservations until the complete pair of configs is built.
         let mut sockets = Vec::new();
         let mut udp_sockets = Vec::new();
@@ -109,7 +101,7 @@ impl PoolConfig {
     }
 }
 
-/// A private one-byte query on the loopback gateway returns a 1-based position or zero.
+/// The gateway returns a 1-based position, with 0xff introducing a full-width index.
 pub fn active_index(port: u16) -> Option<usize> {
     let timeout = Duration::from_millis(150);
     let mut socket =
@@ -119,9 +111,14 @@ pub fn active_index(port: u16) -> Option<usize> {
     socket.write_all(&[0xfe]).ok()?;
     let mut result = [0];
     socket.read_exact(&mut result).ok()?;
-    (1..=3)
-        .contains(&result[0])
-        .then(|| usize::from(result[0]) - 1)
+    let index = if result[0] == 0xff {
+        let mut bytes = [0; 4];
+        socket.read_exact(&mut bytes).ok()?;
+        u32::from_be_bytes(bytes) as usize
+    } else {
+        usize::from(result[0])
+    };
+    index.checked_sub(1)
 }
 
 #[cfg(test)]
@@ -137,18 +134,15 @@ mod tests {
     #[test]
     fn priority_requires_distinct_members_and_preserves_tls_identity() -> Result<()> {
         let node = |p| parse_link(&link(p)).unwrap().node.outbound();
-        for items in [
-            json!([]),
-            json!([node(1)]),
-            json!([node(1), node(1)]),
-            json!([node(1), node(2), node(3), node(4)]),
-        ] {
+        for items in [json!([]), json!([node(1)]), json!([node(1), node(1)])] {
             assert!(Route::import(&json!({"priority":items})).is_err());
         }
-        let route = Route::import(&json!({"priority":[node(1),node(2)],"fastConnectRetry":true}))?;
+        let route = Route::import(
+            &json!({"priority":[node(1),node(2),node(3),node(4)],"fastConnectRetry":true}),
+        )?;
         let pool = PoolConfig::new(&route, route.first.fast_connect_retry)?;
         assert_eq!(pool.gateway["fast"], true);
-        for i in 0..2 {
+        for i in 0..4 {
             assert_eq!(pool.gateway["members"][i]["port"], i + 1);
             let out = &pool.xray["outbounds"][i];
             assert_eq!(

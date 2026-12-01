@@ -1,6 +1,13 @@
 use url::Url;
 #[cfg(any(windows, test))]
 use v2dpi_profile::subscription::parse_subscription;
+pub fn subscription_host(source: &str) -> String {
+    Url::parse(source)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
 pub fn subscription_url(input: &str) -> Result<String, String> {
     let input = input.trim();
     if input.len() > 16384 || input.chars().any(char::is_control) {
