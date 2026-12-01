@@ -1,3 +1,4 @@
+import { profileBridge } from './profile-bridge.mjs';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { root, run, output, targetArgument, targetDirectory } from './common.mjs';
@@ -20,7 +21,7 @@ if (!existsSync(helper) || !existsSync(join(resources, 'manifest.json'))) {
 const compiled = join(root, '.build/swift', target);
 mkdirSync(compiled, { recursive: true });
 const sdk = output('xcrun', ['--show-sdk-path']);
-const sources = ['App.swift','AppUpdates.swift','ManagementViews.swift','Authorization.swift','HelperClient.swift','ProxyModel.swift','ProfileManager.swift','ProfileConfiguration.swift','VLESSProfile.swift','ProxyServer.swift','ServerLibrary.swift','ServerManager.swift','ServerProbes.swift','ProcessShutdown.swift'].map(name => join(root, 'swift', name));
+const sources = ['App.swift','Finder.swift','AppUpdates.swift','ManagementViews.swift','Authorization.swift','HelperClient.swift','ProxyModel.swift','ProfileManager.swift','ProfileConfiguration.swift','VLESSProfile.swift','ProxyServer.swift','ServerLibrary.swift','ServerManager.swift','ServerProbes.swift','ProcessShutdown.swift'].map(name => join(root, 'swift', name));
 if (!sources.length) throw new Error('SwiftUI application sources are missing.');
 const binaries = [];
 const updaters = [];
@@ -28,7 +29,7 @@ for (const arch of archTargets) {
   const outputPath = join(compiled, `zapret-local-${arch}`);
   const swiftTarget = arch === 'aarch64-apple-darwin' ? 'arm64-apple-macos14.0' : 'x86_64-apple-macos14.0';
   run('xcrun', ['swiftc', ...sources, '-parse-as-library', '-O', '-module-name', 'ZapretLocal',
-    '-target', swiftTarget, '-sdk', sdk, '-framework', 'SwiftUI', '-framework', 'AppKit',
+    '-target', swiftTarget, '-sdk', sdk, ...profileBridge(arch, true), '-framework', 'SwiftUI', '-framework', 'AppKit',
     '-framework', 'Security', '-framework', 'ServiceManagement', '-o', outputPath]);
   binaries.push(outputPath);
   run('cargo', ['build', '--locked', '--release', '-p', 'v2dpi-update', '--target', arch], {

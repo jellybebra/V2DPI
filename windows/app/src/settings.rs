@@ -1,7 +1,7 @@
 use super::wide;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{env, fs, io, path::PathBuf, ptr, slice};
+use std::{collections::HashMap, env, fs, io, path::PathBuf, ptr, slice};
 use windows_sys::Win32::{
     Foundation::{LocalFree, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
     Security::Cryptography::{
@@ -22,6 +22,21 @@ pub struct Server {
     pub subscription: Option<String>,
 }
 
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cascade {
+    pub enabled: bool,
+    pub servers: Vec<String>,
+}
+
+impl Server {
+    pub fn key(&self) -> Result<String, String> {
+        use sha2::{Digest, Sha256};
+        let identity = v2dpi_windows_network::server_identity(&self.uri)?;
+        Ok(format!("{:x}", Sha256::digest(identity.as_bytes())))
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Profile {
     pub key: String,
@@ -34,6 +49,8 @@ pub struct Profile {
 pub struct Settings {
     pub servers: Vec<Server>,
     pub selected: Option<usize>,
+    pub cascade: Cascade,
+    pub finder: v2dpi_finder::Settings,
     pub profile: String,
     pub profiles: Vec<Profile>,
     pub port: u16,
@@ -78,6 +95,8 @@ impl Default for Settings {
         Self {
             servers: Vec::new(),
             selected: None,
+            cascade: Cascade::default(),
+            finder: Default::default(),
             profile: "default.json".into(),
             profiles: default_profiles(),
             port: 49956,
@@ -87,11 +106,15 @@ impl Default for Settings {
 }
 
 fn path() -> io::Result<PathBuf> {
+    Ok(directory()?.join("settings.dat"))
+}
+
+pub fn directory() -> io::Result<PathBuf> {
     let directory = env::var_os("V2DPI_DATA_DIR")
         .map(PathBuf::from)
         .or_else(|| env::var_os("LOCALAPPDATA").map(|s| PathBuf::from(s).join("V2DPI")))
         .ok_or_else(|| io::Error::other("Не удалось определить папку данных пользователя"))?;
-    Ok(directory.join("settings.dat"))
+    Ok(directory)
 }
 
 fn protect(input: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
@@ -132,6 +155,46 @@ fn protect(input: &[u8], encrypt: bool) -> io::Result<Vec<u8>> {
 }
 
 impl Settings {
+    pub fn uses_server(&self, index: usize) -> bool {
+        if self.cascade.enabled {
+            return self
+                .servers
+                .get(index)
+                .and_then(|s| s.key().ok())
+                .is_some_and(|k| self.cascade.servers.contains(&k));
+        }
+        self.selected == Some(index)
+    }
+
+    pub fn route(&self) -> Result<v2dpi_windows_network::ServerRoute, String> {
+        use v2dpi_windows_network::ServerRoute;
+        if !self.cascade.enabled {
+            return self
+                .selected
+                .and_then(|i| self.servers.get(i))
+                .map(|s| ServerRoute::Single(s.uri.clone()))
+                .ok_or_else(|| "Добавьте VLESS-сервер в меню «Управление серверами»".into());
+        }
+        let by_key: HashMap<_, _> = self
+            .servers
+            .iter()
+            .filter_map(|s| Some((s.key().ok()?, s)))
+            .collect();
+        let route = ServerRoute::Priority(
+            self.cascade
+                .servers
+                .iter()
+                .map(|key| {
+                    by_key.get(key).map(|s| s.uri.clone()).ok_or(
+                        "Сервер удалён. Проверьте список автоматического переключения".to_string(),
+                    )
+                })
+                .collect::<Result<_, _>>()?,
+        );
+        route.parse().map_err(|e| e.to_string())?;
+        Ok(route)
+    }
+
     pub fn load() -> io::Result<Self> {
         let data = match fs::read(path()?) {
             Ok(data) => data,
@@ -143,6 +206,7 @@ impl Settings {
 
     fn from_data(data: &[u8]) -> io::Result<Self> {
         let mut state: Self = serde_json::from_slice(data)?;
+        state.deduplicate_servers();
         if state.selected.is_none_or(|i| i >= state.servers.len()) {
             state.selected = (!state.servers.is_empty()).then_some(0);
         }
@@ -156,6 +220,31 @@ impl Settings {
             state.port = 49956;
         }
         Ok(state)
+    }
+
+    pub fn deduplicate_servers(&mut self) {
+        let mut positions = HashMap::<String, usize>::new();
+        let selected = self.selected.take();
+        for (old_index, server) in std::mem::take(&mut self.servers).into_iter().enumerate() {
+            let identity = v2dpi_windows_network::server_identity(&server.uri).ok();
+            let index = if let Some(&index) = identity.as_ref().and_then(|id| positions.get(id)) {
+                // Preserve the user's name and ownership for a manually added server.
+                if self.servers[index].subscription.is_some() && server.subscription.is_none() {
+                    self.servers[index] = server;
+                }
+                index
+            } else {
+                let index = self.servers.len();
+                if let Some(id) = identity {
+                    positions.insert(id, index);
+                }
+                self.servers.push(server);
+                index
+            };
+            if selected == Some(old_index) {
+                self.selected = Some(index);
+            }
+        }
     }
 
     pub fn current_profile(&self) -> &Profile {
@@ -400,6 +489,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn priority_order_survives_reload_and_disabled_mode_restores_manual_choice() {
+        let mut settings = Settings::default();
+        for name in ["one", "two", "three"] {
+            settings.servers.push(Server {
+                name: name.into(),
+                uri: format!("vless://test@{name}.example.com:443?security=tls"),
+                subscription: None,
+            });
+        }
+        settings.selected = Some(0);
+        let keys: Vec<_> = settings
+            .servers
+            .iter()
+            .rev()
+            .map(|s| s.key().unwrap())
+            .collect();
+        settings.cascade = Cascade {
+            enabled: true,
+            servers: keys.clone(),
+        };
+        let mut loaded = Settings::from_data(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        loaded.servers.swap(1, 2);
+        let route = loaded.route().unwrap().parse().unwrap();
+        assert_eq!(route.first.host, "three.example.com");
+        assert_eq!(route.reserves[0].host, "two.example.com");
+        loaded.cascade.enabled = false;
+        assert_eq!(
+            loaded.route().unwrap().parse().unwrap().first.host,
+            "one.example.com"
+        );
+        assert_eq!(loaded.cascade.servers, keys);
+        loaded.cascade.enabled = true;
+        loaded.servers.pop();
+        assert!(loaded.route().is_err());
+    }
+
+    #[test]
     fn private_settings_round_trip_through_current_user_dpapi() {
         let data = br#"{"servers":[{"name":"test","uri":"vless://test-only"}]}"#;
         let encrypted = protect(data, true).unwrap();
@@ -420,6 +546,20 @@ mod tests {
         assert_eq!(settings.profiles.len(), 8);
         assert_eq!(settings.port, 49956);
         assert!(!settings.enabled);
+    }
+
+    #[test]
+    fn loading_legacy_duplicates_preserves_the_selected_endpoint_and_manual_name() {
+        let data = br#"{"servers":[
+            {"name":"Independent","uri":"vless://test@one.example.com:443?security=tls"},
+            {"name":"Feed","uri":"vless://test@two.example.com:443?security=tls#feed","subscription":"https://example.com/list"},
+            {"name":"Personal","uri":"vless://test@two.example.com:443?security=tls#home"}
+        ],"selected":2}"#;
+        let settings = Settings::from_data(data).unwrap();
+        assert_eq!(settings.servers.len(), 2);
+        assert_eq!(settings.selected, Some(1));
+        assert_eq!(settings.servers[1].name, "Personal");
+        assert!(settings.servers[1].subscription.is_none());
     }
 
     #[test]

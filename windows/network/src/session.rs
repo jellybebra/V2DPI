@@ -1,4 +1,10 @@
-use crate::{profile, stage::Stage, validation, vless};
+use crate::ServerRoute;
+use crate::{
+    profile,
+    stage::Stage,
+    uplink::{Endpoint, UplinkMonitor},
+    validation,
+};
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -107,10 +113,14 @@ pub struct Session {
     broker: zapret_core::WindowsBroker,
     dns: Option<Engine>,
     xray: crate::xray::Client,
+    uplink: UplinkMonitor,
     _stage: Option<Stage>,
 }
 
 impl Session {
+    pub fn active_index(&self) -> Option<usize> {
+        self.xray.active_index()
+    }
     pub fn failure(&mut self) -> Option<String> {
         self.tunnel
             .failure()
@@ -118,6 +128,7 @@ impl Session {
             .or_else(|| self.broker.failure())
             .or_else(|| self.xray.failure())
             .or_else(|| self.dns.as_mut().and_then(Engine::failure))
+            .or_else(|| self.uplink.failure(Instant::now(), Endpoint::current))
     }
 }
 
@@ -185,12 +196,6 @@ pub(super) fn launch(
     }
 }
 
-pub(super) struct Endpoint {
-    pub interface: u32,
-    pub alias: String,
-    pub remote: Ipv4Addr,
-    pub source: Ipv4Addr,
-}
 impl Endpoint {
     pub fn resolve(host: &str, network: &Path) -> Result<Self> {
         let (interface, alias) = crate::probe::physical_interface()?;
@@ -213,6 +218,15 @@ impl Endpoint {
                 .parse::<Ipv4Addr>()
                 .context("Неверный IPv4-адрес VLESS")?
         };
+        Self::on_interface(interface, alias, remote)
+    }
+
+    fn current(remote: Ipv4Addr) -> Result<Self> {
+        let (interface, alias) = crate::probe::physical_interface()?;
+        Self::on_interface(interface, alias, remote)
+    }
+
+    fn on_interface(interface: u32, alias: String, remote: Ipv4Addr) -> Result<Self> {
         let dest = SOCKADDR_INET {
             Ipv4: SOCKADDR_IN {
                 sin_family: AF_INET,
@@ -256,12 +270,9 @@ impl Endpoint {
     }
 }
 
-fn start_session(uri: &str, json: &str, port: u16, app: &Path) -> Result<Session> {
+fn start_session(uri: &ServerRoute, json: &str, port: u16, app: &Path) -> Result<Session> {
     let policy = validation::parse(json)?;
-    let server = vless::xray(uri)?;
-    let host = server["settings"]["address"]
-        .as_str()
-        .context("Не указан сервер")?;
+    let route = uri.parse()?;
     ensure!(
         port >= 1024 && !(41000..=42023).contains(&port),
         "Недопустимый локальный порт"
@@ -273,26 +284,25 @@ fn start_session(uri: &str, json: &str, port: u16, app: &Path) -> Result<Session
 
     let network = app.join("network");
     contain_worker()?;
-    let endpoint = Endpoint::resolve(host, &network)?;
-    let (remote, source, interface, alias) = (
-        endpoint.remote,
-        endpoint.source,
-        endpoint.interface,
-        &endpoint.alias,
-    );
+    let endpoint = if route.reserves.is_empty() {
+        Endpoint::resolve(&route.first.host, &network)?
+    } else {
+        // Obtain the physical interface independently of any candidate's DNS or availability.
+        Endpoint::current(Ipv4Addr::new(1, 1, 1, 1))?
+    };
     let broker = zapret_core::spawn_windows_broker(
-        interface,
-        source,
+        endpoint.interface,
+        endpoint.source,
         policy["youtubeStartupRetry"] == true,
         port,
     )?;
-    let xray =
-        crate::xray::Client::start(server, &endpoint, policy["fastRetry"] == true, &network)?;
-    let needs_dns = policy["dns"]["servers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|r| *r == serde_json::json!({"type":"tcp","tag":"direct-doh","server":"127.0.0.1"}));
+    let fast = policy["fastRetry"] == true;
+    let xray = if route.reserves.is_empty() {
+        crate::xray::Client::start(route.first.outbound(), &endpoint, fast, &network)?
+    } else {
+        crate::xray::Client::pool(&route, &endpoint, fast, &network)?
+    };
+    let needs_dns = v2dpi_profile::dns::uses_local_dns(&policy["dns"]);
     let dns_port = std::net::TcpListener::bind(("127.0.0.1", 0))?
         .local_addr()?
         .port();
@@ -303,7 +313,7 @@ fn start_session(uri: &str, json: &str, port: u16, app: &Path) -> Result<Session
             "cudy-dns.exe",
             &[
                 "--interface".into(),
-                alias.clone(),
+                endpoint.alias.clone(),
                 "--port".into(),
                 dns_port.to_string(),
             ],
@@ -316,11 +326,10 @@ fn start_session(uri: &str, json: &str, port: u16, app: &Path) -> Result<Session
     let config = serde_json::to_vec(&profile::sing_config(
         &policy,
         xray.port,
-        remote,
         broker.port,
         dns_port,
     )?)?;
-    let dpi_args = profile::winws_args(&policy, remote, interface)?;
+    let dpi_args = profile::winws_args(&policy, endpoint.interface)?;
     let stage = if dpi_args.is_empty() {
         None
     } else {
@@ -352,12 +361,22 @@ fn start_session(uri: &str, json: &str, port: u16, app: &Path) -> Result<Session
         broker,
         dns,
         xray,
+        uplink: UplinkMonitor::new(endpoint),
         _stage: stage,
     })
 }
 
 /// Call in the dedicated worker after UAC succeeds.
 pub fn start_profile(uri: &str, json: &str, port: u16, app: &Path) -> Result<Session, String> {
+    start_route(&ServerRoute::Single(uri.to_owned()), json, port, app)
+}
+
+pub fn start_route(
+    uri: &ServerRoute,
+    json: &str,
+    port: u16,
+    app: &Path,
+) -> Result<Session, String> {
     start_session(uri, json, port, app).map_err(|e| format!("{e:#}"))
 }
 
@@ -365,10 +384,9 @@ pub fn start_profile(uri: &str, json: &str, port: u16, app: &Path) -> Result<Ses
 pub fn check_profile(json: &str, app: &Path) -> Result<(), String> {
     fn check(json: &str, app: &Path) -> Result<()> {
         let profile = validation::parse(json)?;
-        let ip = std::net::Ipv4Addr::new(192, 0, 2, 1);
         let network = app.join("network");
-        let conf = profile::sing_config(&profile, 49880, ip, 49222, 49223)?;
-        let args = profile::winws_args(&profile, ip, 1)?;
+        let conf = profile::sing_config(&profile, 49880, 49222, 49223)?;
+        let args = profile::winws_args(&profile, 1)?;
         let mut child = Command::new(network.join("sing-box.exe"))
             .args(["check", "-c", "stdin"])
             .current_dir(&network)

@@ -1,4 +1,7 @@
-use crate::session::{launch, Endpoint, Engine};
+use crate::{
+    session::{launch, Engine},
+    uplink::Endpoint,
+};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -17,6 +20,7 @@ use tokio::{
 pub(super) struct Client {
     pub port: u16,
     engine: Engine,
+    priority: Option<Engine>,
     relay: Option<FastConnect>,
 }
 
@@ -45,7 +49,7 @@ impl Client {
             server,
             xray_dest,
             port,
-            (!fast).then_some(endpoint.alias.as_str()),
+            (!fast && !endpoint.remote.is_loopback()).then_some(endpoint.alias.as_str()),
         );
         let engine = launch(
             network,
@@ -58,18 +62,61 @@ impl Client {
         Ok(Self {
             port,
             engine,
+            priority: None,
             relay,
         })
     }
-    pub fn failure(&mut self) -> Option<String> {
-        self.engine.failure().or_else(|| {
-            self.relay.as_ref().and_then(|r| {
-                r.thread
-                    .as_ref()
-                    .is_some_and(|t| t.is_finished())
-                    .then(|| "Помощник быстрого подключения завершился".into())
-            })
+    pub fn pool(
+        route: &v2dpi_profile::priority::Route,
+        endpoint: &Endpoint,
+        fast: bool,
+        network: &Path,
+    ) -> Result<Self> {
+        let pool = v2dpi_profile::priority::PoolConfig::new(route, fast)?;
+        let engine = launch(
+            network,
+            network,
+            "xray.exe",
+            &["run".into(), "-c".into(), "stdin:".into()],
+            Some(&serde_json::to_vec(&pool.xray)?),
+            " started",
+        )?;
+        let priority = launch(
+            network,
+            network,
+            "cudy-dns.exe",
+            &[
+                "-priority".into(),
+                "-interface".into(),
+                endpoint.alias.clone(),
+            ],
+            Some(&serde_json::to_vec(&pool.gateway)?),
+            "V2DPI priority ready",
+        )?;
+        Ok(Self {
+            port: pool.port,
+            engine,
+            priority: Some(priority),
+            relay: None,
         })
+    }
+    pub fn active_index(&self) -> Option<usize> {
+        self.priority
+            .as_ref()
+            .and_then(|_| v2dpi_profile::priority::active_index(self.port))
+    }
+    pub fn failure(&mut self) -> Option<String> {
+        self.engine
+            .failure()
+            .or_else(|| self.priority.as_mut().and_then(Engine::failure))
+            .or_else(|| {
+                self.relay.as_ref().and_then(|r| {
+                    r.thread
+                        .as_ref()
+                        .is_some_and(|t| t.is_finished())
+                        .then(|| "Помощник быстрого подключения завершился".into())
+                })
+            })
     }
 }
 

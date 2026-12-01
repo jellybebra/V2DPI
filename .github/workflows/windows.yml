@@ -16,6 +16,8 @@ on:
       - 'profiles/**'
       - 'dns/**'
       - 'native/**'
+      - 'crates/v2dpi-finder/**'
+      - 'crates/v2dpi-profile/**'
       - 'crates/zapret-core/**'
       - 'crates/v2dpi-update/**'
       - 'scripts/collect-licenses.mjs'
@@ -49,7 +51,7 @@ jobs:
       - name: Install Rust
         run: rustup update stable --no-self-update
       - name: Test Windows app and network configuration
-        run: cargo +stable test --locked -p v2dpi-windows-app -p v2dpi-windows-network -p zapret-core -p v2dpi-update
+        run: cargo +stable test --locked -p v2dpi-windows-app -p v2dpi-windows-network -p zapret-core -p v2dpi-update -p v2dpi-profile -p v2dpi-finder
       - name: Configure release metadata
         if: inputs.version != ''
         env:
@@ -58,14 +60,21 @@ jobs:
         run: |
           "V2DPI_VERSION=$env:RELEASE_VERSION" >> $env:GITHUB_ENV
           "V2DPI_RELEASE_REPOSITORY=$env:RELEASE_REPOSITORY" >> $env:GITHUB_ENV
-      - name: Build portable package
+      - name: Install WiX for the machine network component
+        run: dotnet tool install --global wix --version 4.0.6
+      - name: Build portable package and network installer
         run: node windows/build.mjs
         env:
           RUSTUP_TOOLCHAIN: stable
+          DOTNET_ROLL_FORWARD: Major
+      - name: Verify the installed worker, engine files and machine ACLs
+        run: ./windows/test-worker-install.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: zapret-local-release-windows-x64
-          path: dist/windows/V2DPI-windows-x64.zip
+          path: |
+            dist/windows/V2DPI-windows-x64.zip
+            dist/windows/V2DPI-network-x64.msi
           overwrite: true
           if-no-files-found: error
           retention-days: 14

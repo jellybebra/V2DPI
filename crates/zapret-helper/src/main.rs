@@ -33,6 +33,10 @@ use std::{
 };
 
 const LABEL: &str = "com.jellybebra.zapret-cudy";
+const VERSION: &str = match option_env!("V2DPI_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 const INSTALL: &str = "/Library/PrivilegedHelperTools/com.jellybebra.zapret-cudy";
 const PLIST: &str = "/Library/LaunchDaemons/com.jellybebra.zapret-cudy.plist";
 const SOCKET: &str = "/var/run/com.jellybebra.zapret-cudy.sock";
@@ -98,6 +102,14 @@ struct Response {
     selection: Selection,
     #[serde(rename = "protocolVersion", default)]
     protocol_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    priority_port: Option<u16>,
+    #[serde(
+        default,
+        rename = "priorityIndex",
+        skip_serializing_if = "Option::is_none"
+    )]
+    priority_index: Option<usize>,
     #[serde(
         rename = "networkKey",
         default,
@@ -120,9 +132,11 @@ impl Response {
             running: false,
             port,
             error: None,
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: VERSION.into(),
             selection: Selection::default(),
-            protocol_version: 26,
+            protocol_version: 27,
+            priority_port: None,
+            priority_index: None,
             network_key: None,
             network_interface: None,
             policy: None,
@@ -179,7 +193,7 @@ impl Network {
 struct WorkerInput {
     #[serde(default)]
     network_key: Option<String>,
-    node: network::Node,
+    node: network::Route,
     selection: Selection,
 }
 
@@ -691,6 +705,8 @@ fn uninstall() -> Result<()> {
 }
 
 struct Runtime {
+    priority: Option<Child>,
+    priority_port: Option<u16>,
     system_dns: Option<Child>,
     dns: Option<Child>,
     xray: Option<Child>,
@@ -701,6 +717,8 @@ struct Runtime {
 impl Runtime {
     fn new() -> Self {
         Self {
+            priority: None,
+            priority_port: None,
             system_dns: None,
             dns: None,
             xray: None,
@@ -711,6 +729,7 @@ impl Runtime {
     }
     fn children_alive(&mut self) -> Result<()> {
         for child in [
+            &mut self.priority,
             &mut self.system_dns,
             &mut self.tun,
             &mut self.dns,
@@ -727,6 +746,7 @@ impl Runtime {
     }
     fn cleanup(&mut self) {
         for child in [
+            &mut self.priority,
             &mut self.system_dns,
             &mut self.tun,
             &mut self.xray,
@@ -832,7 +852,7 @@ fn preflight(
 fn worker(
     port: u16,
     selection: Selection,
-    node: Option<network::Node>,
+    node: Option<network::Route>,
     expected_network: Option<String>,
 ) -> Result<()> {
     root_required()?;
@@ -994,6 +1014,7 @@ fn worker(
     println!(
         "{}",
         serde_json::to_string(&Response {
+            priority_port: runtime.priority_port,
             running: true,
             ..Response::stopped(port)
         })?
@@ -1015,6 +1036,7 @@ fn worker(
 }
 
 struct WorkerProcess {
+    priority_port: Option<u16>,
     child: Child,
     lifetime: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
@@ -1023,7 +1045,7 @@ impl WorkerProcess {
     fn start(
         port: u16,
         selection: &Selection,
-        node: &network::Node,
+        node: &network::Route,
         network_key: Option<&str>,
     ) -> Result<Self> {
         let mut child = Command::new(Path::new(INSTALL).join("zapret-helper"))
@@ -1050,6 +1072,7 @@ impl WorkerProcess {
         let output = BufReader::new(child.stdout.take().context("Worker has no output")?);
         let mut own = Self {
             child,
+            priority_port: None,
             lifetime: Some(lifetime),
             output,
         };
@@ -1076,6 +1099,7 @@ impl WorkerProcess {
                         .error
                         .unwrap_or_else(|| "Network helper did not start".into())
                 );
+                own.priority_port = status.priority_port;
                 return Ok(own);
             }
             ensure!(
@@ -1141,6 +1165,11 @@ impl Controller {
         }
     }
     fn refresh(&mut self) {
+        self.status.priority_index = self
+            .worker
+            .as_ref()
+            .and_then(|w| w.priority_port)
+            .and_then(v2dpi_profile::priority::active_index);
         if let Some(error) = self.worker.as_mut().and_then(WorkerProcess::stopped_error) {
             self.worker.take();
             self.owner = None;
@@ -1170,7 +1199,7 @@ impl Controller {
                 selection.validate()?;
                 valid_port(req.port.unwrap_or(DEFAULT_PORT))?;
                 if let Some(node) = req.node.as_ref() {
-                    network::Node::import(node)?;
+                    network::Route::import(node)?;
                 }
                 if let Some(custom) = &selection.custom {
                     custom.check_engines(
@@ -1255,7 +1284,7 @@ impl Controller {
             .node
             .as_ref()
             .context("Нет профиля VLESS")
-            .and_then(network::Node::import)
+            .and_then(network::Route::import)
         {
             Ok(value) => value,
             Err(e) => return self.reject(e),
@@ -1487,6 +1516,12 @@ fn main_inner() -> Result<()> {
     selection.validate()?;
     match args.first().map(String::as_str) {
         Some("--check-tun") => network::check_tun()?,
+        Some("--find-servers") => {
+            ensure!(unsafe {libc::geteuid()} != 0, "Поиск запускается от обычного пользователя");
+            ensure!(unsafe {libc::setpgid(0,0)}==0, "Не удалось изолировать процесс поиска");
+            let data=std::env::var_os("V2DPI_FINDER_DATA").context("Не указана папка настроек")?;
+            network::finder(&bundled_resources()?.with_file_name("network"),Path::new(&data))?;
+        }
         Some("--probe-node") => {
             // Keep the temporary helper, Xray and curl in one cancellable group.
             ensure!(unsafe { libc::setpgid(0, 0) } == 0, "Cannot isolate server probe");
@@ -1496,7 +1531,7 @@ fn main_inner() -> Result<()> {
             let latency = network::probe_node(&input, &bundled_resources()?.with_file_name("network"))?;
             println!("{}", serde_json::json!({"latency_ms": latency}));
         }
-        Some("--version") => println!("{}", env!("CARGO_PKG_VERSION")),
+        Some("--version") => println!("{VERSION}"),
         Some("--install") => {
             let uid = value(&args, "--uid")?.context("Missing owner UID")?.parse()?;
             let resources = value(&args, "--resources")?.map(PathBuf::from).unwrap_or(bundled_resources()?);
@@ -1542,6 +1577,11 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ipc_reports_build_version() {
+        assert_eq!(Response::stopped(DEFAULT_PORT).version, VERSION);
+    }
+
     #[test]
     fn network_identity_ignores_dhcp_but_distinguishes_gateways() {
         let net = Network {
@@ -1689,6 +1729,7 @@ mod tests {
         let mut controller = Controller::new();
         controller.worker = Some(WorkerProcess {
             child,
+            priority_port: None,
             lifetime: None,
             output,
         });

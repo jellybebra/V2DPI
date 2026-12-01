@@ -35,14 +35,18 @@ func newSelector(iface string) (*selector, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := net.Dialer{Control: func(network, address string, c syscall.RawConn) error {
-		var bindErr error
-		err := c.Control(func(fd uintptr) { bindErr = bindInterface(fd, dev.Index) })
-		return errors.Join(err, bindErr)
-	}}
+	d := physicalDialer(dev.Index)
 	transport := &http.Transport{DialContext: d.DialContext, ForceAttemptHTTP2: true, MaxIdleConnsPerHost: 8}
 	return &selector{client: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		servers: []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"}}, nil
+}
+
+func physicalDialer(index int) *net.Dialer {
+	return &net.Dialer{Control: func(network, address string, c syscall.RawConn) error {
+		var bindErr error
+		err := c.Control(func(fd uintptr) { bindErr = bindInterface(fd, index) })
+		return errors.Join(err, bindErr)
+	}}
 }
 
 func (s *selector) query(ctx context.Context, q *dns.Msg, rewrite bool) (*dns.Msg, error) {
@@ -124,7 +128,29 @@ func main() {
 	iface := flag.String("interface", "", "physical interface")
 	port := flag.Uint("port", 0, "loopback DNS port")
 	name := flag.String("resolve", "", "resolve an endpoint before starting TUN")
+	priority := flag.Bool("priority", false, "serve ordered VLESS pool on loopback")
+	udpPort := flag.Uint("check-udp", 0, "check UDP through a local SOCKS server")
 	flag.Parse()
+	if *udpPort != 0 {
+		if *udpPort <= 65535 {
+			for _, resolver := range publicChecks.udp {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				ok := udpCheck(ctx, uint16(*udpPort), resolver)
+				cancel()
+				if ok {
+					return
+				}
+			}
+		}
+		os.Exit(1)
+	}
+	if *priority {
+		if err := runPriority(*iface, os.Stdin); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	s, err := newSelector(*iface)
 	if err == nil && *name != "" {
 		q := new(dns.Msg).SetQuestion(dns.Fqdn(*name), dns.TypeA)

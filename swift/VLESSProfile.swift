@@ -7,10 +7,7 @@ enum VLESSProfile {
             .appendingPathComponent("com.jellybebra.zapret-cudy", isDirectory: true)
     }
     static func load() throws -> Data {
-        guard let selected = try ServerStore.shared.read().selected else {
-            throw ProxyError("Добавьте VLESS-сервер в меню «Управление серверами»")
-        }
-        return selected.outbound
+        try ServerStore.shared.read().connectionData()
     }
 
     static func save(_ server: ProxyServer) throws {

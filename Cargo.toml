@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/zapret-core", "crates/zapret-helper", "windows/app", "windows/network", "crates/v2dpi-update"]
-default-members = ["crates/zapret-core", "crates/zapret-helper"]
+members = ["crates/v2dpi-finder", "crates/v2dpi-profile", "crates/zapret-core", "crates/zapret-helper", "windows/app", "windows/network", "crates/v2dpi-update"]
+default-members = ["crates/v2dpi-finder", "crates/v2dpi-profile", "crates/zapret-core", "crates/zapret-helper"]
 resolver = "2"
 
 [workspace.package]

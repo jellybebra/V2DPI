@@ -76,22 +76,28 @@ jobs:
           cache-dependency-path: dns/go.sum
       - name: Prepare bundled engine and helper
         run: node scripts/prepare-release.mjs --target "$BUILD_TARGET"
-      - name: Test direct DNS selector
-        run: cd dns && go test ./...
+      - name: Test DNS and VLESS priority failover through packaged Xray
+        working-directory: dns
+        run: V2DPI_TEST_XRAY="$GITHUB_WORKSPACE/binaries/network-$BUILD_TARGET/xray" go test -timeout 4m ./...
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
       - name: Test broker and privileged-helper logic
-        run: cargo test --locked --package zapret-core --package zapret-helper --package v2dpi-update
+        run: cargo test --locked --package zapret-core --package zapret-helper --package v2dpi-update --package v2dpi-profile --package v2dpi-finder
       - name: Test app lifecycle and helper timeouts
         run: node scripts/test-swift.mjs
       - name: Check Rust diagnostics
-        run: cargo clippy --package zapret-core --package zapret-helper --package v2dpi-update --all-targets --locked -- -D warnings
+        run: cargo clippy --package zapret-core --package zapret-helper --package v2dpi-update --package v2dpi-profile --package v2dpi-finder --all-targets --locked -- -D warnings
       - name: Build native app and sealed DMG
         run: npm run build -- --target "$BUILD_TARGET" --ui-only
+      - name: Test private subscription Worker
+        run: node --test cloudflare/subscription/worker.test.mjs
+      - name: Test packaged REALITY discovery and subscription publication on loopback
+        run: python3 tests/finder-loopback.py "dist/$BUILD_TARGET/V2DPI.app"
       - name: Verify app dependencies and signatures
         run: |
           codesign --verify --deep --strict "dist/$BUILD_TARGET/V2DPI.app"
           test "$(plutil -extract CFBundleShortVersionString raw "dist/$BUILD_TARGET/V2DPI.app/Contents/Info.plist")" = "$V2DPI_VERSION"
+          test "$("dist/$BUILD_TARGET/V2DPI.app/Contents/MacOS/zapret-helper" --version)" = "$V2DPI_VERSION"
           for binary in Contents/MacOS/v2dpi-update Contents/MacOS/zapret-helper Contents/Resources/network/xray Contents/Resources/network/sing-box Contents/Resources/network/cudy-dns; do
             arches="$(/usr/bin/lipo -archs "dist/$BUILD_TARGET/V2DPI.app/$binary")"
             [[ " $arches " == *" $BUILD_ARCH "* ]]
@@ -144,7 +150,7 @@ jobs:
       - name: Collect installers and updater archives
         run: |
           mkdir publish
-          cp release/zapret-local-release-windows-x64/V2DPI-windows-x64.zip publish/
+          cp release/zapret-local-release-windows-x64/{V2DPI-windows-x64.zip,V2DPI-network-x64.msi} publish/
           for arch in aarch64 x86_64; do
             package="release/zapret-local-release-${arch}-apple-darwin"
             (cd "$package" && sha256sum --check SHA256SUMS.txt)
@@ -156,7 +162,7 @@ jobs:
           V2DPI_UPDATE_SIGNING_KEY: ${{ secrets.V2DPI_UPDATE_SIGNING_KEY }}
         run: |
           node scripts/sign-update.mjs publish "$V2DPI_VERSION"
-          (cd publish && sha256sum *.dmg *.zip *.tar.gz update.json update.json.sig > SHA256SUMS.txt)
+          (cd publish && sha256sum *.dmg *.zip *.msi *.tar.gz update.json update.json.sig > SHA256SUMS.txt)
       - name: Publish complete release
         env:
           GH_TOKEN: ${{ github.token }}

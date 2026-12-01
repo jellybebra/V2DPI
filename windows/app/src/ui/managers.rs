@@ -12,6 +12,8 @@ const MAX_JSON: u64 = 2 * 1024 * 1024;
 impl Desktop {
     pub(super) fn is_open(&self, m: Manager) -> bool {
         match m {
+            Manager::Finder => self.finder.visible,
+            Manager::Reserve => self.reserve.is_some(),
             Manager::Servers => self.servers,
             Manager::Profiles => self.profiles,
             Manager::Settings => self.settings,
@@ -27,6 +29,8 @@ impl Desktop {
                 self.servers = false;
                 self.form = None;
             }
+            Manager::Finder => self.finder.visible = false,
+            Manager::Reserve => self.reserve = None,
             Manager::Settings => self.settings = false,
         }
         if matches!(
@@ -41,13 +45,21 @@ impl Desktop {
         }
     }
     pub(super) fn manager_window(&mut self, parent: &Context, m: Manager) {
-        let settings = m == Manager::Settings;
+        let settings = matches!(m, Manager::Settings | Manager::Reserve | Manager::Finder);
         let mut builder = ViewportBuilder::default()
             .with_title(m.title())
             .with_decorations(settings)
-            .with_resizable(!settings)
+            .with_resizable(m != Manager::Settings)
             .with_taskbar(true);
-        builder = if settings {
+        builder = if m == Manager::Finder {
+            builder
+                .with_inner_size([640., 550.])
+                .with_min_inner_size([480., 355.])
+        } else if m == Manager::Reserve {
+            builder
+                .with_inner_size([470., 314.])
+                .with_min_inner_size([440., 314.])
+        } else if settings {
             builder.with_inner_size([380., 270.])
         } else {
             builder
@@ -59,7 +71,7 @@ impl Desktop {
         });
     }
     fn manager_frame(&mut self, ctx: &Context, m: Manager) {
-        let settings = m == Manager::Settings;
+        let settings = matches!(m, Manager::Settings | Manager::Reserve | Manager::Finder);
         self.poll();
         if !self.is_open(m) {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -121,6 +133,10 @@ impl Desktop {
             )
             .show(ctx, |ui| {
                 match m {
+                    Manager::Finder => self.finder.show(ui, &mut self.model),
+                    Manager::Reserve => {
+                        self.reserve_page(ui);
+                    }
                     Manager::Settings => {
                         ScrollArea::vertical()
                             .auto_shrink([false, true])
@@ -270,7 +286,19 @@ impl Desktop {
                                 (
                                     self.model.settings.servers[i].name.clone(),
                                     String::new(),
-                                    self.model.settings.selected == Some(i),
+                                    if self.model.settings.cascade.enabled {
+                                        self.model
+                                            .priority_index
+                                            .and_then(|index| {
+                                                self.model.settings.cascade.servers.get(index)
+                                            })
+                                            .is_some_and(|key| {
+                                                self.model.settings.servers[i].key().as_ref()
+                                                    == Ok(key)
+                                            })
+                                    } else {
+                                        self.model.settings.selected == Some(i)
+                                    },
                                 )
                             } else {
                                 let p = &self.model.settings.profiles[i];
@@ -389,7 +417,7 @@ impl Desktop {
                                     }
                                     if ui
                                         .add_enabled(
-                                            !selected,
+                                            !selected && !self.model.settings.cascade.enabled,
                                             Button::new("Использовать").frame(false),
                                         )
                                         .clicked()
@@ -408,7 +436,11 @@ impl Desktop {
                                     )
                                     .clicked()
                                 {
-                                    if servers && selected && self.model.enabled {
+                                    if servers
+                                        && selected
+                                        && self.model.enabled
+                                        && !self.model.settings.cascade.enabled
+                                    {
                                         self.error = Some((
                                             m,
                                             "Сначала выберите другой сервер или выключите V2DPI"
@@ -461,7 +493,11 @@ impl Desktop {
             name.request_focus();
             ui.data_mut(|s| s.insert_temp(focus, true));
         }
-        if form.index != self.model.settings.selected || !self.model.enabled || !editing {
+        if !self.model.enabled
+            || !form
+                .index
+                .is_some_and(|i| self.model.settings.uses_server(i))
+        {
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 89.).max(80.);
                 ui.add(
@@ -582,6 +618,123 @@ impl Desktop {
         } else if cancel || modal.should_close() {
             self.prompt = None;
         }
+    }
+
+    pub(super) fn reserve_status(&self) -> String {
+        if !self.model.enabled {
+            return "Автоматическое переключение включено".into();
+        }
+        let settings = &self.model.settings;
+        self.model
+            .priority_index
+            .and_then(|i| settings.cascade.servers.get(i))
+            .and_then(|key| {
+                settings
+                    .servers
+                    .iter()
+                    .find(|s| s.key().as_ref() == Ok(key))
+            })
+            .map(|s| format!("Активен: {}", s.name))
+            .unwrap_or_else(|| "Ожидание доступного сервера".into())
+    }
+
+    fn reserve_page(&mut self, ui: &mut Ui) {
+        let Some(draft) = self.reserve.as_mut() else {
+            return;
+        };
+        let settings = &self.model.settings;
+        let servers: Vec<_> = settings
+            .servers
+            .iter()
+            .filter_map(|s| Some((s.key().ok()?, s.name.as_str())))
+            .collect();
+        ui.add_enabled_ui(!self.model.busy, |ui| {
+            ui.checkbox(&mut draft.enabled, RichText::new("Автоматически выбирать доступный сервер").strong());
+            ui.add_space(6.);
+            ui.weak("Первый доступный сервер принимает новые соединения. После минуты стабильной работы приоритетный сервер снова становится активным.");
+            ui.add_space(12.);
+            let can_add = draft.servers.len() < 3 && servers.iter().any(|(key, _)| !draft.servers.contains(key));
+            ui.horizontal(|ui| {
+                ui.strong("Порядок серверов");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_enabled_ui(can_add, |ui| {
+                        ui.menu_button("Добавить сервер", |ui| {
+                            for (key, name) in &servers {
+                                if !draft.servers.contains(key) && ui.button(*name).clicked() {
+                                    draft.servers.push(key.clone());
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                });
+            });
+            ui.separator();
+            if draft.servers.is_empty() {
+                ui.add_space(6.);
+                ui.vertical_centered(|ui| {
+                    ui.weak(if servers.len() < 2 {
+                        "Добавьте хотя бы два VLESS-сервера в разделе «Управление серверами»."
+                    } else {
+                        "Выберите основной сервер, затем добавьте резервный."
+                    });
+                });
+            }
+            let mut action = None;
+            for (index, key) in draft.servers.iter().enumerate() {
+                let name = servers.iter().find(|(k, _)| k == key)
+                    .map_or("Сервер удалён", |(_, name)| *name);
+                ui.horizontal(|ui| {
+                    ui.weak((index + 1).to_string());
+                    let label = Label::new(name).halign(Align::Min).truncate();
+                    ui.add_sized([ui.available_width() - 105., 28.], label);
+                    if ui.add_enabled(index > 0, Button::new("↑")).on_hover_text("Повысить приоритет").clicked() {
+                        action = Some((index, Some(index - 1)));
+                    }
+                    if ui.add_enabled(index + 1 < draft.servers.len(), Button::new("↓")).on_hover_text("Понизить приоритет").clicked() {
+                        action = Some((index, Some(index + 1)));
+                    }
+                    if ui.button("−").on_hover_text("Убрать из списка").clicked() {
+                        action = Some((index, None));
+                    }
+                });
+            }
+            if let Some((index, destination)) = action {
+                if let Some(other) = destination {
+                    draft.servers.swap(index, other);
+                } else {
+                    draft.servers.remove(index);
+                }
+            }
+        });
+        let dirty = *draft != settings.cascade;
+        let valid = !draft.enabled
+            || ((2..=3).contains(&draft.servers.len())
+                && draft
+                    .servers
+                    .iter()
+                    .all(|k| servers.iter().any(|(key, _)| key == k)));
+        let copy = draft.clone();
+        ui.add_space(10.);
+        if let Some((Manager::Reserve, err)) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, err);
+        } else if let Some(err) = &self.model.notice {
+            ui.weak(err);
+        } else if settings.cascade.enabled {
+            ui.weak(self.reserve_status());
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add_enabled(dirty && valid && !self.model.busy, Button::new("Сохранить"))
+                .clicked()
+            {
+                self.error = self
+                    .model
+                    .configure_cascade(copy)
+                    .err()
+                    .map(|e| (Manager::Reserve, e));
+            }
+        });
     }
 
     fn settings_page(&mut self, ui: &mut Ui) {

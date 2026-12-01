@@ -1,3 +1,4 @@
+mod finder;
 mod managers;
 mod tray;
 mod widgets;
@@ -89,6 +90,8 @@ pub fn run(background: bool) -> Result<(), String> {
 
 #[derive(Copy, Clone, Eq, PartialEq, Hash)]
 enum Manager {
+    Finder,
+    Reserve,
     Servers,
     Profiles,
     Settings,
@@ -96,6 +99,8 @@ enum Manager {
 impl Manager {
     fn title(self) -> &'static str {
         match self {
+            Self::Finder => "Поиск серверов REALITY",
+            Self::Reserve => "Автоматическое переключение",
             Self::Servers => "VLESS-серверы",
             Self::Profiles => "Профили",
             Self::Settings => "Настройки",
@@ -124,8 +129,10 @@ enum Prompt {
 }
 struct Desktop {
     model: Model,
+    finder: finder::Finder,
     updater: Updater,
     tray: Tray,
+    reserve: Option<crate::settings::Cascade>,
     servers: bool,
     profiles: bool,
     settings: bool,
@@ -145,9 +152,11 @@ impl Desktop {
         let port = model.settings.port.to_string();
         let autostart = model.autostart();
         Self {
+            finder: finder::Finder::new(model.settings.finder.clone()),
             model,
             updater: Updater::default(),
             tray,
+            reserve: None,
             servers: false,
             profiles: false,
             settings: false,
@@ -169,6 +178,12 @@ impl Desktop {
     fn open(&mut self, ctx: &Context, m: Manager) {
         self.tray.hide();
         match m {
+            Manager::Finder => self.finder.visible = true,
+            Manager::Reserve => {
+                if self.reserve.is_none() {
+                    self.reserve = Some(self.model.settings.cascade.clone());
+                }
+            }
             Manager::Servers => self.servers = true,
             Manager::Profiles => self.profiles = true,
             Manager::Settings => {
@@ -182,8 +197,9 @@ impl Desktop {
         ctx.request_repaint();
     }
     fn poll(&mut self) {
+        self.finder.poll();
         self.model.poll();
-        if !self.exiting && self.updater.poll() {
+        if self.updater.poll() {
             self.exit();
             // A secondary viewport can hide the root HWND via ShowWindow. Wake
             // the actual Win32 window so eframe finishes shutdown after the worker.
@@ -193,7 +209,9 @@ impl Desktop {
     }
 
     fn exit(&mut self) {
+        self.finder.stop();
         self.exiting = true;
+        self.updater.shutdown();
         self.model.shutdown();
     }
     fn panel(&mut self, ctx: &Context) {
@@ -276,7 +294,9 @@ impl Desktop {
             separator(ui);
         }
         ui.add_space(10.);
-        if self.model.settings.servers.is_empty() {
+        if self.model.settings.cascade.enabled {
+            ui.label(self.reserve_status());
+        } else if self.model.settings.servers.is_empty() {
             ui.weak("Нет серверов");
         } else {
             let height = (self.model.settings.servers.len().min(8) * 32) as f32;
@@ -312,6 +332,26 @@ impl Desktop {
                     .selectable(true)
                     .wrap(),
             );
+            if *msg == crate::machine::install_notice() {
+                if ui
+                    .add_enabled(
+                        !self.updater.working(),
+                        Button::new("Скачать сетевой компонент…"),
+                    )
+                    .clicked()
+                {
+                    if let Some(dest) = rfd::FileDialog::new()
+                        .set_file_name(v2dpi_update::WORKER_INSTALLER)
+                        .add_filter("Windows Installer", &["msi"])
+                        .save_file()
+                    {
+                        self.updater.save_worker(dest);
+                    }
+                }
+                if let Some(status) = &self.updater.worker_status {
+                    ui.small(status);
+                }
+            }
         }
         ui.add_space(10.);
         separator(ui);
@@ -339,6 +379,8 @@ impl Desktop {
                 }
                 for (text, dest) in [
                     ("Управление серверами…", Manager::Servers),
+                    ("Поиск серверов REALITY…", Manager::Finder),
+                    ("Автоматическое переключение…", Manager::Reserve),
                     ("Профили…", Manager::Profiles),
                     ("Настройки…", Manager::Settings),
                 ] {
@@ -468,15 +510,6 @@ impl Desktop {
                 ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             }
         }
-        self.poll();
-        if self.exiting && self.model.can_exit() {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-            return;
-        }
-        if ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.tray.hide();
-        }
         while let Ok(event) = self.tray.events.try_recv() {
             match event {
                 Event::Open => {
@@ -489,6 +522,15 @@ impl Desktop {
                 Event::Exit => self.exit(),
             }
         }
+        self.poll();
+        if self.exiting && self.model.can_exit() && !self.updater.working() {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.tray.hide();
+        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Comma)) {
             self.open(ctx, Manager::Settings);
         }
@@ -496,7 +538,13 @@ impl Desktop {
             self.tray.hide();
         }
         self.panel(ctx);
-        for manager in [Manager::Servers, Manager::Profiles, Manager::Settings] {
+        for manager in [
+            Manager::Finder,
+            Manager::Reserve,
+            Manager::Servers,
+            Manager::Profiles,
+            Manager::Settings,
+        ] {
             if self.is_open(manager) {
                 self.manager_window(ctx, manager);
             }

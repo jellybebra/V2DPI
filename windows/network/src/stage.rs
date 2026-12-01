@@ -72,14 +72,41 @@ impl Stage {
     }
 }
 
-fn secure_directory() -> Result<PathBuf> {
+/// Called at worker startup before starting threads or invoking any bundled engine.
+/// Neither inherited engine overrides nor a portable working directory are trusted.
+pub fn prepare_worker_environment(directory: &Path) -> Result<impl Drop, String> {
+    fn prepare(directory: &Path) -> Result<Stage> {
+        let system = windows_directory()?;
+        let temp = Stage(secure_directory()?);
+        std::env::set_current_dir(directory)?;
+        for (key, _) in std::env::vars_os() {
+            // Windows can expose hidden drive-current-directory entries (for example `=C:`).
+            if !key.as_encoded_bytes().contains(&b'=') {
+                std::env::remove_var(key);
+            }
+        }
+        std::env::set_var("SystemRoot", &system);
+        std::env::set_var("WINDIR", &system);
+        std::env::set_var("PATH", system.join("System32"));
+        std::env::set_var("TEMP", temp.path());
+        std::env::set_var("TMP", temp.path());
+        Ok(temp)
+    }
+    prepare(directory).map_err(|e| e.to_string())
+}
+
+fn windows_directory() -> Result<PathBuf> {
     let mut path = [0u16; 32768];
     let len = unsafe { GetSystemWindowsDirectoryW(path.as_mut_ptr(), path.len() as u32) };
     ensure!(
         len > 0 && (len as usize) < path.len(),
         "Не найдена системная папка Windows"
     );
-    let root = PathBuf::from(OsString::from_wide(&path[..len as usize])).join("Temp");
+    Ok(PathBuf::from(OsString::from_wide(&path[..len as usize])))
+}
+
+fn secure_directory() -> Result<PathBuf> {
+    let root = windows_directory()?.join("Temp");
     let mut guid = Default::default();
     ensure!(
         unsafe { CoCreateGuid(&mut guid) } >= 0,

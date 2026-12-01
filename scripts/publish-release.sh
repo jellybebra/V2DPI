@@ -39,7 +39,7 @@ else
   printf 'V2DPI %s для Windows x64 и macOS 14 и новее.\n' "$version" >"$notes"
   cat >>"$notes" <<'EOF'
 
-**Windows** — распакуйте `V2DPI-windows-x64.zip` и откройте `V2DPI.exe`.
+**Windows** — установите сетевой компонент `V2DPI-network-x64.msi` этого релиза от имени администратора, затем распакуйте `V2DPI-windows-x64.zip` и откройте `V2DPI.exe` от обычного пользователя.
 **macOS** — выберите DMG для своего Mac (`aarch64` для Apple Silicon или `x86_64` для Intel) и перенесите V2DPI в Applications.
 
 Сборка macOS использует локальную ad-hoc подпись. При первом открытии macOS может потребовать подтверждение в разделе «Конфиденциальность и безопасность».

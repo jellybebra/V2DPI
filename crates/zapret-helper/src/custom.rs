@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::{json, Value};
+use v2dpi_profile::policy as portable;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -11,6 +12,7 @@ pub struct CustomPolicy {
     pub dpi_arguments: Vec<String>,
     pub lists: BTreeMap<String, String>,
 }
+
 impl CustomPolicy {
     pub fn validate(&self) -> Result<()> {
         ensure!(
@@ -22,7 +24,8 @@ impl CustomPolicy {
             "dns requires servers and rules"
         );
         ensure!(
-            self.dpi_arguments.len() <= 1024 && self.lists.len() <= 64,
+            self.dpi_arguments.len() <= portable::MAX_DPI_ARGUMENTS
+                && self.lists.len() <= portable::MAX_LISTS,
             "Configuration too large"
         );
         // No caller-selected files, executables, rule-set downloads or privileged engine controls.
@@ -119,29 +122,8 @@ impl CustomPolicy {
                 "Invalid DPI argument"
             );
             if let Some((_, value)) = arg.split_once('=') {
-                let file_option = [
-                    "--hostlist",
-                    "--hostlist-exclude",
-                    "--ipset",
-                    "--ipset-exclude",
-                ]
-                .contains(&option);
-                let payload_option = [
-                    "--dpi-desync-fake-http",
-                    "--dpi-desync-fake-tls",
-                    "--dpi-desync-fake-unknown",
-                    "--dpi-desync-fake-syndata",
-                    "--dpi-desync-fake-quic",
-                    "--dpi-desync-fake-wireguard",
-                    "--dpi-desync-fake-dht",
-                    "--dpi-desync-fake-discord",
-                    "--dpi-desync-fake-stun",
-                    "--dpi-desync-fake-unknown-udp",
-                    "--dpi-desync-split-seqovl-pattern",
-                    "--dpi-desync-fakedsplit-pattern",
-                    "--dpi-desync-udplen-pattern",
-                ]
-                .contains(&option);
+                let file_option = portable::LIST_OPTIONS.contains(&option);
+                let payload_option = portable::PAYLOAD_OPTIONS.contains(&option);
                 if file_option || payload_option {
                     if let Some((prefix, name)) = value.split_once("[списки]/") {
                         ensure!(
@@ -180,7 +162,7 @@ impl CustomPolicy {
             }
         }
         ensure!(
-            serde_json::to_vec(self)?.len() <= 1_000_000,
+            serde_json::to_vec(self)?.len() <= portable::MAX_PROFILE_BYTES,
             "Configuration exceeds 1 MB"
         );
         Ok(())
@@ -244,26 +226,15 @@ impl CustomPolicy {
         network::check_custom(self, sing, stage.path())
     }
     pub fn apply(&self, config: &mut Value) {
-        let local = config["dns"]["servers"]
+        let port = config["dns"]["servers"]
             .as_array()
-            .unwrap()
-            .iter()
-            .find(|v| v["tag"] == "direct-doh")
-            .cloned();
+            .and_then(|servers| servers.iter().find(|s| s["tag"] == "direct-doh"))
+            .and_then(|s| s["server_port"].as_u64())
+            .and_then(|p| u16::try_from(p).ok());
         config["route"] = self.routing.clone();
         config["dns"] = self.dns.clone();
-        // Resolve the application-owned local DNS endpoint at runtime.
-        if let Some(local) = local {
-            for server in config["dns"]["servers"].as_array_mut().unwrap() {
-                if server["tag"] == "direct-doh"
-                    && server["server"] == "127.0.0.1"
-                    && server.get("server_port").is_none()
-                {
-                    if let Some(port) = local.get("server_port") {
-                        server["server_port"] = port.clone();
-                    }
-                }
-            }
+        if let (Some(port), Some(servers)) = (port, config["dns"]["servers"].as_array_mut()) {
+            v2dpi_profile::dns::set_local_dns_port(servers, port);
         }
     }
 }
@@ -284,6 +255,27 @@ mod tests {
             lists: BTreeMap::new(),
         }
     }
+    #[test]
+    fn only_managed_dns_servers_need_the_local_selector() {
+        let mut custom = policy();
+        custom.dns["servers"][0]["domain_resolver"] = json!("meta-vless");
+        assert!(v2dpi_profile::dns::uses_local_dns(&custom.dns));
+        let mut runtime = network::inspect_policy(&[]);
+        runtime["dns"]["servers"][0]["server_port"] = json!(49958);
+        custom.apply(&mut runtime);
+        assert_eq!(runtime["dns"]["servers"][0]["server_port"], 49958);
+
+        custom.dns["servers"][0]["server_port"] = json!(5353);
+        assert!(!v2dpi_profile::dns::uses_local_dns(&custom.dns));
+        custom.dns = json!({
+            "servers":[{"type":"https","tag":"remote","server":"1.1.1.1","detour":"vless"}],
+            "rules":[], "final":"remote"
+        });
+        assert!(!v2dpi_profile::dns::uses_local_dns(&custom.dns));
+        custom.apply(&mut runtime);
+        assert_eq!(runtime["dns"], custom.dns);
+    }
+
     #[test]
     fn preserves_user_rules_dns_ports_and_inline_cidrs() {
         let mut custom = policy();

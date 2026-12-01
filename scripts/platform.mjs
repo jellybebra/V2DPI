@@ -9,7 +9,7 @@ if (action === 'build') {
   run(process.execPath, [windows ? 'windows/build.mjs' : 'scripts/build.mjs', ...args]);
 } else if (action === 'test') {
   const packages = windows ? ['v2dpi-windows-app', 'v2dpi-windows-network', 'zapret-core'] : ['zapret-core', 'zapret-helper'];
-  run('cargo', ['test', '--locked', ...packages.flatMap(pkg => ['--package', pkg]), ...args]);
+  run('cargo', ['test', '--locked', '--package', 'v2dpi-profile', '--package', 'v2dpi-finder', ...packages.flatMap(pkg => ['--package', pkg]), ...args]);
 } else {
   throw new Error('Expected build or test.');
 }

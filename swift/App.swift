@@ -29,6 +29,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var profilesWindow: NSWindow?
     private var settingsWindow: NSWindow?
 
+    private let finder = FinderModel()
+    private var finderWindow: NSWindow?
+
+    func showFinder() {
+        guard let model else { return }
+        panel.performClose(nil)
+        model.refreshServers()
+        finder.load()
+        if finderWindow == nil {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 550),
+                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            window.title = "Поиск серверов REALITY"
+            let content = NSHostingView(rootView: FinderView(finder: finder, model: model))
+            content.sizingOptions = []
+            window.contentView = content
+            window.setContentSize(NSSize(width: 640, height: 550))
+            window.contentMinSize = NSSize(width: 480, height: 355)
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            window.center()
+            finderWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        finderWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    private var reserveWindow: NSWindow?
+
+    func showReserve() {
+        guard let model else { return }
+        panel.performClose(nil)
+        model.refreshServers()
+        if reserveWindow == nil {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 470, height: 314),
+                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            window.title = "Автоматическое переключение"
+            let content = NSHostingView(rootView: ReserveManager(model: model))
+            content.sizingOptions = []
+            window.contentView = content
+            window.setContentSize(NSSize(width: 470, height: 314))
+            window.contentMinSize = NSSize(width: 440, height: 314)
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            window.center()
+            reserveWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        reserveWindow?.makeKeyAndOrderFront(nil)
+    }
+
     func showProfiles() {
         guard let model else { return }
         panel.performClose(nil)
@@ -51,10 +101,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let model else { return }
         panel.performClose(nil)
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 180),
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
                 styleMask: [.titled, .closable], backing: .buffered, defer: false)
             window.title = "Настройки"
-            window.contentView = NSHostingView(rootView: GeneralSettingsView(model: model))
+            window.contentView = NSHostingView(rootView: GeneralSettingsView(model: model, updates: updates))
             window.isReleasedWhenClosed = false; window.delegate = self; window.center()
             settingsWindow = window
         }
@@ -83,6 +133,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         if let window = notification.object as? NSWindow {
+            if window === finderWindow { finderWindow = nil }
+            if window === reserveWindow { reserveWindow = nil }
             if window === managerWindow { managerWindow = nil }
             if window === profilesWindow { profilesWindow = nil }
             if window === settingsWindow { settingsWindow = nil }
@@ -105,7 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.behavior = .transient
         panel.animates = false
         panel.contentViewController = NSHostingController(rootView: ProxyPanel(
-            model: model, updates: updates, manageServers: showServers, manageProfiles: showProfiles, manageSettings: showSettings
+            model: model, updates: updates, manageServers: showServers, manageReserve: showReserve, manageFinder: showFinder, manageProfiles: showProfiles, manageSettings: showSettings
         ))
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem = item
@@ -135,6 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        finder.stop()
         guard let model else { return .terminateNow }
         updates.stopChecking()
         model.shutdown {
@@ -155,14 +208,18 @@ struct ProxyPanel: View {
     @ObservedObject private var probes: ServerProbes
     @ObservedObject private var updates: AppUpdates
     var manageServers: () -> Void
+    var manageFinder: () -> Void
+    var manageReserve: () -> Void
     var manageProfiles: () -> Void
     var manageSettings: () -> Void
 
-    init(model: ProxyModel, updates: AppUpdates, manageServers: @escaping () -> Void, manageProfiles: @escaping () -> Void, manageSettings: @escaping () -> Void) {
+    init(model: ProxyModel, updates: AppUpdates, manageServers: @escaping () -> Void, manageReserve: @escaping () -> Void, manageFinder: @escaping () -> Void, manageProfiles: @escaping () -> Void, manageSettings: @escaping () -> Void) {
         self.model = model
         self.probes = model.probes
         self.updates = updates
         self.manageServers = manageServers
+        self.manageFinder = manageFinder
+        self.manageReserve = manageReserve
         self.manageProfiles = manageProfiles
         self.manageSettings = manageSettings
     }
@@ -170,6 +227,10 @@ struct ProxyPanel: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("V2DPI").font(.system(size: 14, weight: .semibold))
+                if let version = updates.installedVersion {
+                    Text(version).font(.caption).foregroundStyle(.secondary)
+                        .accessibilityLabel("Версия \(version)")
+                }
                 Spacer()
                 if model.busy {
                     ProgressView().controlSize(.small).scaleEffect(0.75)
@@ -220,7 +281,9 @@ struct ProxyPanel: View {
                 Divider()
             }
             VStack(alignment: .leading, spacing: 0) {
-                if model.servers.isEmpty {
+                if model.cascade.enabled {
+                    Label(model.reserveStatus, systemImage: "point.3.connected.trianglepath.dotted").lineLimit(2)
+                } else if model.servers.isEmpty {
                     Text("Нет серверов").font(.system(size: 13)).foregroundStyle(.secondary)
                 } else {
                     ScrollView {
@@ -249,6 +312,12 @@ struct ProxyPanel: View {
                 .help("Проверить HTTPS-соединение через каждый VLESS-сервер")
                 Button(action: manageServers) {
                     Text("Управление серверами…").frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Button(action: manageFinder) {
+                    Text("Поиск серверов REALITY…").frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Button(action: manageReserve) {
+                    Text("Автоматическое переключение…").frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Button(action: manageProfiles) {
                     Text("Профили…").frame(maxWidth: .infinity, alignment: .leading)
@@ -362,6 +431,7 @@ private struct MenuRowStyle: ButtonStyle {
 @MainActor
 private struct GeneralSettingsView: View {
     @ObservedObject var model: ProxyModel
+    @ObservedObject var updates: AppUpdates
     @State private var port = ""
     @State private var error: String?
     @State private var loginStatus: SMAppService.Status = .notRegistered
@@ -411,7 +481,41 @@ private struct GeneralSettingsView: View {
                     Task { await model.setPort(value) }
                 }.disabled(model.busy || port == String(model.state.port))
             }
-        }.padding(20).frame(width: 340)
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Обновления").font(.headline)
+                    Spacer()
+                    if let version = updates.installedVersion {
+                        Text("Версия \(version)").foregroundStyle(.secondary)
+                    }
+                }
+                Text("Автопроверка при запуске и каждые 6 часов").font(.caption).foregroundStyle(.secondary)
+                if updates.downloading {
+                    Text("Загрузка и проверка обновления…").font(.callout)
+                } else {
+                    switch updates.checkStatus {
+                    case .idle: EmptyView()
+                    case .checking: Text("Проверяем обновления…").font(.callout)
+                    case .finished:
+                        if updates.availableVersion == nil {
+                            Text("Установлена последняя версия").font(.callout)
+                        }
+                    case .failed(let reason):
+                        Text("Проверка не удалась. \(reason)").font(.caption).foregroundStyle(.red)
+                            .lineLimit(3).help(reason).textSelection(.enabled)
+                    }
+                }
+                HStack {
+                    Button("Проверить обновления", action: updates.check)
+                        .disabled(updates.checkStatus == .checking || updates.downloading)
+                    if let version = updates.availableVersion {
+                        Button("Обновить до \(version)", action: updates.activate)
+                            .disabled(updates.downloading)
+                    }
+                }
+            }
+        }.padding(20).frame(width: 400)
         .onAppear { port = String(model.state.port); loginStatus = SMAppService.mainApp.status }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             loginStatus = SMAppService.mainApp.status

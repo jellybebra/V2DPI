@@ -89,141 +89,21 @@ const TELEGRAM: &[&str] = &[
 ];
 pub(crate) const VERCEL: &str="64.29.17.0/24,64.239.109.0/24,64.239.123.0/24,66.33.60.0/24,76.76.21.0/24,143.13.0.0/16,155.121.0.0/16,198.169.1.0/24,198.169.2.0/24,216.150.1.0/24,216.150.16.0/24,216.198.79.0/24,216.230.84.0/24,216.230.86.0/24,76.223.126.88/32";
 
-#[derive(Deserialize, Serialize)]
-pub(crate) struct Node {
-    host: String,
-    port: u16,
-    id: String,
-    encryption: String,
-    security: String,
-    server_name: String,
-    fingerprint: String,
-    public_key: String,
-    short_id: String,
-    spider: String,
-    alpn: Vec<String>,
-    mldsa: String,
-    ech_config: String,
-    flow: String,
-    #[serde(default)]
-    fast_connect_retry: bool,
-}
+pub(crate) use v2dpi_profile::priority::Route;
+use v2dpi_profile::{priority::PoolConfig, vless::Node};
 
-impl Node {
-    fn text(v: &Value, k: &str) -> String {
-        v[k].as_str().unwrap_or_default().to_owned()
+fn xray_config(node: &Node, ip: Ipv4Addr, port: u16, interface: &str) -> Value {
+    let mut outbound = node.outbound();
+    outbound["settings"]["address"] = json!(ip);
+    let mut socket = json!({"interface":interface});
+    if node.fast_connect_retry {
+        // Darwin TCP_CONNECTIONTIMEOUT bounds the initial SYN wait in seconds.
+        socket["customSockopt"] = json!([{"system":"darwin","network":"tcp",
+            "level":"6","opt":"32","value":"2","type":"int"}]);
     }
-    pub fn import(o: &Value) -> Result<Self> {
-        ensure!(o["protocol"] == "vless", "Нужен исходящий профиль VLESS");
-        let stream = &o["streamSettings"];
-        ensure!(
-            matches!(stream["network"].as_str(), Some("raw" | "tcp")),
-            "Поддерживается VLESS поверх TCP"
-        );
-        let security = Self::text(stream, "security");
-        ensure!(
-            matches!(security.as_str(), "tls" | "reality"),
-            "Нужен VLESS с TLS или REALITY"
-        );
-        let tls = &stream[if security == "tls" {
-            "tlsSettings"
-        } else {
-            "realitySettings"
-        }];
-        ensure!(
-            tls["allowInsecure"] != true
-                && tls.get("certificates").is_none()
-                && tls.get("pinnedPeerCertSha256").is_none(),
-            "Неподдерживаемые параметры проверки TLS"
-        );
-        let settings = &o["settings"];
-        let (server, user) = if let Some(servers) = settings["vnext"].as_array() {
-            ensure!(servers.len() == 1, "Нужен один узел VLESS");
-            (&servers[0], &servers[0]["users"][0])
-        } else {
-            (settings, settings)
-        };
-        let host = Self::text(server, "address");
-        ensure!(
-            !host.is_empty()
-                && host.len() <= 253
-                && host
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'),
-            "Некорректный IPv4 адрес или имя VLESS"
-        );
-        let id = Self::text(user, "id");
-        ensure!(!id.is_empty() && id.len() <= 128, "Неверный ID узла");
-        let flow = match user["flow"].as_str().unwrap_or_default() {
-            "xtls-rprx-vision" | "xtls-rprx-vision-udp443" => "xtls-rprx-vision-udp443",
-            "" => "",
-            _ => bail!("Неизвестный VLESS flow"),
-        }
-        .to_owned();
-        let server_name = tls["serverName"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&host)
-            .to_owned();
-        let alpn = serde_json::from_value(tls.get("alpn").cloned().unwrap_or(json!([])))?;
-        let port = u16::try_from(server["port"].as_u64().context("Неверный порт узла")?)?;
-        ensure!(port != 0, "Неверный порт узла");
-        let public_key = tls["publicKey"]
-            .as_str()
-            .or(tls["password"].as_str())
-            .unwrap_or_default()
-            .to_owned();
-        ensure!(
-            security != "reality" || !public_key.is_empty(),
-            "Нет публичного ключа REALITY"
-        );
-        let ech_config = Self::text(tls, "echConfigList");
-        ensure!(
-            ech_config.len() <= 4096
-                && ech_config
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)),
-            "Поддерживаются только встроенные конфигурации ECH"
-        );
-        Ok(Self {
-            host,
-            port,
-            id,
-            encryption: user["encryption"].as_str().unwrap_or("none").to_owned(),
-            security,
-            server_name,
-            fingerprint: Self::text(tls, "fingerprint"),
-            public_key,
-            short_id: Self::text(tls, "shortId"),
-            spider: Self::text(tls, "spiderX"),
-            alpn,
-            mldsa: Self::text(tls, "mldsa65Verify"),
-            ech_config,
-            flow,
-            fast_connect_retry: o["fastConnectRetry"].as_bool().unwrap_or(false),
-        })
-    }
-    fn xray(&self, ip: Ipv4Addr, port: u16, interface: &str) -> Value {
-        // Bound only the initial TCP SYN wait. Xray's existing dial retry then
-        // opens a fresh socket/source port; established streams and TLS retain
-        // their normal timeouts. Darwin TCP_CONNECTIONTIMEOUT is option 0x20
-        // at IPPROTO_TCP (6), with its value expressed in seconds.
-        let mut stream =
-            json!({"network":"raw","security":self.security,"sockopt":{"interface":interface}});
-        if self.fast_connect_retry {
-            stream["sockopt"]["customSockopt"] = json!([{"system":"darwin","network":"tcp",
-                "level":"6","opt":"32","value":"2","type":"int"}]);
-        }
-        if self.security == "reality" {
-            stream["realitySettings"] = json!({"serverName":self.server_name,"fingerprint":self.fingerprint,"publicKey":self.public_key,"shortId":self.short_id,"spiderX":self.spider,"mldsa65Verify":self.mldsa});
-        } else {
-            stream["tlsSettings"] = json!({"serverName":self.server_name,"alpn":self.alpn,"fingerprint":self.fingerprint});
-            if !self.ech_config.is_empty() {
-                stream["tlsSettings"]["echConfigList"] = json!(self.ech_config);
-            }
-        }
-        json!({"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":port,"protocol":"socks","settings":{"udp":true}}],"outbounds":[{"protocol":"vless","settings":{"address":ip,"port":self.port,"id":self.id,"encryption":self.encryption,"flow":self.flow},"streamSettings":stream}]})
-    }
+    outbound["streamSettings"]["sockopt"] = socket;
+    json!({"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":port,
+        "protocol":"socks","settings":{"udp":true}}],"outbounds":[outbound]})
 }
 
 struct Ports {
@@ -258,14 +138,7 @@ impl Ports {
     }
 }
 
-fn sing(
-    interface: &str,
-    source: Ipv4Addr,
-    tun: &str,
-    endpoint: Ipv4Addr,
-    dpi: u16,
-    ports: &Ports,
-) -> Value {
+fn sing(interface: &str, source: Ipv4Addr, tun: &str, dpi: u16, ports: &Ports) -> Value {
     let cdn: Vec<_> = CLOUDFLARE
         .lines()
         .filter(|l| !l.trim().is_empty())
@@ -283,6 +156,8 @@ fn sing(
     // Leave IPv4 route_address unset. sing-tun on Darwin supplies 1/8 through
     // 128/1 so no unscoped route has an all-zero destination. XNU uses that
     // destination to select its primary interface, irrespective of the netmask.
+    // Xray and the direct DoH helper bind their own sockets to the physical
+    // interface. Other connections to those addresses must enter the TUN.
     json!({
       "log":{"level":"info"},
       "dns":{"servers":[{"type":"tcp","tag":"direct-doh","server":"127.0.0.1","server_port":ports.doh},
@@ -294,7 +169,7 @@ fn sing(
       "inbounds":[{"type":"tun","tag":"tun","interface_name":tun,"address":["198.18.61.1/30","fd73:72ab:cd01::1/126"],
         "auto_route":true,"mtu":1500,"dns_mode":"disabled",
         "route_address":["2000::/3"],
-        "route_exclude_address":["0.0.0.0/8",format!("{endpoint}/32"),"1.1.1.1/32","8.8.8.8/32","10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16","224.0.0.0/4","127.0.0.0/8"]},
+        "route_exclude_address":["0.0.0.0/8","10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16","224.0.0.0/4","127.0.0.0/8"]},
         {"type":"direct","tag":"system-dns","listen":"127.0.0.1","listen_port":ports.resolver}],
       "outbounds":[{"type":"direct","tag":"direct","bind_interface":interface,"inet4_bind_address":source},
         {"type":"socks","tag":"dpi","server":"127.0.0.1","server_port":dpi,"version":"5"},
@@ -357,7 +232,6 @@ pub(super) fn inspect_policy(rules: &[super::strategies::DomainRule]) -> Value {
         "interface",
         Ipv4Addr::UNSPECIFIED,
         "tun",
-        Ipv4Addr::UNSPECIFIED,
         0,
         &Ports {
             vless: 0,
@@ -369,11 +243,6 @@ pub(super) fn inspect_policy(rules: &[super::strategies::DomainRule]) -> Value {
     let mut capture = config["inbounds"][0].clone();
     for key in ["interface_name", "address", "mtu", "type", "tag"] {
         capture.as_object_mut().unwrap().remove(key);
-    }
-    for address in capture["route_exclude_address"].as_array_mut().unwrap() {
-        if *address == "0.0.0.0/32" {
-            *address = json!("VLESS-сервер /32");
-        }
     }
     for server in config["dns"]["servers"].as_array_mut().unwrap() {
         server.as_object_mut().unwrap().remove("server_port");
@@ -390,7 +259,6 @@ pub(super) fn check_custom(
         "en0",
         "192.0.2.11".parse()?,
         "utun91",
-        "192.0.2.10".parse()?,
         49956,
         &Ports {
             vless: 49957,
@@ -436,6 +304,47 @@ fn wait_listener(port: u16, runtime: &mut Runtime) -> Result<()> {
 /// are needed, so the current server continues to carry traffic.
 pub fn probe_node(input: &[u8], bin: &Path) -> Result<u64> {
     let node = Node::import(&serde_json::from_slice(input)?)?;
+    probe_tunnel(&node, bin, false, |port| {
+        let (status, output, _) = run_bounded(
+            "/usr/bin/curl",
+            &[
+                "--disable",
+                "--noproxy",
+                "",
+                "--proxy",
+                &format!("socks5h://127.0.0.1:{port}"),
+                "--max-time",
+                "12",
+                "--silent",
+                "--output",
+                "/dev/null",
+                "--write-out",
+                "%{http_code} %{time_total}",
+                "https://www.gstatic.com/generate_204",
+            ],
+            None,
+            Duration::from_secs(14),
+        )?;
+        ensure!(status.success(), "Сервер не прошёл проверку HTTPS");
+        probe_latency(&output)
+    })
+}
+
+pub(super) fn finder(bin: &Path, data: &Path) -> Result<()> {
+    v2dpi_finder::worker(
+        Path::new("/usr/bin/curl"),
+        &bin.join("cudy-dns"),
+        data,
+        &|node, remote, action| probe_tunnel(node, bin, remote, action),
+    )
+}
+
+fn probe_tunnel<T>(
+    node: &Node,
+    bin: &Path,
+    remote: bool,
+    action: impl FnOnce(u16) -> Result<T>,
+) -> Result<T> {
     // An ordinary TCP socket only needs the physical interface. Unlike the
     // packet injector this probe does not need privileged ARP-table access.
     let route = checked("/sbin/route", &["-n", "get", "default"], None)?;
@@ -454,6 +363,11 @@ pub fn probe_node(input: &[u8], bin: &Path) -> Result<u64> {
         .trim()
         .parse()?,
     };
+    ensure!(
+        !remote || v2dpi_finder::public_endpoint(ip),
+        "Подписка содержит локальный адрес"
+    );
+    let interface = if ip.is_loopback() { "lo0" } else { interface };
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
         .local_addr()?
         .port();
@@ -472,7 +386,7 @@ pub fn probe_node(input: &[u8], bin: &Path) -> Result<u64> {
         .as_mut()
         .and_then(|c| c.stdin.take())
         .context("Xray stdin")?;
-    serde_json::to_writer(input, &node.xray(ip, port, interface))?;
+    serde_json::to_writer(input, &xray_config(node, ip, port, interface))?;
     let mut ready = false;
     for _ in 0..50 {
         runtime.children_alive()?;
@@ -483,28 +397,7 @@ pub fn probe_node(input: &[u8], bin: &Path) -> Result<u64> {
         thread::sleep(Duration::from_millis(80));
     }
     ensure!(ready, "Проверочный Xray не открыл порт");
-    let (status, output, _) = run_bounded(
-        "/usr/bin/curl",
-        &[
-            "--disable",
-            "--noproxy",
-            "",
-            "--proxy",
-            &format!("socks5h://127.0.0.1:{port}"),
-            "--max-time",
-            "12",
-            "--silent",
-            "--output",
-            "/dev/null",
-            "--write-out",
-            "%{http_code} %{time_total}",
-            "https://www.gstatic.com/generate_204",
-        ],
-        None,
-        Duration::from_secs(14),
-    )?;
-    ensure!(status.success(), "Сервер не прошёл проверку HTTPS");
-    probe_latency(&output)
+    action(port)
 }
 
 fn probe_latency(output: &str) -> Result<u64> {
@@ -600,63 +493,10 @@ pub fn check_tun() -> Result<()> {
     Ok(())
 }
 
-pub fn start(
-    runtime: &mut Runtime,
-    stage: &Path,
-    net: &Network,
-    dpi: u16,
-    node: &Node,
-    rules: &[super::strategies::DomainRule],
-    custom: Option<&super::custom::CustomPolicy>,
-) -> Result<()> {
-    let bin = Path::new(INSTALL).join("network");
-    let ports = Ports::available()?;
-    let log = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(stage.join("network.log"))?;
-    let dns_exe = bin.join("cudy-dns");
-    let endpoint = if let Ok(ip) = node.host.parse::<Ipv4Addr>() {
-        ip
-    } else {
-        let cache = Path::new(INSTALL).join("last-endpoint.json");
-        let answer = checked(
-            dns_exe.to_str().unwrap(),
-            &["-interface", &net.interface, "-resolve", &node.host],
-            None,
-        );
-        match answer.and_then(|s| Ok(s.trim().parse::<Ipv4Addr>()?)) {
-            Ok(ip) => {
-                atomic_write(&cache, &serde_json::to_vec(&(&node.host, ip))?, 0o600)?;
-                ip
-            }
-            Err(e) => {
-                let old = read_regular(&cache, true, 2048)
-                    .ok()
-                    .and_then(|v| serde_json::from_slice::<(String, Ipv4Addr)>(&v).ok())
-                    .filter(|(host, _)| host == &node.host);
-                old.context(e)?.1
-            }
-        }
-    };
-    runtime.dns = Some(spawn(
-        &dns_exe,
-        &[
-            "-interface",
-            &net.interface,
-            "-port",
-            &ports.doh.to_string(),
-        ],
-        &log,
-    )?);
-    wait_listener(ports.doh, runtime)?;
-    check_dns(ports.doh, true)
-        .with_context(|| dns_failure_detail(stage, "Прямой DoH до запуска TUN"))?;
-    // Xray consumes a data-only config from a pipe and runs as nobody.
-    let mut command = Command::new(bin.join("xray"));
+fn launch_private(executable: &Path, args: &[&str], config: &Value, log: &File) -> Result<Child> {
+    let mut command = Command::new(executable);
     command
-        .args(["run", "-c", "stdin:"])
+        .args(args)
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(log.try_clone()?)
@@ -672,22 +512,105 @@ pub fn start(
             Ok(())
         });
     }
-    runtime.xray = Some(command.spawn()?);
-    serde_json::to_writer(
-        runtime
-            .xray
-            .as_mut()
-            .unwrap()
-            .stdin
-            .take()
-            .context("Xray stdin")?,
-        &node.xray(endpoint, ports.vless, &net.interface),
-    )?;
+    let mut child = command.spawn()?;
+    if let Err(error) = serde_json::to_writer(child.stdin.take().context("engine stdin")?, config) {
+        stop_child(&mut child);
+        return Err(error.into());
+    }
+    Ok(child)
+}
+
+pub fn start(
+    runtime: &mut Runtime,
+    stage: &Path,
+    net: &Network,
+    dpi: u16,
+    route: &Route,
+    rules: &[super::strategies::DomainRule],
+    custom: Option<&super::custom::CustomPolicy>,
+) -> Result<()> {
+    let bin = Path::new(INSTALL).join("network");
+    let mut ports = Ports::available()?;
+    let node = &route.first;
+    let log = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(stage.join("network.log"))?;
+    let dns_exe = bin.join("cudy-dns");
+    if custom.is_none_or(|policy| v2dpi_profile::dns::uses_local_dns(&policy.dns)) {
+        runtime.dns = Some(spawn(
+            &dns_exe,
+            &[
+                "-interface",
+                &net.interface,
+                "-port",
+                &ports.doh.to_string(),
+            ],
+            &log,
+        )?);
+        wait_listener(ports.doh, runtime)?;
+        // A custom profile can use this resolver for just a subset of domains.
+        // Its effective DNS path is checked after the TUN starts.
+        if custom.is_none() {
+            check_dns(ports.doh, true)
+                .with_context(|| dns_failure_detail(stage, "Прямой DoH до запуска TUN"))?;
+        }
+    }
+    // Xray consumes a data-only config from a pipe and runs as nobody.
+    let pool = if route.reserves.is_empty() {
+        None
+    } else {
+        Some(PoolConfig::new(route, node.fast_connect_retry)?)
+    };
+    let config = if let Some(pool) = &pool {
+        ports.vless = pool.port;
+        pool.xray.clone()
+    } else {
+        let ip = if let Ok(ip) = node.host.parse::<Ipv4Addr>() {
+            ip
+        } else {
+            let cache = Path::new(INSTALL).join("last-endpoint.json");
+            let answer = checked(
+                dns_exe.to_str().unwrap(),
+                &["-interface", &net.interface, "-resolve", &node.host],
+                None,
+            );
+            match answer.and_then(|s| Ok(s.trim().parse::<Ipv4Addr>()?)) {
+                Ok(ip) => {
+                    atomic_write(&cache, &serde_json::to_vec(&(&node.host, ip))?, 0o600)?;
+                    ip
+                }
+                Err(e) => {
+                    let old = read_regular(&cache, true, 2048)
+                        .ok()
+                        .and_then(|v| serde_json::from_slice::<(String, Ipv4Addr)>(&v).ok())
+                        .filter(|(host, _)| host == &node.host);
+                    old.context(e)?.1
+                }
+            }
+        };
+        xray_config(node, ip, ports.vless, &net.interface)
+    };
+    runtime.xray = Some(launch_private(
+        &bin.join("xray"),
+        &["run", "-c", "stdin:"],
+        &config,
+        &log,
+    )?);
+    if let Some(pool) = pool {
+        runtime.priority = Some(launch_private(
+            &dns_exe,
+            &["-priority", "-interface", &net.interface],
+            &pool.gateway,
+            &log,
+        )?);
+        runtime.priority_port = Some(pool.port);
+    }
     wait_listener(ports.vless, runtime)?;
     let capture = Capture {
         stage,
         net,
-        endpoint,
         dpi,
         ports: &ports,
         log: &log,
@@ -697,6 +620,13 @@ pub fn start(
     let mut report = Vec::new();
     for stack in ["mixed", "gvisor"] {
         capture.start(runtime, stack)?;
+        // A pool with no eligible server must keep the TUN and its VLESS rules in place.
+        if runtime
+            .priority_port
+            .is_some_and(|p| v2dpi_profile::priority::active_index(p).is_none())
+        {
+            return Ok(());
+        }
         let failed = readiness::check(runtime, net, stage)?;
         if failed.is_empty() {
             return Ok(());
@@ -725,7 +655,6 @@ pub fn start(
 struct Capture<'a> {
     stage: &'a Path,
     net: &'a Network,
-    endpoint: Ipv4Addr,
     dpi: u16,
     ports: &'a Ports,
     log: &'a File,
@@ -738,7 +667,6 @@ impl Capture<'_> {
         let Self {
             stage,
             net,
-            endpoint,
             dpi,
             ports,
             log,
@@ -748,7 +676,7 @@ impl Capture<'_> {
         let bin = Path::new(INSTALL).join("network");
         let (_, tun, _) = choose_utun()?;
         let config = stage.join("tun.json");
-        let mut policy = sing(&net.interface, net.source, &tun, endpoint, dpi, ports);
+        let mut policy = sing(&net.interface, net.source, &tun, dpi, ports);
         apply_network_rules(&mut policy, rules);
         if let Some(custom) = custom {
             custom.apply(&mut policy);
@@ -768,11 +696,7 @@ impl Capture<'_> {
             &["run", "-c", config.to_str().unwrap()],
             log,
         )?);
-        let route_probe = if endpoint == Ipv4Addr::new(9, 9, 9, 9) {
-            "208.67.222.222"
-        } else {
-            "9.9.9.9"
-        };
+        let route_probe = "9.9.9.9";
         for _ in 0..60 {
             interrupted()?;
             if let Err(e) = runtime.children_alive() {
@@ -809,8 +733,23 @@ impl Capture<'_> {
                     net.interface
                 );
                 // Test the exact UDP listener that mDNSResponder will use before publishing it.
-                check_dns(ports.resolver, false)
-                    .with_context(|| dns_failure_detail(stage, "DNS после включения TUN"))?;
+                if let Err(error) = check_dns(ports.resolver, false) {
+                    let uses_vless = policy["dns"]["servers"].as_array().is_some_and(|servers| {
+                        servers.iter().any(|server| server["detour"] == "vless")
+                    });
+                    if uses_vless
+                        && runtime
+                            .priority_port
+                            .is_some_and(|p| v2dpi_profile::priority::active_index(p).is_none())
+                    {
+                        // An upstream DNS policy can itself require VLESS. Keep the local
+                        // resolver and capture installed while every reserve is unreachable.
+                        wait_listener(ports.resolver, runtime)?;
+                    } else {
+                        return Err(error)
+                            .with_context(|| dns_failure_detail(stage, "DNS после включения TUN"));
+                    }
+                }
                 let port = ports.resolver.to_string();
                 if runtime.system_dns.is_none() {
                     runtime.system_dns = Some(spawn(&bin.join("system-dns"), &[&port], log)?);
@@ -861,7 +800,7 @@ mod tests {
                 "streamSettings":{"network":"raw","security":tls,"sockopt":{"dialerProxy":"untrusted"},
                 "realitySettings":{"publicKey":"example"}}});
             let node = Node::import(&source).unwrap();
-            let cfg = node.xray("192.0.2.2".parse().unwrap(), 12345, "en0");
+            let cfg = xray_config(&node, "192.0.2.2".parse().unwrap(), 12345, "en0");
             let ob = &cfg["outbounds"][0];
             assert_eq!(ob["settings"]["flow"], "xtls-rprx-vision-udp443");
             assert_eq!(ob["settings"]["address"], "192.0.2.2");
@@ -879,7 +818,7 @@ mod tests {
             let mut enabled = source.clone();
             enabled["fastConnectRetry"] = json!(true);
             let node = Node::import(&enabled).unwrap();
-            let cfg = node.xray("192.0.2.2".parse().unwrap(), 12345, "en0");
+            let cfg = xray_config(&node, "192.0.2.2".parse().unwrap(), 12345, "en0");
             assert_eq!(
                 cfg["outbounds"][0]["streamSettings"]["sockopt"]["customSockopt"],
                 json!([{
@@ -910,7 +849,6 @@ mod tests {
                 .trim()
                 .parse()?,
             "unused",
-            ip,
             port("dpi")?,
             &Ports {
                 vless: port("vless")?,
@@ -924,7 +862,7 @@ mod tests {
         atomic_write(&dir.join("sing.json"), &serde_json::to_vec(&config)?, 0o600)?;
         atomic_write(
             &dir.join("xray.json"),
-            &serde_json::to_vec(&node.xray(ip, port("vless")?, iface))?,
+            &serde_json::to_vec(&xray_config(&node, ip, port("vless")?, iface))?,
             0o600,
         )
     }
@@ -953,7 +891,6 @@ mod tests {
             "en0",
             "192.0.2.11".parse().unwrap(),
             "utun91",
-            "192.0.2.10".parse().unwrap(),
             49956,
             &ports,
         );
@@ -997,7 +934,6 @@ mod tests {
             "en0",
             "192.0.2.11".parse().unwrap(),
             "utun91",
-            "192.0.2.10".parse().unwrap(),
             49956,
             &Ports {
                 vless: 49957,
@@ -1013,18 +949,15 @@ mod tests {
         );
         assert_eq!(config["inbounds"][0]["auto_route"], true);
         assert_eq!(config["inbounds"][0]["route_address"], json!(["2000::/3"]));
-        for address in [
-            "0.0.0.0/8",
-            "1.1.1.1/32",
-            "8.8.8.8/32",
-            "127.0.0.0/8",
-            "192.0.2.10/32",
-        ] {
-            assert!(config["inbounds"][0]["route_exclude_address"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(address)));
+        let excluded = config["inbounds"][0]["route_exclude_address"]
+            .as_array()
+            .unwrap();
+        for address in ["0.0.0.0/8", "127.0.0.0/8"] {
+            assert!(excluded.contains(&json!(address)));
         }
+        assert!(excluded
+            .iter()
+            .all(|cidr| !cidr.as_str().unwrap().ends_with("/32")));
         let rules = config["route"]["rules"].as_array().unwrap();
         let cidrs = json!(CLOUDFLARE.lines().collect::<Vec<_>>());
         let cf: Vec<_> = rules

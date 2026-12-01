@@ -1,0 +1,88 @@
+use crate::vless::{parse_link, Node};
+use std::{
+    ffi::{c_char, CString},
+    ptr, slice, str,
+};
+
+#[repr(C)]
+pub struct ParsedServer {
+    outbound: *mut c_char,
+    name: *mut c_char,
+    error: *mut c_char,
+}
+
+// The Swift caller borrows its buffer for the duration of each call.
+#[no_mangle]
+pub unsafe extern "C" fn v2dpi_parse_link(link: *const u8, len: usize) -> ParsedServer {
+    let parse = || -> anyhow::Result<_> {
+        anyhow::ensure!(!link.is_null(), "Пустая ссылка VLESS");
+        let server = parse_link(str::from_utf8(unsafe { slice::from_raw_parts(link, len) })?)?;
+        Ok((
+            CString::new(server.node.outbound().to_string())?,
+            CString::new(server.name)?,
+        ))
+    };
+    match parse() {
+        Ok((outbound, name)) => ParsedServer {
+            outbound: outbound.into_raw(),
+            name: name.into_raw(),
+            error: ptr::null_mut(),
+        },
+        Err(error) => ParsedServer {
+            outbound: ptr::null_mut(),
+            name: ptr::null_mut(),
+            error: CString::new(error.to_string())
+                .unwrap_or_default()
+                .into_raw(),
+        },
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn v2dpi_outbound_identity(json: *const u8, len: usize) -> *mut c_char {
+    if json.is_null() {
+        return ptr::null_mut();
+    }
+    let bytes = unsafe { slice::from_raw_parts(json, len) };
+    serde_json::from_slice(bytes)
+        .ok()
+        .and_then(|value| Node::import(&value).ok())
+        .and_then(|node| CString::new(node.identity()).ok())
+        .map_or(ptr::null_mut(), CString::into_raw)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn v2dpi_free_string(text: *mut c_char) {
+    if !text.is_null() {
+        drop(unsafe { CString::from_raw(text) });
+    }
+}
+
+// The editor receives the same initial text and migration as the discovery engine on Windows.
+#[no_mangle]
+pub unsafe extern "C" fn v2dpi_finder_source_text(json: *const u8, len: usize) -> *mut c_char {
+    if json.is_null() {
+        return ptr::null_mut();
+    }
+    serde_json::from_slice::<crate::finder_sources::FinderSources>(unsafe {
+        slice::from_raw_parts(json, len)
+    })
+    .ok()
+    .and_then(|sources| CString::new(sources.source_text).ok())
+    .map_or(ptr::null_mut(), CString::into_raw)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn v2dpi_finder_source_error(text: *const u8, len: usize) -> *mut c_char {
+    if text.is_null() || len == 0 {
+        return ptr::null_mut();
+    }
+    let validate = || -> anyhow::Result<()> {
+        let source_text = str::from_utf8(unsafe { slice::from_raw_parts(text, len) })?.to_owned();
+        crate::finder_sources::FinderSources { source_text }.validate()
+    };
+    validate()
+        .err()
+        .map(|e| CString::new(e.to_string()).unwrap_or_default().into_raw())
+        .unwrap_or(ptr::null_mut())
+}

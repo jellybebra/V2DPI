@@ -1,6 +1,7 @@
 use anyhow::{ensure, Context, Result};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
+use v2dpi_profile::policy;
 
 pub(crate) const PAYLOADS: &[&str] = &[
     "ACTIVE_DISCORD_UDP.bin",
@@ -97,26 +98,8 @@ fn dpi(arg: &str, lists: &Map<String, Value>) -> Result<()> {
     let (flag, value) = arg
         .split_once('=')
         .context("Аргумент DPI требует значения")?;
-    let list = matches!(
-        flag,
-        "--hostlist" | "--hostlist-exclude" | "--ipset" | "--ipset-exclude"
-    );
-    let payload = matches!(
-        flag,
-        "--dpi-desync-fake-http"
-            | "--dpi-desync-fake-tls"
-            | "--dpi-desync-fake-unknown"
-            | "--dpi-desync-fake-syndata"
-            | "--dpi-desync-fake-quic"
-            | "--dpi-desync-fake-wireguard"
-            | "--dpi-desync-fake-dht"
-            | "--dpi-desync-fake-discord"
-            | "--dpi-desync-fake-stun"
-            | "--dpi-desync-fake-unknown-udp"
-            | "--dpi-desync-split-seqovl-pattern"
-            | "--dpi-desync-fakedsplit-pattern"
-            | "--dpi-desync-udplen-pattern"
-    );
+    let list = policy::LIST_OPTIONS.contains(&flag);
+    let payload = policy::PAYLOAD_OPTIONS.contains(&flag);
     if list || payload {
         if let Some((prefix, name)) = value.split_once("[списки]/") {
             let offset = prefix
@@ -193,7 +176,10 @@ fn dpi(arg: &str, lists: &Map<String, Value>) -> Result<()> {
 }
 
 pub(crate) fn parse(text: &str) -> Result<Value> {
-    ensure!(text.len() <= 1_000_000, "JSON профиля превышает 1 МБ");
+    ensure!(
+        text.len() <= policy::MAX_PROFILE_BYTES,
+        "JSON профиля превышает 1 МБ"
+    );
     let p: Value = serde_json::from_str(text)?;
     fields(
         &p,
@@ -280,7 +266,7 @@ pub(crate) fn parse(text: &str) -> Result<Value> {
         );
     }
     let lists = p["lists"].as_object().context("lists: нужен объект")?;
-    ensure!(lists.len() <= 64, "Слишком много списков");
+    ensure!(lists.len() <= policy::MAX_LISTS, "Слишком много списков");
     let mut names = HashSet::new();
     for (name, data) in lists {
         ensure!(
@@ -298,7 +284,7 @@ pub(crate) fn parse(text: &str) -> Result<Value> {
         .as_array()
         .context("dpiArguments: нужен массив")?;
     ensure!(
-        args.len() <= 1024
+        args.len() <= policy::MAX_DPI_ARGUMENTS
             && args
                 .iter()
                 .map(|a| a.as_str().map_or(0, str::len) + 3)

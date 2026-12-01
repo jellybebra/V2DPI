@@ -1,4 +1,4 @@
-use super::wide;
+use super::{machine, wide};
 use serde::{Deserialize, Serialize};
 use std::{
     env,
@@ -19,6 +19,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, INVALID_HANDLE_VALUE, WAIT_OBJECT_0},
+    Security::{ImpersonateLoggedOnUser, RevertToSelf, TOKEN_DUPLICATE, TOKEN_QUERY},
     Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
         SECURITY_SQOS_PRESENT,
@@ -26,16 +27,18 @@ use windows_sys::Win32::{
     System::{
         Pipes::*,
         Threading::{
-            GetProcessId, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
-            PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            GetProcessId, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+            WaitForSingleObject, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
         },
     },
     UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW},
 };
 
+use v2dpi_windows_network::ServerRoute;
+
 #[derive(Serialize, Deserialize)]
 struct Request {
-    uri: String,
+    uri: ServerRoute,
     profile: String,
     port: u16,
 }
@@ -48,7 +51,7 @@ impl Request {
         if (41000..=42023).contains(&self.port) {
             return Err("Порты 41000–42023 используются V2DPI".into());
         }
-        v2dpi_windows_network::validate_server(&self.uri)?;
+        self.uri.parse().map_err(|e| e.to_string())?;
         v2dpi_windows_network::validate_profile(&self.profile)
     }
 }
@@ -56,6 +59,7 @@ impl Request {
 #[derive(Serialize, Deserialize)]
 pub enum Update {
     Connected,
+    Priority(Option<usize>),
     Changed(Result<(), String>),
     Ended(Result<(), String>),
 }
@@ -67,7 +71,7 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn reconfigure(&self, uri: String, profile: String, port: u16) -> Result<(), String> {
+    pub fn reconfigure(&self, uri: ServerRoute, profile: String, port: u16) -> Result<(), String> {
         self.changes
             .send(Request { uri, profile, port })
             .map_err(|_| "Сетевой помощник завершился".into())
@@ -109,7 +113,9 @@ fn create_pipe(pid: u32) -> Result<File, String> {
 
 fn elevate(pid: u32, window: isize) -> Result<OwnedHandle, String> {
     let verb = wide("runas");
-    let path = wide(env::current_exe().map_err(|e| e.to_string())?);
+    let worker = machine::worker_for_client()?;
+    let path = wide(&worker);
+    let directory = wide(worker.parent().unwrap());
     let args = wide(format!("--connect-worker {pid}"));
     let mut launch = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -118,6 +124,7 @@ fn elevate(pid: u32, window: isize) -> Result<OwnedHandle, String> {
         lpVerb: verb.as_ptr(),
         lpFile: path.as_ptr(),
         lpParameters: args.as_ptr(),
+        lpDirectory: directory.as_ptr(),
         ..Default::default()
     };
     unsafe {
@@ -168,7 +175,7 @@ fn available(pipe: &File) -> Result<u32, String> {
     Ok(size)
 }
 
-pub fn connect(uri: String, profile: String, port: u16, window: isize) -> Connection {
+pub fn connect(uri: ServerRoute, profile: String, port: u16, window: isize) -> Connection {
     let (updates, events) = mpsc::channel();
     let (stop, interrupt) = mpsc::channel();
     let (changes, pending) = mpsc::channel();
@@ -269,6 +276,9 @@ fn supervise(
                 let update: Update = serde_json::from_slice(&message).map_err(|e| e.to_string())?;
                 match update {
                     Update::Ended(result) => return result,
+                    Update::Priority(_) => {
+                        let _ = updates.send(update);
+                    }
                     _ => {
                         ready = true;
                         let _ = updates.send(update);
@@ -282,6 +292,28 @@ fn supervise(
 }
 
 pub fn worker(pid: u32) -> Result<(), String> {
+    use windows_sys::Win32::System::LibraryLoader::{
+        SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
+    if unsafe {
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)
+    } == 0
+    {
+        return Err(os_error());
+    }
+    let installed = machine::installed_worker().map_err(|e| e.to_string())?;
+    let image = env::current_exe()
+        .and_then(|p| p.canonicalize())
+        .map_err(|e| e.to_string())?;
+    if image != installed.canonicalize().map_err(|e| e.to_string())? {
+        return Err("Запустите установленный сетевой компонент".into());
+    }
+    let directory = installed.parent().unwrap();
+    let _environment = v2dpi_windows_network::prepare_worker_environment(directory)?;
+    worker_for(pid, &installed)
+}
+
+fn worker_for(pid: u32, installed: &Path) -> Result<(), String> {
     let mut pipe = OpenOptions::new()
         .read(true)
         .write(true)
@@ -294,8 +326,8 @@ pub fn worker(pid: u32) -> Result<(), String> {
             return Err("Не удалось проверить приложение".into());
         }
     }
-    verify_parent(pid)?;
-    let result = run_session(&mut pipe);
+    verify_parent(pid, installed)?;
+    let result = run_session(&mut pipe, installed.parent().unwrap());
     let _ = write_json(&mut pipe, &Update::Ended(result.clone()));
     result
 }
@@ -304,7 +336,7 @@ fn write_json(pipe: &mut File, value: &impl Serialize) -> Result<(), String> {
     write_frame(pipe, &serde_json::to_vec(value).map_err(|e| e.to_string())?)
 }
 
-fn verify_parent(pid: u32) -> Result<(), String> {
+fn verify_parent(pid: u32, installed: &Path) -> Result<(), String> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle.is_null() {
@@ -322,26 +354,39 @@ fn verify_parent(pid: u32) -> Result<(), String> {
         {
             return Err(os_error());
         }
-        let parent = Path::new(&OsString::from_wide(&image[..len as usize]))
-            .canonicalize()
-            .map_err(|e| e.to_string())?;
-        let this = env::current_exe()
-            .and_then(|p| p.canonicalize())
-            .map_err(|e| e.to_string())?;
-        if parent != this {
+        let parent = OsString::from_wide(&image[..len as usize]);
+        // The parent image can be on a share or under a user-controlled junction.
+        // Open it under the requesting user's identity, never the administrator's.
+        let mut token = null_mut();
+        if OpenProcessToken(
+            handle.as_raw_handle(),
+            TOKEN_QUERY | TOKEN_DUPLICATE,
+            &mut token,
+        ) == 0
+        {
+            return Err(os_error());
+        }
+        let token = OwnedHandle::from_raw_handle(token);
+        if ImpersonateLoggedOnUser(token.as_raw_handle()) == 0 {
+            return Err(os_error());
+        }
+        let same = machine::matches_build(Path::new(&parent), installed);
+        if RevertToSelf() == 0 {
+            std::process::abort();
+        }
+        if !same.map_err(|e| e.to_string())? {
             return Err("Сетевой помощник принимает команды только от V2DPI".into());
         }
         Ok(())
     }
 }
 
-fn run_session(pipe: &mut File) -> Result<(), String> {
-    let exe = env::current_exe().map_err(|e| e.to_string())?;
-    let directory: &Path = exe.parent().ok_or("Не удалось найти папку приложения")?;
+fn run_session(pipe: &mut File, directory: &Path) -> Result<(), String> {
     serve(
         pipe,
-        |r| v2dpi_windows_network::start_profile(&r.uri, &r.profile, r.port, directory),
+        |r| v2dpi_windows_network::start_route(&r.uri, &r.profile, r.port, directory),
         v2dpi_windows_network::Session::failure,
+        v2dpi_windows_network::Session::active_index,
     )
 }
 
@@ -349,11 +394,14 @@ fn serve<S>(
     pipe: &mut File,
     mut start: impl FnMut(&Request) -> Result<S, String>,
     failure: impl Fn(&mut S) -> Option<String>,
+    active: impl Fn(&S) -> Option<usize>,
 ) -> Result<(), String> {
     let mut request: Request =
         serde_json::from_slice(&read_frame(pipe)?).map_err(|e| e.to_string())?;
     request.validate()?;
     let mut session = start(&request)?;
+    let mut previous = None;
+    let mut checked = None::<Instant>;
     write_json(pipe, &Update::Connected)?;
     loop {
         if available(pipe)? >= 4 {
@@ -367,6 +415,8 @@ fn serve<S>(
                 continue;
             }
             drop(session);
+            previous = None;
+            checked = None;
             match start(&next) {
                 Ok(new) => {
                     session = new;
@@ -386,6 +436,16 @@ fn serve<S>(
                         .map_err(|restore| format!("{error}. Восстановление: {restore}"))?;
                     write_json(pipe, &Update::Changed(Err(error)))?;
                 }
+            }
+        }
+        if matches!(request.uri, ServerRoute::Priority(_))
+            && checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+        {
+            checked = Some(Instant::now());
+            let next = active(&session);
+            if Some(next) != previous {
+                write_json(pipe, &Update::Priority(next))?;
+                previous = Some(next);
             }
         }
         if let Some(message) = failure(&mut session) {
@@ -436,13 +496,16 @@ mod tests {
                     Ok(())
                 },
                 |_| None,
+                |_| None,
             )
             .unwrap();
             starts
         });
         wait_for_client(&pipe);
         let mut r = Request {
-            uri: "vless://00000000-0000-4000-8000-000000000001@vpn.example:443?security=tls".into(),
+            uri: ServerRoute::Single(
+                "vless://00000000-0000-4000-8000-000000000001@vpn.example:443?security=tls".into(),
+            ),
             profile: include_str!("../../../profiles/default.json").into(),
             port: 52000,
         };
@@ -465,10 +528,10 @@ mod tests {
         let pid = std::process::id();
         let mut pipe = create_pipe(pid).unwrap();
         assert!(!peer_connected(&pipe).unwrap());
-        let client = thread::spawn(move || worker(pid));
+        let client = thread::spawn(move || worker_for(pid, &env::current_exe().unwrap()));
         wait_for_client(&pipe);
         let bad_request = Request {
-            uri: String::new(),
+            uri: ServerRoute::Single(String::new()),
             profile: " ".repeat(280_000),
             port: 0,
         };

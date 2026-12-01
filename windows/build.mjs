@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { rename } from 'node:fs/promises';
 import { setTimeout } from 'node:timers/promises';
 import { bundleXray } from './xray.mjs';
+import { buildWorkerMsi } from './build-worker-msi.mjs';
 import { payloads } from '../scripts/common.mjs';
 
 if (process.platform !== 'win32') throw new Error('Build the Windows package on Windows.');
@@ -117,8 +118,13 @@ try {
   }
   inventory('');
   writeFileSync(join(bundle, 'update-files.json'), JSON.stringify({ schema: 1, files }));
+  execFileSync('go', ['test', '-run', '^TestXrayPriorityPool$', '-timeout', '4m', '.'], {
+    cwd: join(root, 'dns'), env: { ...process.env, V2DPI_TEST_XRAY: join(network, 'xray.exe') }, stdio: 'inherit',
+  });
   execFileSync('cargo', ['test', '--locked', '--target', target, '-p', 'v2dpi-windows-network', 'packaged_',
     '--', '--ignored'], { cwd: root, env: { ...process.env, V2DPI_PACKAGE_DIR: bundle }, stdio: 'inherit' });
+  const version = process.env.V2DPI_VERSION || JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
+  const installer = buildWorkerMsi(bundle, stage, version);
   const filename = 'V2DPI-windows-x64.zip';
   execFileSync('tar.exe', ['-acf', join(stage, filename), '-C', stage, 'V2DPI'], { stdio: 'inherit' });
   // Windows may still be scanning the newly closed ZIP. Keep the last good
@@ -132,6 +138,7 @@ try {
       await setTimeout(500);
     }
   }
+  copyFileSync(installer, join(dist, 'V2DPI-network-x64.msi'));
   console.log(join(dist, filename));
 } finally {
   rmSync(stage, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });

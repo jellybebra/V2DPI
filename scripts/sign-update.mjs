@@ -9,7 +9,7 @@ const rawPublic = Buffer.from(createPublicKey(privateKey).export({format:'jwk'})
 const expected = readFileSync(new URL('../crates/v2dpi-update/public-key.txt', import.meta.url), 'utf8').trim();
 if (rawPublic.toString('base64') !== expected || privateKey.asymmetricKeyType !== 'ed25519') throw new Error('Signing key differs from the client trust key');
 const assets = {};
-for (const name of ['V2DPI-windows-x64.zip', 'V2DPI-macos-aarch64.zip', 'V2DPI-macos-x86_64.zip']) {
+for (const name of ['V2DPI-network-x64.msi', 'V2DPI-windows-x64.zip', 'V2DPI-macos-aarch64.zip', 'V2DPI-macos-x86_64.zip']) {
   const file = join(dir, name);
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(file)) hash.update(chunk);

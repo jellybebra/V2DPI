@@ -1,5 +1,6 @@
-use crate::{session::contain_worker, vless};
+use crate::session::contain_worker;
 use anyhow::{ensure, Context, Result};
+use v2dpi_profile::vless::parse_link;
 
 use std::{
     ffi::OsString,
@@ -54,7 +55,7 @@ pub(super) fn physical_interface() -> Result<(u32, String)> {
                     ),
                 ))
             })
-            .min_by_key(|(metric, _)| *metric);
+            .min_by_key(|(metric, (index, _))| (*metric, *index));
         FreeMibTable(table.cast());
         selected
             .map(|(_, name)| name)
@@ -72,14 +73,33 @@ pub(super) fn system_curl() -> Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_wide(&buf[..n as usize])).join("curl.exe"))
 }
 
+pub fn finder(app: &Path, data: &Path) -> Result<()> {
+    contain_worker()?;
+    let network = app.join("network");
+    v2dpi_finder::worker(
+        &system_curl()?,
+        &network.join("cudy-dns.exe"),
+        data,
+        &|node, remote, action| {
+            let endpoint = crate::uplink::Endpoint::resolve(&node.host, &network)?;
+            ensure!(
+                !remote || v2dpi_finder::public_endpoint(endpoint.remote),
+                "Подписка содержит локальный адрес"
+            );
+            let client = crate::xray::Client::start(node.outbound(), &endpoint, false, &network)?;
+            action(client.port)
+        },
+    )
+}
+
 /// Called by a short-lived unprivileged process so its job ends with the UI's
 /// request. No TUN or system DNS is configured for a probe.
 pub fn probe(uri: &str, fast_retry: bool, app: &Path) -> Result<u32, String> {
     fn run(uri: &str, fast: bool, app: &Path) -> Result<u32> {
-        let server = vless::xray(uri)?;
+        let server = parse_link(uri)?.node.outbound();
         let network = app.join("network");
         contain_worker()?;
-        let endpoint = crate::session::Endpoint::resolve(
+        let endpoint = crate::uplink::Endpoint::resolve(
             server["settings"]["address"]
                 .as_str()
                 .context("Нет адреса VLESS")?,
@@ -209,7 +229,7 @@ mod tests {
         let alias = String::from_utf16_lossy(
             &adapter.Alias[..adapter.Alias.iter().position(|v| *v == 0).unwrap()],
         );
-        let endpoint = crate::session::Endpoint {
+        let endpoint = crate::uplink::Endpoint {
             interface: 1,
             source: Ipv4Addr::LOCALHOST,
             remote: Ipv4Addr::LOCALHOST,
@@ -226,9 +246,11 @@ mod tests {
             Ok(())
         });
         for retry in [false, true] {
-            let mut outbound: Value = vless::xray(&format!(
+            let mut outbound: Value = parse_link(&format!(
                 "vless://{uuid}@127.0.0.1:{vless_port}?security=tls&sni=localhost"
-            ))?;
+            ))?
+            .node
+            .outbound();
             outbound["streamSettings"]["tlsSettings"]["certificates"] =
                 json!([{"usage":"verify","certificate":cert.lines().collect::<Vec<_>>()}]);
             let client = crate::xray::Client::start(outbound, &endpoint, retry, &network)?;

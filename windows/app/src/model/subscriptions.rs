@@ -80,7 +80,7 @@ fn replace(
                     server.name.clone_from(name);
                     server.uri.clone_from(uri);
                 }
-                None if selected && connected => {
+                None if selected && connected && !settings.cascade.enabled => {
                     return Err("Подписка больше не содержит активный сервер. Выберите другой сервер и обновите подписку.".into());
                 }
                 None => continue,
@@ -100,8 +100,17 @@ fn replace(
             });
         }
     }
+    next.deduplicate_servers();
     if next.selected.is_none() && !next.servers.is_empty() {
         next.selected = Some(0);
+    }
+    if next.cascade.enabled {
+        next.route().map_err(|_|"В подписке больше нет одного из выбранных серверов. Измените список автоматического переключения и повторите обновление.")?;
+    }
+    if !next.cascade.enabled {
+        let available: std::collections::HashSet<_> =
+            next.servers.iter().filter_map(|s| s.key().ok()).collect();
+        next.cascade.servers.retain(|key| available.contains(key));
     }
     Ok(next)
 }
@@ -112,7 +121,7 @@ mod tests {
     fn node(n: &str) -> (String, String) {
         (
             n.into(),
-            format!("vless://test@{n}.example:443?security=tls#{n}"),
+            format!("vless://test@{n}.example.com:443?security=tls#{n}"),
         )
     }
     #[test]
@@ -126,5 +135,26 @@ mod tests {
         assert_eq!(refreshed.servers.len(), 2);
         assert_eq!(refreshed.servers[0].name, "b");
         assert!(replace(&state, url, vec![node("a")], true).is_err());
+    }
+
+    #[test]
+    fn overlapping_feeds_preserve_manual_servers_and_the_original_subscription() {
+        let first = "https://example.com/first";
+        let second = "https://example.com/second";
+        let mut state = Settings::default();
+        state.servers.push(Server {
+            name: "My server".into(),
+            uri: node("a").1.replace("#a", "&sni=A.EXAMPLE.COM#personal"),
+            subscription: None,
+        });
+        state.selected = Some(0);
+        let state = replace(&state, first, vec![node("a"), node("b")], true).unwrap();
+        let state = replace(&state, second, vec![node("a"), node("b"), node("c")], true).unwrap();
+        assert_eq!(state.servers.len(), 3);
+        assert_eq!(state.selected, Some(0));
+        assert_eq!(state.servers[0].name, "My server");
+        assert!(state.servers[0].subscription.is_none());
+        assert_eq!(state.servers[1].subscription.as_deref(), Some(first));
+        assert_eq!(state.servers[2].subscription.as_deref(), Some(second));
     }
 }

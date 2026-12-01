@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod connection;
 #[cfg(windows)]
+mod machine;
+#[cfg(windows)]
 mod model;
 #[cfg(windows)]
 mod settings;
@@ -21,9 +23,6 @@ fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
 fn main() {
     let mut args = std::env::args().skip(1);
     let mode = args.next();
-    if mode.as_deref() == Some("--probe") {
-        std::process::exit(model::probe_worker());
-    }
     if mode.as_deref() == Some("--connect-worker") {
         let code = args
             .next()
@@ -37,6 +36,26 @@ fn main() {
             })
             .unwrap_or(2);
         std::process::exit(code);
+    }
+    // Probes and profile checks run binaries next to the portable client. They
+    // must use the same unprivileged identity as the GUI, including when a user
+    // starts V2DPI from an administrator's shell.
+    if !matches!(machine::elevated(), Ok(false)) {
+        if !matches!(mode.as_deref(), Some("--probe" | "--find-servers")) {
+            ui::show_error(std::ptr::null_mut(), "Откройте V2DPI от обычного пользователя. Права администратора запрашивает сетевой компонент.");
+        }
+        std::process::exit(1);
+    }
+    if mode.as_deref() == Some("--find-servers") {
+        let run = || -> Option<()> {
+            let exe = std::env::current_exe().ok()?;
+            let data = settings::directory().ok()?;
+            v2dpi_windows_network::finder(exe.parent()?, &data).ok()
+        };
+        std::process::exit(if run().is_some() { 0 } else { 1 });
+    }
+    if mode.as_deref() == Some("--probe") {
+        std::process::exit(model::probe_worker());
     }
     if let Err(error) = ui::run(mode.as_deref() == Some("--background")) {
         ui::show_error(std::ptr::null_mut(), &error);

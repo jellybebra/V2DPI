@@ -1,6 +1,8 @@
 mod profile;
+#[cfg(any(windows, test))]
+mod uplink;
 mod validation;
-mod vless;
+use v2dpi_profile::vless::parse_link;
 
 #[cfg(windows)]
 mod probe;
@@ -11,9 +13,38 @@ mod stage;
 #[cfg(windows)]
 mod xray;
 #[cfg(windows)]
-pub use probe::probe;
+pub use probe::{finder, probe};
 #[cfg(windows)]
-pub use session::{check_profile, start_profile, Session};
+pub use session::{check_profile, start_profile, start_route, Session};
+#[cfg(windows)]
+pub use stage::prepare_worker_environment;
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum ServerRoute {
+    Single(String),
+    Priority(Vec<String>),
+}
+impl ServerRoute {
+    pub fn parse(&self) -> anyhow::Result<v2dpi_profile::priority::Route> {
+        let links = match self {
+            Self::Single(link) => std::slice::from_ref(link),
+            Self::Priority(links) => {
+                anyhow::ensure!(
+                    (2..=3).contains(&links.len()),
+                    "Для автоматического переключения выберите два или три сервера"
+                );
+                links.as_slice()
+            }
+        };
+        v2dpi_profile::priority::Route::from_nodes(
+            links
+                .iter()
+                .map(|link| Ok(parse_link(link)?.node))
+                .collect::<anyhow::Result<_>>()?,
+        )
+    }
+}
 
 pub fn builtin_profile(name: &str) -> Result<String, String> {
     profile::builtin(std::path::Path::new(name))
@@ -28,34 +59,20 @@ pub fn validate_profile(json: &str) -> Result<(), String> {
 }
 
 pub fn server_identity(uri: &str) -> Result<String, String> {
-    vless::xray(uri)
-        .map(|v| v.to_string())
+    parse_link(uri)
+        .map(|p| p.node.identity())
         .map_err(|e| e.to_string())
 }
 
 pub fn server_label(uri: &str) -> Result<String, String> {
-    validate_server(uri)?;
-    let parsed = url::Url::parse(uri.trim()).map_err(|_| "Некорректная ссылка VLESS")?;
-    let label = percent_encoding::percent_decode_str(parsed.fragment().unwrap_or(""))
-        .decode_utf8()
-        .map_err(|_| "Некорректное имя сервера")?;
-    Ok(if label.trim().is_empty() {
-        parsed.host_str().unwrap_or_default()
-    } else {
-        label.trim()
-    }
-    .to_owned())
+    parse_link(uri).map(|p| p.name).map_err(|e| e.to_string())
 }
 
-pub fn validate_server(link: &str) -> Result<(), String> {
-    vless::xray(link).map(|_| ()).map_err(|e| e.to_string())
+pub fn validate_server(uri: &str) -> Result<(), String> {
+    parse_link(uri).map(|_| ()).map_err(|e| e.to_string())
 }
 
-pub fn validate_profile_for_storage(json: &str) -> Result<(), String> {
-    validation::parse(json)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-}
+pub use validate_profile as validate_profile_for_storage;
 mod subscription;
 #[cfg(windows)]
 pub use subscription::download_subscription;

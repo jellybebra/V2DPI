@@ -98,6 +98,12 @@ private final class UpdateJob: @unchecked Sendable {
 
 @MainActor
 final class AppUpdates: ObservableObject {
+    enum CheckStatus: Equatable {
+        case idle, checking, finished, failed(String)
+    }
+
+    let installedVersion: String?
+    @Published private(set) var checkStatus: CheckStatus = .idle
     @Published private(set) var availableVersion: String?
     @Published private(set) var downloading = false
     private let app: URL
@@ -107,7 +113,10 @@ final class AppUpdates: ObservableObject {
     private var timer: Timer?
     private var stopping = false
 
-    init(app: URL = Bundle.main.bundleURL) { self.app = app }
+    init(app: URL = Bundle.main.bundleURL) {
+        self.app = app
+        installedVersion = (try? StagedAppUpdate.metadata(at: app))?["CFBundleShortVersionString"] as? String
+    }
 
     func start() {
         check()
@@ -117,16 +126,24 @@ final class AppUpdates: ObservableObject {
     }
 
     // A scheduled check reads signed release metadata only.
-    private func check() {
+    func check() {
         guard checking == nil, download == nil, !stopping else { return }
         let updater = app.appendingPathComponent("Contents/MacOS/v2dpi-update")
         let job = UpdateJob()
         checking = job
+        checkStatus = .checking
         Task {
-            let version = try? await Task.detached(priority: .utility) { try job.run(updater, ["check"]) }.value
+            let result = await Task.detached(priority: .utility) { try job.run(updater, ["check"]) }.result
             guard checking === job else { return }
             checking = nil
-            if !stopping, let version { availableVersion = version.isEmpty ? nil : version }
+            guard !stopping else { return }
+            switch result {
+            case .success(let version):
+                availableVersion = version.isEmpty ? nil : version
+                checkStatus = .finished
+            case .failure(let error):
+                checkStatus = .failed(error.localizedDescription)
+            }
         }
     }
 
@@ -134,6 +151,7 @@ final class AppUpdates: ObservableObject {
         guard let version = availableVersion, download == nil, !stopping else { return }
         checking?.cancel()
         checking = nil
+        checkStatus = .finished
         let job = UpdateJob()
         let app = self.app
         let updater = app.appendingPathComponent("Contents/MacOS/v2dpi-update")

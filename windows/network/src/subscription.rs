@@ -1,11 +1,6 @@
-use crate::{server_identity, server_label};
-use base64::{
-    engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
-    Engine,
-};
-use std::collections::HashSet;
 use url::Url;
-
+#[cfg(any(windows, test))]
+use v2dpi_profile::subscription::parse_subscription;
 pub fn subscription_url(input: &str) -> Result<String, String> {
     let input = input.trim();
     if input.len() > 16384 || input.chars().any(char::is_control) {
@@ -17,48 +12,6 @@ pub fn subscription_url(input: &str) -> Result<String, String> {
     }
     url.set_fragment(None);
     Ok(url.into())
-}
-
-pub fn parse_subscription(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| "Подписка не содержит текста UTF-8")?
-        .trim_start_matches('\u{feff}')
-        .trim();
-    let decoded;
-    let contents = if text.contains("://") {
-        text
-    } else {
-        let compact: Vec<u8> = text.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
-        decoded = [STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD]
-            .iter()
-            .find_map(|b| b.decode(&compact).ok())
-            .and_then(|v| String::from_utf8(v).ok())
-            .ok_or("Ожидался список ссылок или подписка в Base64")?;
-        &decoded
-    };
-    let mut seen = HashSet::new();
-    let mut servers = Vec::new();
-    for uri in contents
-        .trim_start_matches('\u{feff}')
-        .lines()
-        .map(str::trim)
-    {
-        if !uri.starts_with("vless://") {
-            continue;
-        }
-        if let (Ok(identity), Ok(label)) = (server_identity(uri), server_label(uri)) {
-            if seen.insert(identity) {
-                servers.push((label, uri.to_owned()));
-                if servers.len() > 1024 {
-                    return Err("В подписке больше 1024 серверов".into());
-                }
-            }
-        }
-    }
-    if servers.is_empty() {
-        return Err("В подписке нет поддерживаемых серверов VLESS TCP с TLS или REALITY".into());
-    }
-    Ok(servers)
 }
 
 #[cfg(windows)]
@@ -130,6 +83,10 @@ pub fn download_subscription(url: &str) -> Result<Vec<(String, String)>, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+        Engine,
+    };
     #[test]
     fn handles_plain_and_base64_feeds_with_duplicate_and_unsupported_nodes() {
         let uri = "vless://test@server.example:443?security=tls#Berlin";
@@ -152,6 +109,7 @@ mod tests {
 #[cfg(all(windows, test))]
 #[test]
 fn downloads_base64_subscription_from_http() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
     use std::{
         io::{Read, Write},
         net::TcpListener,

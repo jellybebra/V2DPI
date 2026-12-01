@@ -1,0 +1,52 @@
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+// One file per Windows Installer component keeps key paths and major upgrades
+// stable when the release adds or removes an engine, driver or data file.
+export function buildWorkerMsi(bundle, stage, version) {
+  const components = [];
+  const id = (path) => 'w' + createHash('sha256').update(path).digest('hex').slice(0, 32);
+  const xml = (value) => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+  function file(relative, name) {
+    const component = id(relative);
+    components.push(component);
+    return `<Component Id="${component}" Guid="*"><File Id="f${component}" Source="${xml(join(bundle, relative))}" Name="${xml(name)}" KeyPath="yes" /></Component>`;
+  }
+  function folder(relative) {
+    const entries = readdirSync(join(bundle, relative), { withFileTypes: true });
+    return entries.map((entry) => {
+      const path = relative + '/' + entry.name;
+      if (entry.isFile()) return file(path, entry.name);
+      if (entry.isDirectory()) return `<Directory Id="${id(path)}" Name="${xml(entry.name)}">${folder(path)}</Directory>`;
+      throw new Error('Unsupported runtime file: ' + path);
+    }).join('\n');
+  }
+  const worker = file('V2DPI.exe', 'V2DPI-worker.exe');
+  const directories = ['network', 'licenses', 'sources'].map((name) =>
+    `<Directory Id="${id(name)}" Name="${name}">${folder(name)}</Directory>`).join('\n');
+  const notices = ['LICENSE.txt', 'THIRD_PARTY_NOTICES.txt'].map((name) => file(name, name)).join('\n');
+  const source = join(stage, 'network.wxs');
+  const output = join(stage, 'V2DPI-network-x64.msi');
+  writeFileSync(source, `<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="V2DPI Network" Manufacturer="V2DPI" Version="${xml(version)}" Scope="perMachine" InstallerVersion="500" UpgradeCode="BC61E2DC-50E8-4D9C-93C0-E0C5FD24FDA7">
+    <MajorUpgrade DowngradeErrorMessage="A newer V2DPI Network version is installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="WorkerDir" Name="V2DPI Network">
+        <Component Id="WorkerDirectoryAcl" Guid="2B673674-0906-4677-9691-0690820B1935">
+          <CreateFolder><PermissionEx Sddl="O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;GRGX;;;BU)" /></CreateFolder>
+        </Component>
+        ${worker}
+        ${directories}
+        ${notices}
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="Runtime" Level="1"><ComponentRef Id="WorkerDirectoryAcl" />${components.map((c) => `<ComponentRef Id="${c}" />`).join('\n')}</Feature>
+  </Package>
+</Wix>`);
+  execFileSync('wix', ['build', '-arch', 'x64', '-intermediateFolder', join(stage, 'wix'), '-o', output, source], { stdio: 'inherit' });
+  return output;
+}

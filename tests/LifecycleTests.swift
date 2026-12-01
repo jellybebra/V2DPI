@@ -73,7 +73,7 @@ final class FakeHelper: @unchecked Sendable {
 
     static func send(_ fd: Int32, running: Bool = false, ok: Bool = true, port: Int = 49946, policy: [String: Any]? = nil, networkKey: String? = nil) {
         var value: [String: Any] = ["ok": ok, "running": running, "port": port,
-            "version": "0.1.0", "protocolVersion": 26, "error": ok ? NSNull() : "Network changed" as Any]
+            "version": "0.1.0", "protocolVersion": 27, "error": ok ? NSNull() : "Network changed" as Any]
         if let policy { value["policy"] = policy }
         if let networkKey { value["networkKey"] = networkKey; value["networkInterface"] = "en0" }
         var data = try! JSONSerialization.data(withJSONObject: value)
@@ -159,10 +159,34 @@ struct LifecycleTests {
         let uri = "vless://11111111-1111-4111-8111-111111111111@vpn.example.com:443?security=tls&type=tcp&sni=example.com&alpn=h2%2Chttp%2F1.1#Office%20TLS"
         let first = try ProxyServer.fromLink(uri, id: "one")
         precondition(first.name == "Office TLS")
+        let alias = try ProxyServer.fromLink(uri.replacingOccurrences(of: "sni=example.com", with: "sni=EXAMPLE.COM"),
+                                             name: "Мой сервер", id: "selected-alias")
+        precondition(first.identity != nil && first.identity == alias.identity)
+        let reserve = try ProxyServer.fromLink(uri.replacingOccurrences(of: "vpn.example.com", with: "reserve.example.com"), id: "reserve")
+        var savedRoute = ServerLibrary(servers: [first, reserve], cascade: ServerCascade(enabled: true, serverIDs: [reserve.id, first.id]), selectedID: first.id)
+        let roundTrip = try JSONDecoder().decode(ServerLibrary.self, from: JSONEncoder().encode(savedRoute))
+        let members = try roundTrip.cascade!.members(in: roundTrip.servers)
+        let payload = try JSONSerialization.jsonObject(with: roundTrip.connectionData()) as! [String: Any]
+        precondition(members.map(\.id) == [reserve.id, first.id] && (payload["priority"] as? [Any])?.count == 2)
+        precondition((try? savedRoute.remove(reserve.id, enabled: true)) == nil)
+        savedRoute.cascade?.enabled = false
+        let single = try savedRoute.connectionData()
+        precondition(single == first.outbound && savedRoute.cascade?.serverIDs == [reserve.id, first.id])
+        savedRoute.cascade = ServerCascade(enabled: true, serverIDs: ["missing", first.id])
+        precondition((try? savedRoute.connectionData()) == nil)
+        let legacy = ServerLibrary(servers: [first, alias], selectedID: alias.id)
+        let catalog = clean.appendingPathComponent("servers.json")
+        try JSONEncoder().encode(legacy).write(to: catalog)
+        let previous = ServerStore(directory: clean)
+        let merged = try previous.read()
+        precondition(merged.servers.count == 1 && merged.selected?.name == alias.name && merged.selectedID == alias.id)
+        try previous.change { try $0.put(alias) }
+        let persisted = try JSONDecoder().decode(ServerLibrary.self, from: Data(contentsOf: catalog))
+        precondition(persisted.servers.count == 1 && persisted.selectedID == alias.id)
         // Old versions could keep only an outbound without a selected-server.json.
         try first.outbound.write(to: temp.appendingPathComponent("vless.json"))
         let migrated = try store.read()
-        precondition(migrated.selected?.matches(first.outbound) == true)
+        precondition(first.identity != nil && migrated.selected?.identity == first.identity)
         let current = migrated.selected!
         let second = try ProxyServer.fromLink(uri.replacingOccurrences(of: "vpn.example", with: "other.example"), id: "two")
         try store.change { try $0.put(second) }
@@ -195,7 +219,7 @@ struct LifecycleTests {
         for hint in ["true", "false"] {
             let link = reality.replacingOccurrences(of: "type=tcp", with: "type=tcp&support-x25519mlkem768=" + hint)
             let imported = try ProxyServer.fromLink(link)
-            precondition(imported.name == node.name && imported.matches(node.outbound))
+            precondition(imported.name == node.name && imported.identity == node.identity)
         }
         let json = try JSONSerialization.jsonObject(with: node.outbound) as! [String:Any]
         let tls = (json["streamSettings"] as! [String:Any])["realitySettings"] as! [String:Any]
@@ -376,7 +400,45 @@ struct LifecycleTests {
         let changed = await service.setEnabled(true); precondition(!changed.running && changed.error != nil && starts.count == stoppedCount)
         await service.shutdown(); fake.finish()
         precondition(ProfileConfiguration.copyName("Work (2)", among: ["Work", "Work (2)", "work (3)"]) == "Work (4)")
+        settings.lastEnabled = false
+        for networkKey: String? in [String(repeating: "c", count: 64), nil] {
+            try JSONEncoder().encode(settings).write(to: url)
+            let helper = try FakeHelper { command, _, fd in
+                FakeHelper.send(fd, ok: command != "network" || networkKey != nil,
+                    policy: command == "policy" ? ["strategy": "general-exp", "entries": []] : nil,
+                    networkKey: command == "network" ? networkKey : nil)
+                return true
+            }
+            let migration = ProxyService(settingsURL: url, clientFactory: {
+                try HelperClient(path: helper.path, expectedUID: getuid())
+            })
+            let migrated = await migration.resume()
+            let saved = try JSONDecoder().decode(ProxySettings.self, from: Data(contentsOf: url))
+            let defaultID = migrated.configurations.first { $0.name == base.name }?.key
+            precondition(migrated.error == nil && defaultID != nil && saved.selectedProfileID == defaultID,
+                         "An unknown or unavailable network must retain the legacy default profile")
+            await migration.shutdown(); helper.finish()
+        }
         print("PASS: manual profiles, migration, selection persistence, copy isolation/names, rollback, global server/port and no Wi-Fi switching")
+    }
+
+    static func checkLegacyCaptureSnapshot() throws {
+        let exclusions = ["0.0.0.0/8", "10.0.0.0/8"]
+        let oldExclusions = ["0.0.0.0/8", "VLESS-сервер /32", "1.1.1.1/32", "8.8.8.8/32", "10.0.0.0/8"]
+        func snapshot(_ addresses: [String], autoRoute: Bool = true, route: String = "direct") throws -> PolicySnapshot {
+            let json = try JSONSerialization.data(withJSONObject: ["route_exclude_address": addresses, "auto_route": autoRoute])
+            return PolicySnapshot(strategy: "local", entries: [
+                PolicyEntry(id: "capture", section: "Захват трафика", title: "TUN и исключения", outcome: "Система", source: "Встроенное правило",
+                    summary: "route_exclude_address: " + addresses.joined(separator: ", "), details: String(decoding: json, as: UTF8.self)),
+                PolicyEntry(id: "route-final", section: "Маршрутизация", title: "Маршрут по умолчанию", outcome: route, source: "", summary: "", details: route),
+            ])
+        }
+        let current = try snapshot(exclusions), old = try snapshot(oldExclusions)
+        precondition(current.matchesSaved(old))
+        let differentCapture = try snapshot(oldExclusions, autoRoute: false)
+        let differentRules = try snapshot(oldExclusions, route: "vless")
+        let differentExclusions = try snapshot(oldExclusions + ["192.0.2.0/24"])
+        precondition(!current.matchesSaved(differentCapture) && !current.matchesSaved(differentRules) && !current.matchesSaved(differentExclusions))
     }
 
     static func checkEditableConfiguration() throws {
@@ -424,6 +486,7 @@ struct LifecycleTests {
         let bin = app.appendingPathComponent("Contents/MacOS")
         let cli = bin.appendingPathComponent("v2dpi-update")
         let calls = bin.appendingPathComponent("calls")
+        let version = bin.appendingPathComponent("version")
         try files.createDirectory(at: bin, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: root) }
         let info = ["CFBundleIdentifier": "com.jellybebra.zapret-cudy", "CFBundleShortVersionString": "0.1.1"]
@@ -433,30 +496,49 @@ struct LifecycleTests {
         #!/bin/sh
         echo "$1" >> "${0%/*}/calls"
         case "$1" in
-          check) echo 0.1.2 ;;
+          check)
+            if [ ! -f "${0%/*}/version" ]; then echo "Сеть недоступна" >&2; exit 1; fi
+            cat "${0%/*}/version" ;;
           download) exec /bin/sleep 30 ;;
         esac
         """
         try script.write(to: cli, atomically: true, encoding: .utf8)
         try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        try Data().write(to: version)
         let updates = AppUpdates(app: app)
+        precondition(updates.installedVersion == "0.1.1")
+        func waitForCheck() async throws {
+            for _ in 0..<200 where updates.checkStatus == .checking { try await Task.sleep(for: .milliseconds(25)) }
+            precondition(updates.checkStatus != .checking)
+        }
         updates.start()
-        for _ in 0..<200 where updates.availableVersion == nil { try await Task.sleep(for: .milliseconds(25)) }
+        precondition(updates.checkStatus == .checking)
+        try await waitForCheck()
+        precondition(updates.checkStatus == .finished && updates.availableVersion == nil)
         let backgroundCalls = try String(contentsOf: calls, encoding: .utf8)
-        precondition(updates.availableVersion == "0.1.2" && backgroundCalls == "check\n")
+        precondition(backgroundCalls == "check\n")
+        try files.removeItem(at: version)
+        updates.check()
+        updates.check()
+        try await waitForCheck()
+        precondition(updates.checkStatus == .failed("Сеть недоступна"))
+        try Data("0.1.2".utf8).write(to: version)
+        updates.check()
+        try await waitForCheck()
+        precondition(updates.checkStatus == .finished && updates.availableVersion == "0.1.2")
         updates.activate()
         for _ in 0..<200 {
-            if (try? String(contentsOf: calls, encoding: .utf8)) == "check\ndownload\n" { break }
+            if (try? String(contentsOf: calls, encoding: .utf8)) == "check\ncheck\ncheck\ndownload\n" { break }
             try await Task.sleep(for: .milliseconds(25))
         }
         let explicitCalls = try String(contentsOf: calls, encoding: .utf8)
-        precondition(explicitCalls == "check\ndownload\n")
+        precondition(explicitCalls == "check\ncheck\ncheck\ndownload\n")
         updates.stopChecking()
         updates.finishRequestedRestart()
         for _ in 0..<200 where updates.downloading { try await Task.sleep(for: .milliseconds(25)) }
         let stillInstalled = try StagedAppUpdate.metadata(at: app)
         precondition(!updates.downloading && stillInstalled["CFBundleShortVersionString"] as? String == "0.1.1")
-        print("PASS: background checks only metadata; explicit click starts download; quitting cancels it")
+        print("PASS: installed version, automatic and manual update checks, errors, retry and explicit download")
     }
 
     static func checkAppUpdate() throws {
@@ -490,6 +572,7 @@ struct LifecycleTests {
         try checkAppUpdate()
         try await checkUpdateRequiresClick()
         try checkEditableConfiguration()
+        try checkLegacyCaptureSnapshot()
         try await checkCompleteConfigurationSwitching()
         // Policy lists exceed ordinary status replies. Reading them must retain
         // the selected profile, preserve Unicode, and leave the session usable.

@@ -6,6 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+v2dpi-finder = { path = "../v2dpi-finder" }
+v2dpi-profile = { path = "../v2dpi-profile" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -1,6 +1,26 @@
 import SwiftUI
 import AppKit
 
+struct ManagementEmptyState: View {
+    let title: String
+    let symbol: String
+    let actionTitle: String
+    let action: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 34, weight: .regular))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(title).font(.title3.weight(.semibold))
+            Button(actionTitle, action: action)
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 struct ManagementRow<Actions: View>: View {
     let name: String
     let selected: Bool

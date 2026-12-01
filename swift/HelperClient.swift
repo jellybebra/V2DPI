@@ -7,6 +7,7 @@ struct HelperReply: Decodable, Sendable {
     let port: UInt16
     let error: String?
     let version: String
+    let priorityIndex: Int?
     let protocolVersion: Int?
     let selection: StrategySelection?
     let networkKey: String?
@@ -109,7 +110,7 @@ final class HelperClient {
         guard reply.version == (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0") else {
             throw ProxyError("Сетевой помощник требует обновления")
         }
-        guard reply.protocolVersion == 26 else { throw ProxyError("Сетевой помощник требует обновления") }
+        guard reply.protocolVersion == 27 else { throw ProxyError("Сетевой помощник требует обновления") }
         completed = true
         return reply
     }

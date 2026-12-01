@@ -6,11 +6,13 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+v2dpi-finder = { path = "../../crates/v2dpi-finder" }
+v2dpi-profile = { path = "../../crates/v2dpi-profile" }
 anyhow.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 base64 = "0.22"
 url = "2"
-percent-encoding = "2"
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]

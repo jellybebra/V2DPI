@@ -1,0 +1,399 @@
+//! Download signed GitHub release assets. Installation belongs to the native app.
+use anyhow::{bail, ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use ring::{digest, signature};
+use semver::Version;
+use serde::Deserialize;
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    io::{self, Read, Seek, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
+
+const PUBLIC_KEY: &str = include_str!("../public-key.txt");
+const META_LIMIT: u64 = 16384;
+const BUNDLE_LIMIT: u64 = 1024 * 1024 * 1024;
+#[derive(Deserialize)]
+struct Manifest {
+    version: String,
+    assets: BTreeMap<String, Asset>,
+}
+#[derive(Deserialize)]
+struct Asset {
+    size: u64,
+    sha256: String,
+}
+fn stable(raw: &str) -> Result<Version> {
+    let v = Version::parse(raw).context("Некорректный номер версии")?;
+    ensure!(
+        v.pre.is_empty() && v.build.is_empty(),
+        "Ожидалась стабильная версия"
+    );
+    Ok(v)
+}
+fn asset_name() -> Result<&'static str> {
+    match (env::consts::OS, env::consts::ARCH) {
+        ("windows", "x86_64") => Ok("V2DPI-windows-x64.zip"),
+        ("macos", "aarch64") => Ok("V2DPI-macos-aarch64.zip"),
+        ("macos", "x86_64") => Ok("V2DPI-macos-x86_64.zip"),
+        _ => bail!("Нет обновлений для этой платформы"),
+    }
+}
+
+fn release_url() -> String {
+    let repo = option_env!("V2DPI_RELEASE_REPOSITORY").unwrap_or("jellybebra/V2DPI");
+    format!("https://github.com/{repo}/releases")
+}
+#[cfg(windows)]
+fn system_curl() -> io::Result<PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buffer = [0; 32768];
+    let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if len == 0 || len >= buffer.len() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(PathBuf::from(OsString::from_wide(&buffer[..len])).join("curl.exe"))
+}
+#[cfg(not(windows))]
+fn system_curl() -> io::Result<PathBuf> {
+    Ok("/usr/bin/curl".into())
+}
+
+// Stream into a bounded sink, even on OS curl versions that cannot enforce a
+// limit on chunked responses. The reported HTTP status distinguishes no release
+// yet from network failures and expired download redirects.
+fn fetch(
+    url: &str,
+    mut sink: impl Write,
+    limit: u64,
+    no_release_ok: bool,
+    stopping: Option<&AtomicBool>,
+) -> Result<bool> {
+    let cancelled = || stopping.is_some_and(|flag| flag.load(Ordering::Acquire));
+    ensure!(!cancelled(), "Загрузка отменена");
+    let mut cmd = Command::new(system_curl()?);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = cmd
+        .args([
+            "--disable",
+            "--globoff",
+            "--silent",
+            "--fail",
+            "--location",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-redirs",
+            "8",
+            "--connect-timeout",
+            "12",
+            "--max-time",
+            if limit > META_LIMIT { "600" } else { "30" },
+            "--user-agent",
+            "V2DPI-updater",
+            "--write-out",
+            "%{stderr}%{http_code}",
+            "--url",
+            url,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Не удалось запустить системный curl")?;
+    let mut source = child.stdout.take().unwrap().take(limit + 1);
+    // The GUI can cancel even while curl is waiting for its first response.
+    let copied = if let Some(flag) = stopping {
+        thread::scope(|scope| {
+            let (done, wait) = mpsc::channel::<()>();
+            let process = &mut child;
+            scope.spawn(move || {
+                while wait.recv_timeout(Duration::from_millis(80))
+                    == Err(mpsc::RecvTimeoutError::Timeout)
+                {
+                    if flag.load(Ordering::Acquire) {
+                        let _ = process.kill();
+                        break;
+                    }
+                }
+            });
+            let result = io::copy(&mut source, &mut sink);
+            drop(done);
+            result
+        })
+    } else {
+        io::copy(&mut source, &mut sink)
+    };
+    drop(source);
+    if cancelled() {
+        let _ = child.kill();
+        let _ = child.wait();
+        bail!("Загрузка отменена");
+    }
+    if !matches!(copied, Ok(n) if n <= limit) {
+        let _ = child.kill();
+        let _ = child.wait();
+        copied?;
+        bail!("Файл обновления превышает допустимый размер");
+    }
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        let status = String::from_utf8_lossy(&out.stderr);
+        if no_release_ok && out.status.code() == Some(22) && status == "404" {
+            return Ok(false);
+        }
+        bail!(
+            "GitHub не отдал файл обновления (HTTP {status}, curl {})",
+            out.status
+        );
+    }
+    Ok(true)
+}
+fn metadata(url: &str, optional: bool, stopping: Option<&AtomicBool>) -> Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    Ok(fetch(url, &mut bytes, META_LIMIT, optional, stopping)?.then_some(bytes))
+}
+fn verify_manifest(data: &[u8], sig: &[u8], key: &str) -> Result<Manifest> {
+    let key = STANDARD.decode(key.trim())?;
+    let sig = STANDARD.decode(std::str::from_utf8(sig)?.trim())?;
+    signature::UnparsedPublicKey::new(&signature::ED25519, key)
+        .verify(data, &sig)
+        .map_err(|_| anyhow::anyhow!("Недействительная подпись обновления"))?;
+    Ok(serde_json::from_slice(data)?)
+}
+fn manifest(
+    request: Option<&Version>,
+    asset_name: &str,
+    stopping: Option<&AtomicBool>,
+) -> Result<Option<(Version, Asset)>> {
+    let base = release_url();
+    let path = request
+        .map(|v| format!("download/v{v}"))
+        .unwrap_or_else(|| "latest/download".into());
+    let Some(raw) = metadata(
+        &format!("{base}/{path}/update.json"),
+        request.is_none(),
+        stopping,
+    )?
+    else {
+        return Ok(None);
+    };
+    let hint: Manifest =
+        serde_json::from_slice(&raw).context("Некорректный манифест обновления")?;
+    let v = stable(&hint.version)?;
+    ensure!(
+        request.is_none_or(|expected| expected == &v),
+        "Версия релиза не совпадает"
+    );
+    let sig = metadata(
+        &format!("{base}/download/v{v}/update.json.sig"),
+        false,
+        stopping,
+    )?
+    .unwrap();
+    let mut signed = verify_manifest(&raw, &sig, PUBLIC_KEY)?;
+    let asset = signed
+        .assets
+        .remove(asset_name)
+        .context("В релизе нет сборки для этой платформы")?;
+    ensure!(
+        asset.size > 0
+            && asset.size <= BUNDLE_LIMIT
+            && asset.sha256.len() == 64
+            && asset.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Некорректные параметры файла обновления"
+    );
+    Ok(Some((v, asset)))
+}
+fn verify_file(file: &mut fs::File, asset: &Asset, stopping: Option<&AtomicBool>) -> Result<()> {
+    ensure!(
+        file.metadata()?.len() == asset.size,
+        "Размер файла обновления не совпадает"
+    );
+    file.rewind()?;
+    let mut hash = digest::Context::new(&digest::SHA256);
+    let mut buffer = [0; 65536];
+    loop {
+        ensure!(
+            !stopping.is_some_and(|flag| flag.load(Ordering::Acquire)),
+            "Загрузка отменена"
+        );
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    let got = hash
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    ensure!(
+        got.eq_ignore_ascii_case(&asset.sha256),
+        "Контрольная сумма файла обновления не совпадает"
+    );
+    Ok(())
+}
+fn download_asset(
+    v: &Version,
+    name: &str,
+    dest: &Path,
+    stopping: Option<&AtomicBool>,
+) -> Result<()> {
+    let (_, asset) = manifest(Some(v), name, stopping)?.context("Релиз не найден")?;
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    fetch(
+        &format!("{}/download/v{v}/{}", release_url(), name),
+        tmp.as_file_mut(),
+        asset.size,
+        false,
+        stopping,
+    )?;
+    verify_file(tmp.as_file_mut(), &asset, stopping)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist_noclobber(dest)?;
+    Ok(())
+}
+
+pub const WORKER_INSTALLER: &str = "V2DPI-network-x64.msi";
+
+fn installed_version() -> Result<Version> {
+    stable(option_env!("V2DPI_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")))
+}
+
+pub fn download_worker(dest: &Path, stopping: Option<&AtomicBool>) -> Result<()> {
+    download_asset(&installed_version()?, WORKER_INSTALLER, dest, stopping)
+}
+
+pub fn available_update(stopping: Option<&AtomicBool>) -> Result<Option<String>> {
+    let installed = installed_version()?;
+    Ok(manifest(None, asset_name()?, stopping)?
+        .and_then(|(v, _)| (v > installed).then(|| v.to_string())))
+}
+
+pub fn download_update(version: &str, dest: &Path, stopping: Option<&AtomicBool>) -> Result<()> {
+    let v = stable(version)?;
+    ensure!(
+        v > installed_version()?,
+        "Эта версия уже установлена или устарела"
+    );
+    download_asset(&v, asset_name()?, dest, stopping)
+}
+
+pub fn run_cli() -> Result<()> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    match args.as_slice() {
+        [cmd] if cmd == "check" => {
+            if let Some(v) = available_update(None)? {
+                println!("{v}");
+            }
+        }
+        [cmd, version, dest] if cmd == "download" => {
+            download_update(version.to_str().context("Некорректная версия")?, Path::new(dest), None)?;
+        }
+        [cmd, dest] if cfg!(windows) && cmd == "download-worker" => {
+            download_worker(Path::new(dest), None)?;
+        }
+        _ => bail!("Usage: v2dpi-update check | download VERSION DESTINATION | download-worker DESTINATION"),
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::{
+        rand::SystemRandom,
+        signature::{Ed25519KeyPair, KeyPair},
+    };
+
+    #[test]
+    fn stopping_interrupts_curl_while_waiting_for_a_response() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let stopping = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let worker =
+                scope.spawn(|| fetch(&url, Vec::new(), META_LIMIT, false, Some(&stopping)));
+            let deadline = std::time::Instant::now() + Duration::from_secs(8);
+            let _waiting_connection = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(err) => panic!("{err}"),
+                }
+                assert!(!worker.is_finished() && std::time::Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(10));
+            };
+            let interrupted = std::time::Instant::now();
+            stopping.store(true, Ordering::Release);
+            assert_eq!(
+                worker.join().unwrap().unwrap_err().to_string(),
+                "Загрузка отменена"
+            );
+            assert!(interrupted.elapsed() < Duration::from_secs(5));
+        });
+    }
+
+    #[test]
+    fn cancelled_worker_download_leaves_destination_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join(WORKER_INSTALLER);
+        fs::write(&dest, b"existing file").unwrap();
+        assert!(download_worker(&dest, Some(&AtomicBool::new(true))).is_err());
+        assert_eq!(fs::read(dest).unwrap(), b"existing file");
+    }
+
+    #[test]
+    fn verifies_the_signature_over_exact_manifest_bytes() {
+        let secret = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(secret.as_ref()).unwrap();
+        let data = br#"{"version":"0.1.2","assets":{}}"#;
+        let encoded = STANDARD.encode(pair.sign(data).as_ref());
+        let key = STANDARD.encode(pair.public_key().as_ref());
+        assert_eq!(
+            verify_manifest(data, encoded.as_bytes(), &key)
+                .unwrap()
+                .version,
+            "0.1.2"
+        );
+        assert!(
+            verify_manifest(&[data.as_slice(), b" "].concat(), encoded.as_bytes(), &key).is_err()
+        );
+        assert!(verify_manifest(data, encoded.as_bytes(), &STANDARD.encode([0; 32])).is_err());
+    }
+
+    #[test]
+    fn rejects_modified_payload_of_same_size() {
+        let mut f = tempfile::tempfile().unwrap();
+        let asset = Asset {
+            size: 3,
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+        };
+        f.write_all(b"abc").unwrap();
+        verify_file(&mut f, &asset, None).unwrap();
+        f.rewind().unwrap();
+        f.write_all(b"abd").unwrap();
+        assert!(verify_file(&mut f, &asset, None).is_err());
+    }
+}

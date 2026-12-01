@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
-use std::{net::Ipv4Addr, path::Path};
+use std::path::Path;
 
 pub(crate) fn builtin(path: &Path) -> Result<Value> {
     macro_rules! profile {
@@ -25,7 +25,6 @@ pub(crate) fn builtin(path: &Path) -> Result<Value> {
 pub(crate) fn sing_config(
     profile: &Value,
     xray_port: u16,
-    remote: Ipv4Addr,
     broker_port: u16,
     dns_port: u16,
 ) -> Result<Value> {
@@ -34,29 +33,23 @@ pub(crate) fn sing_config(
     let rules = route["rules"].as_array_mut().context("routing.rules")?;
     rules.retain(|r| r["inbound"] != "system-dns");
     let mut dns = profile["dns"].clone();
-    for resolver in dns["servers"].as_array_mut().context("dns.servers")? {
-        if *resolver == json!({"type":"tcp","tag":"direct-doh","server":"127.0.0.1"}) {
-            resolver["server_port"] = json!(dns_port);
-        }
-    }
+    v2dpi_profile::dns::set_local_dns_port(
+        dns["servers"].as_array_mut().context("dns.servers")?,
+        dns_port,
+    );
     // Windows applies interface DNS and removes the adapter routes with Wintun.
     // Both families enter the TUN so the profile's IPv6 rejection is effective.
     Ok(json!({
         "log":{"level":"info"},
         "inbounds":[{"type":"tun","tag":"tun","interface_name":"V2DPI",
             "address":["172.30.253.1/30","fd25:2d:91::1/126"], "mtu":1500,
-            "auto_route":true,"strict_route":true,"stack":"system",
-            "route_exclude_address":[format!("{remote}/32")]}],
+            "auto_route":true,"strict_route":true,"stack":"system"}],
         "outbounds":[{"type":"direct","tag":"direct"},{"type":"socks","tag":"dpi","server":"127.0.0.1","server_port":broker_port,"version":"5"}, {"type":"socks","tag":"vless","server":"127.0.0.1","server_port":xray_port,"version":"5"}],
         "dns":dns, "route":route
     }))
 }
 
-pub(crate) fn winws_args(
-    profile: &Value,
-    _remote: Ipv4Addr,
-    interface: u32,
-) -> Result<Vec<String>> {
+pub(crate) fn winws_args(profile: &Value, interface: u32) -> Result<Vec<String>> {
     let strategy = profile["dpiArguments"].as_array().context("dpiArguments")?;
     if strategy.is_empty()
         || strategy
@@ -98,19 +91,31 @@ mod tests {
     ];
     #[test]
     fn profiles_use_native_windows_outbounds_and_dns() {
-        let ip = Ipv4Addr::new(192, 0, 2, 10);
         for name in PROFILES {
             let profile = builtin(Path::new(name)).unwrap();
-            let config = sing_config(&profile, 49880, ip, 49222, 49223).unwrap();
+            let config = sing_config(&profile, 49880, 49222, 49223).unwrap();
+            assert!(config["inbounds"][0].get("route_exclude_address").is_none());
             assert_eq!(config["outbounds"][2]["server_port"], 49880);
             assert_eq!(config["dns"]["servers"][0]["server_port"], 49223);
             assert_eq!(config["route"]["final"], profile["routing"]["final"]);
             assert_eq!(config["outbounds"][1]["server_port"], 49222);
-            let args = winws_args(&profile, ip, 17).unwrap();
+            let args = winws_args(&profile, 17).unwrap();
             assert_eq!(args.is_empty(), name == "all-except-ru-vless.json");
             assert!(!args.join(" ").contains("[списки]"));
         }
         assert!(builtin(Path::new("youtube-autocache.json")).is_ok());
+    }
+
+    #[test]
+    fn managed_dns_port_respects_other_dial_options_and_explicit_ports() {
+        let mut policy = builtin(Path::new("default.json")).unwrap();
+        let server = &mut policy["dns"]["servers"][0];
+        server["domain_resolver"] = json!("meta-vless");
+        let config = sing_config(&policy, 49880, 49222, 49223).unwrap();
+        assert_eq!(config["dns"]["servers"][0]["server_port"], 49223);
+        policy["dns"]["servers"][0]["server_port"] = json!(5353);
+        let config = sing_config(&policy, 49880, 49222, 49223).unwrap();
+        assert_eq!(config["dns"]["servers"][0]["server_port"], 5353);
     }
 
     #[test]

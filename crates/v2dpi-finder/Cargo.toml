@@ -1,0 +1,13 @@
+[package]
+name = "v2dpi-finder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+v2dpi-profile = { path = "../v2dpi-profile" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url = "2"

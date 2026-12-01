@@ -1,9 +1,15 @@
+use command_group::CommandGroup;
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read, Seek},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+        Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -20,10 +26,12 @@ const RETRY: Duration = Duration::from_secs(30 * 60);
 
 pub struct Updater {
     receiver: Option<Receiver<Event>>,
+    stopping: Arc<AtomicBool>,
     next_check: Instant,
     available: Option<String>,
     pub downloading: bool,
     pub download_failed: bool,
+    pub worker_status: Option<String>,
     pub status: String,
 }
 struct Prepared {
@@ -33,16 +41,19 @@ struct Prepared {
 enum Event {
     Checked(Result<Option<String>, String>),
     Staged(Result<Prepared, String>),
+    WorkerSaved(Result<PathBuf, String>),
 }
 
 impl Default for Updater {
     fn default() -> Self {
         Self {
             receiver: None,
+            stopping: Arc::default(),
             next_check: Instant::now(),
             available: None,
             downloading: false,
             download_failed: false,
+            worker_status: None,
             status: String::new(),
         }
     }
@@ -56,12 +67,17 @@ impl Updater {
         self.available.as_deref()
     }
 
-    fn start(&mut self, task: impl FnOnce() -> Event + Send + 'static) {
+    pub fn shutdown(&self) {
+        self.stopping.store(true, Ordering::Release);
+    }
+
+    fn start(&mut self, task: impl FnOnce(&AtomicBool) -> Event + Send + 'static) {
         let (tx, rx) = mpsc::channel();
+        let stopping = Arc::clone(&self.stopping);
         match thread::Builder::new()
             .name("V2DPI updates".into())
             .spawn(move || {
-                let _ = tx.send(task());
+                let _ = tx.send(task(&stopping));
             }) {
             Ok(_) => self.receiver = Some(rx),
             Err(e) => self.failed(e.to_string()),
@@ -69,18 +85,22 @@ impl Updater {
     }
 
     pub fn check(&mut self) {
-        if self.working() {
+        if self.working() || self.stopping.load(Ordering::Acquire) {
             return;
         }
         self.download_failed = false;
         self.status = "Проверка обновлений…".into();
-        self.start(|| Event::Checked(check_version()));
+        self.start(|stopping| {
+            Event::Checked(
+                v2dpi_update::available_update(Some(stopping)).map_err(|e| format!("{e:#}")),
+            )
+        });
     }
 
     // The tray and Settings buttons are the only callers that can start a
     // package download. Startup, the timer and normal exit only see metadata.
     pub fn download(&mut self) {
-        if self.working() {
+        if self.working() || self.stopping.load(Ordering::Acquire) {
             return;
         }
         let Some(version) = self.available.clone() else {
@@ -89,7 +109,18 @@ impl Updater {
         self.download_failed = false;
         self.downloading = true;
         self.status = format!("Загрузка версии {version}…");
-        self.start(move || Event::Staged(prepare(&version)));
+        self.start(move |stopping| Event::Staged(prepare(&version, stopping)));
+    }
+
+    pub fn save_worker(&mut self, dest: PathBuf) {
+        if self.working() || self.stopping.load(Ordering::Acquire) {
+            return;
+        }
+        self.worker_status = Some("Загрузка и проверка установщика…".into());
+        self.start(move |stopping| Event::WorkerSaved(save_worker_installer(dest, stopping)));
+        if !self.working() {
+            self.worker_status = Some(self.status.clone());
+        }
     }
 
     fn failed(&mut self, error: String) {
@@ -117,7 +148,20 @@ impl Updater {
             Err(TryRecvError::Empty) => return false,
         };
         self.receiver = None;
+        if self.stopping.load(Ordering::Acquire) {
+            self.downloading = false;
+            return false;
+        }
         match event {
+            Event::WorkerSaved(result) => {
+                self.worker_status = Some(match result {
+                    Ok(path) => format!(
+                        "Установщик проверен и сохранён. Откройте {} для установки.",
+                        path.display()
+                    ),
+                    Err(error) => error,
+                });
+            }
             Event::Checked(Ok(version)) => {
                 self.status = match &version {
                     Some(v) => format!("Доступна версия {v}"),
@@ -154,26 +198,43 @@ fn system_tool(path: &str) -> io::Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_wide(&buf[..len])).join(path))
 }
 
-fn helper(path: &Path, args: &[&std::ffi::OsStr]) -> Result<String, String> {
-    let output = Command::new(path)
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("Не удалось запустить помощник обновлений. {e}"))?;
-    if !output.status.success() {
-        let detail = String::from_utf8_lossy(&output.stderr)
-            .trim()
-            .chars()
-            .take(400)
-            .collect::<String>();
-        return Err(if detail.is_empty() {
-            "Не удалось проверить обновление".into()
-        } else {
-            detail
-        });
+fn run_command(command: &mut Command, stopping: &AtomicBool) -> io::Result<()> {
+    let cancelled = || io::Error::new(io::ErrorKind::Interrupted, "Обновление отменено");
+    if stopping.load(Ordering::Acquire) {
+        return Err(cancelled());
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    let mut errors = tempfile::tempfile()?;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(errors.try_clone()?)
+        .group()
+        .creation_flags(CREATE_NO_WINDOW)
+        .kill_on_drop(true)
+        .spawn()?;
+    let status = loop {
+        if stopping.load(Ordering::Acquire) {
+            child.kill()?;
+            child.inner().wait()?;
+            return Err(cancelled());
+        }
+        if let Some(status) = child.inner().try_wait()? {
+            break status;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    if status.success() {
+        return Ok(());
+    }
+    errors.rewind()?;
+    let mut bytes = Vec::new();
+    errors.take(4096).read_to_end(&mut bytes)?;
+    let detail = String::from_utf8_lossy(&bytes).trim().to_owned();
+    Err(io::Error::other(if detail.is_empty() {
+        status.to_string()
+    } else {
+        detail
+    }))
 }
 
 fn install_dir() -> Result<PathBuf, String> {
@@ -183,14 +244,22 @@ fn install_dir() -> Result<PathBuf, String> {
         .map(Path::to_owned)
         .ok_or_else(|| "Не удалось определить папку V2DPI".into())
 }
-fn check_version() -> Result<Option<String>, String> {
-    let cli = install_dir()?.join("v2dpi-update.exe");
-    let version = helper(&cli, &["check".as_ref()])?;
-    Ok((!version.is_empty()).then_some(version))
+fn save_worker_installer(dest: PathBuf, stopping: &AtomicBool) -> Result<PathBuf, String> {
+    let parent = dest.parent().ok_or("Не найдена папка для установщика")?;
+    let stage = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
+    let file = stage.path().join(v2dpi_update::WORKER_INSTALLER);
+    // Verify inside the running GUI using its embedded release key. Only the
+    // system curl handles transport; no executable from the portable folder is involved.
+    v2dpi_update::download_worker(&file, Some(stopping)).map_err(|e| format!("{e:#}"))?;
+    if stopping.load(Ordering::Acquire) {
+        return Err("Загрузка отменена".into());
+    }
+    fs::rename(file, &dest).map_err(|e| e.to_string())?;
+    Ok(dest)
 }
-fn prepare(version: &str) -> Result<Prepared, String> {
+
+fn prepare(version: &str, stopping: &AtomicBool) -> Result<Prepared, String> {
     let install = install_dir()?;
-    let cli = install.join("v2dpi-update.exe");
     let parent = install
         .parent()
         .ok_or("Распакуйте V2DPI в отдельную папку")?;
@@ -202,23 +271,17 @@ fn prepare(version: &str) -> Result<Prepared, String> {
         .tempdir_in(parent)
         .map_err(|e| format!("Нет доступа для обновления рядом с папкой приложения. {e}"))?;
     let archive = stage.path().join("release.zip");
-    helper(
-        &cli,
-        &["download".as_ref(), version.as_ref(), archive.as_os_str()],
-    )?;
-    let unpack = Command::new(system_tool("tar.exe").map_err(|e| e.to_string())?)
-        .arg("-xf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(stage.path())
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    if !unpack.is_ok_and(|s| s.success()) {
-        return Err("Не удалось распаковать обновление".into());
-    }
+    v2dpi_update::download_update(version, &archive, Some(stopping))
+        .map_err(|e| format!("Не удалось загрузить обновление. {e:#}"))?;
+    run_command(
+        Command::new(system_tool("tar.exe").map_err(|e| e.to_string())?)
+            .arg("-xf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(stage.path()),
+        stopping,
+    )
+    .map_err(|e| format!("Не удалось распаковать обновление. {e}"))?;
     fs::remove_file(archive).map_err(|e| e.to_string())?;
     if !stage.path().join("V2DPI/update-files.json").is_file() {
         return Err("Неполный пакет обновления".into());
@@ -321,6 +384,67 @@ mod tests {
             assert!(!updater.downloading);
             assert!(!updater.working());
         }
+    }
+
+    #[test]
+    fn quit_discards_a_staged_update_before_starting_the_installer() {
+        let stage = tempfile::tempdir().unwrap();
+        let path = stage.path().to_owned();
+        let (tx, rx) = mpsc::channel();
+        let mut updater = Updater {
+            receiver: Some(rx),
+            downloading: true,
+            ..Default::default()
+        };
+        tx.send(Event::Staged(Ok(Prepared {
+            install: path.clone(),
+            stage,
+        })))
+        .ok()
+        .unwrap();
+        updater.shutdown();
+        assert!(!updater.poll());
+        assert!(!updater.working());
+        assert!(!path.exists());
+        updater.check();
+        assert!(!updater.working());
+    }
+
+    #[test]
+    fn quit_stops_a_running_worker_before_releasing_its_stage() {
+        let stage = tempfile::tempdir().unwrap();
+        let path = stage.path().to_owned();
+        let mut updater = Updater::default();
+        let (tx, rx) = mpsc::channel();
+        updater.start(move |stopping| {
+            let result = run_command(
+                Command::new(system_tool("cmd.exe").unwrap())
+                    .current_dir(stage.path())
+                    .args([
+                        "/d",
+                        "/c",
+                        "echo ready>started & ping.exe -n 60 127.0.0.1 >nul",
+                    ]),
+                stopping,
+            );
+            drop(stage);
+            tx.send(result.map_err(|e| e.kind())).unwrap();
+            Event::Staged(Err("cancelled".into()))
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !path.join("started").exists() {
+            assert!(Instant::now() < deadline, "worker did not start");
+            thread::sleep(Duration::from_millis(20));
+        }
+        updater.shutdown();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while updater.working() {
+            assert!(!updater.poll());
+            assert!(Instant::now() < deadline, "worker did not stop");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!path.exists());
+        assert_eq!(rx.try_recv().unwrap(), Err(io::ErrorKind::Interrupted));
     }
 
     #[test]

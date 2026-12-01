@@ -63,8 +63,15 @@ struct NetworkStrategy: Decodable, Identifiable {
 struct PolicySnapshot: Codable, Sendable {
     let strategy: String
     let entries: [PolicyEntry]
+
+    func matchesSaved(_ saved: Self) -> Bool {
+        guard strategy == saved.strategy, entries.count == saved.entries.count else { return false }
+        return zip(entries, saved.entries).allSatisfy { current, old in
+            current == old || current.matchesLegacyCapture(old)
+        }
+    }
 }
-struct PolicyEntry: Codable, Identifiable, Sendable {
+struct PolicyEntry: Codable, Identifiable, Equatable, Sendable {
     let id: String
     let section: String
     let title: String
@@ -74,6 +81,23 @@ struct PolicyEntry: Codable, Identifiable, Sendable {
     let details: String
     func matches(_ query: String) -> Bool {
         query.isEmpty || [title, outcome, source, summary, details].contains { $0.localizedCaseInsensitiveContains(query) }
+    }
+
+    fileprivate func matchesLegacyCapture(_ old: Self) -> Bool {
+        guard id == "capture", old.id == id, old.section == section, old.title == title,
+              old.outcome == outcome, old.source == source else { return false }
+        // Before per-socket interface binding replaced the three global host exclusions,
+        // the helper reported them immediately after the reserved 0/8 range.
+        let legacyPrefix = ["0.0.0.0/8", "VLESS-сервер /32", "1.1.1.1/32", "8.8.8.8/32"]
+        let decoder = JSONDecoder()
+        guard var previous = try? decoder.decode([String: ConfigurationValue].self, from: Data(old.details.utf8)),
+              let current = try? decoder.decode([String: ConfigurationValue].self, from: Data(details.utf8)),
+              case .array(var addresses) = previous["route_exclude_address"],
+              addresses.starts(with: legacyPrefix.map(ConfigurationValue.string)) else { return false }
+        addresses.removeSubrange(1..<legacyPrefix.count)
+        previous["route_exclude_address"] = .array(addresses)
+        let oldSummary = "route_exclude_address: " + legacyPrefix.joined(separator: ", ")
+        return previous == current && old.summary.replacingOccurrences(of: oldSummary, with: "route_exclude_address: 0.0.0.0/8") == summary
     }
 }
 
@@ -87,7 +111,8 @@ struct ProfileManager: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if model.state.configurations.isEmpty {
-                ContentUnavailableView("Нет профилей", systemImage: "slider.horizontal.3")
+                ManagementEmptyState(title: "Нет профилей", symbol: "slider.horizontal.3", actionTitle: "Добавить профиль…", action: addProfile)
+                    .disabled(model.busy)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
@@ -114,9 +139,7 @@ struct ProfileManager: View {
             }
             if let error = model.state.error { Text(error).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
         }.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(ManagementToolbar(label: "Добавить профиль", isEnabled: !model.busy) {
-            Task { editing = await model.newConfiguration() }
-        })
+        .background(ManagementToolbar(label: "Добавить профиль", isEnabled: !model.busy, onAdd: addProfile))
         .sheet(item: $editing) { ConfigurationEditor(model: model, configuration: $0) }
         .alert("Название профиля", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { original in
             TextField("Название", text: $name)
@@ -129,6 +152,10 @@ struct ProfileManager: View {
             Button("Удалить", role: .destructive) { Task { await model.removeConfiguration(config.key) } }
             Button("Отмена", role: .cancel) {}
         } message: { config in Text(config.name) }
+    }
+
+    private func addProfile() {
+        Task { editing = await model.newConfiguration() }
     }
 }
 

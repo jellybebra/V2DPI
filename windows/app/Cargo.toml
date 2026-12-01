@@ -9,23 +9,24 @@ name = "V2DPI"
 path = "src/main.rs"
 
 [target.'cfg(windows)'.dependencies]
+v2dpi-finder = { path = "../../crates/v2dpi-finder" }
+v2dpi-update = { path = "../../crates/v2dpi-update" }
 v2dpi-windows-network = { path = "../network" }
 eframe = { version = "0.33.3", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
 rfd = { version = "0.15.4", default-features = false }
 raw-window-handle = "0.6"
 arboard = { version = "3", default-features = false }
+command-group = "5.0.1"
+sha2 = "0.10"
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography",
-    "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_LibraryLoader",
+    "Win32_System_Com", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_LibraryLoader",
     "Win32_System_SystemInformation", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading",
     "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
 
 [build-dependencies]
 embed-resource = "3.0"
-
-[target.'cfg(windows)'.dev-dependencies]
-sha2 = "0.10"

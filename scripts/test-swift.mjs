@@ -1,3 +1,4 @@
+import { profileBridge } from './profile-bridge.mjs';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { root, run } from './common.mjs';
@@ -8,5 +9,5 @@ mkdirSync(output, { recursive: true });
 const binary = join(output, 'lifecycle-tests');
 run('xcrun', ['swiftc', ...['AppUpdates', 'ManagementViews', 'HelperClient', 'Authorization', 'VLESSProfile', 'ProxyServer', 'ServerLibrary', 'ProcessShutdown', 'ServerProbes', 'ProxyModel', 'ProfileManager', 'ProfileConfiguration']
   .map(name => join(root, 'swift', `${name}.swift`)), join(root, 'tests/LifecycleTests.swift'),
-  '-parse-as-library', '-target', target, '-o', binary]);
+  '-parse-as-library', '-target', target, ...profileBridge(process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin', false), '-o', binary]);
 run(binary, []);

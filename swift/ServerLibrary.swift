@@ -1,14 +1,65 @@
 import Foundation
 import Darwin
 
+struct ServerCascade: Codable, Equatable, Sendable {
+    var enabled = false
+    var serverIDs: [String] = []
+
+    func members(in servers: [ProxyServer]) throws -> [ProxyServer] {
+        guard Set(serverIDs).count == serverIDs.count else { throw ProxyError("Сервер в списке повторяется") }
+        return try serverIDs.map { id in
+            guard let server = servers.first(where: { $0.id == id }) else {
+                throw ProxyError("Сервер удалён. Проверьте список автоматического переключения")
+            }
+            return server
+        }
+    }
+}
+
 /// The selected ID and its outbound change together, in one private file.
 struct ServerLibrary: Codable {
     var servers: [ProxyServer] = []
+    var cascade: ServerCascade?
     var selectedID: String?
     var selected: ProxyServer? { servers.first { $0.id == selectedID } }
 
+    func connectionData() throws -> Data {
+        if let cascade, cascade.enabled {
+            let members = try cascade.members(in: servers)
+            guard (2...3).contains(members.count) else { throw ProxyError("Для автоматического переключения выберите два или три сервера") }
+            let nodes = try members.map { try JSONSerialization.jsonObject(with: $0.outbound) }
+            return try JSONSerialization.data(withJSONObject: ["priority": nodes])
+        }
+        guard let selected else { throw ProxyError("Для подключения нужен VLESS-сервер") }
+        return selected.outbound
+    }
+
+    mutating func mergeDuplicateServers() {
+        var positions: [String: Int] = [:]
+        var unique: [ProxyServer] = []
+        for server in servers {
+            if let identity = server.identity {
+                if let index = positions[identity] {
+                    if server.id == selectedID { unique[index] = server }
+                    continue
+                }
+                positions[identity] = unique.count
+            }
+            unique.append(server)
+        }
+        if var saved = cascade, unique.count < servers.count {
+            let ids = Dictionary(uniqueKeysWithValues: unique.compactMap { server in server.identity.map { ($0, server.id) } })
+            saved.serverIDs = saved.serverIDs.map { id in
+                guard let identity = servers.first(where: { $0.id == id })?.identity else { return id }
+                return ids[identity] ?? id
+            }
+            cascade = saved
+        }
+        servers = unique
+    }
+
     mutating func put(_ server: ProxyServer, select: Bool = false) throws {
-        guard !servers.contains(where: { $0.id != server.id && $0.matches(server.outbound) }) else {
+        if let identity = server.identity, servers.contains(where: { $0.id != server.id && $0.identity == identity }) {
             throw ProxyError("Такой сервер уже есть в списке")
         }
         if let index = servers.firstIndex(where: { $0.id == server.id }) {
@@ -20,8 +71,12 @@ struct ServerLibrary: Codable {
     }
 
     mutating func remove(_ id: String, enabled: Bool) throws {
-        if selectedID == id && enabled {
+        if selectedID == id && enabled && cascade?.enabled != true {
             throw ProxyError("Сначала выберите другой сервер или выключите V2DPI")
+        }
+        if cascade?.serverIDs.contains(id) == true {
+            guard cascade?.enabled != true else { throw ProxyError("Сначала уберите сервер из списка автоматического переключения") }
+            cascade?.serverIDs.removeAll { $0 == id }
         }
         servers.removeAll { $0.id == id }
         if selectedID == id { selectedID = servers.first?.id }
@@ -50,7 +105,9 @@ struct ServerStore {
 
     private func load() throws -> ServerLibrary {
         if FileManager.default.fileExists(atPath: file.path) {
-            return try JSONDecoder().decode(ServerLibrary.self, from: Data(contentsOf: file))
+            var library = try JSONDecoder().decode(ServerLibrary.self, from: Data(contentsOf: file))
+            library.mergeDuplicateServers()
+            return library
         }
         // Only the application's own earlier formats are eligible for migration.
         let selection = directory.appendingPathComponent("selected-server.json")

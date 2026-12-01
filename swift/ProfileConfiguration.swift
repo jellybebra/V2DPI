@@ -29,10 +29,6 @@ struct ProfileConfiguration: Codable, Identifiable, Sendable {
         while names.contains(where: { $0.localizedCaseInsensitiveCompare("\(base) (\(number))") == .orderedSame }) { number += 1 }
         return "\(base) (\(number))"
     }
-    static func canonical(_ policy: PolicySnapshot) throws -> Data {
-        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
-        return try encoder.encode(policy)
-    }
 }
 
 indirect enum ConfigurationValue: Codable, Equatable, Sendable {
