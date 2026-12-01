@@ -647,9 +647,9 @@ final class ProxyModel: ObservableObject {
         }
     }
 
-    func removeServer(_ id: String) async throws {
+    func removeServer(_ id: String, source: String?) async throws {
         let enabled = state.enabled
-        try await changeServers { try $0.remove(id, enabled: enabled) }
+        try await changeServers { try $0.remove(id, source: source, enabled: enabled) }
     }
 
     func moveServer(_ id: String, to index: Int) async throws {
@@ -689,8 +689,9 @@ final class ProxyModel: ObservableObject {
         let nodes = try await ProxyServer.downloadSubscription(url)
         let connected = state.enabled
         update(await service.changeServers { try $0.replaceSubscription(url.absoluteString, nodes: nodes, connected: connected) })
-        refreshServers()
         if let message = state.error { throw ProxyError(message) }
+        apply(try ServerStore.shared.read())
+        notice = "Подписка обновлена. Серверов: \(nodes.count)"
     }
 
     func setAutoSwitch(_ enabled: Bool) async throws {

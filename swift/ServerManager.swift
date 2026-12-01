@@ -19,15 +19,22 @@ struct ServerManager: View {
     @State private var editing: ProxyServer?
     @State private var formOpen = false
     @State private var deleting: ProxyServer?
+    @State private var deletingSource: String?
     @State private var name = ""
     @State private var link = ""
     @State private var message: String?
     @State private var priorityOpen = false
     @State private var priorityDraft: [ProxyServer] = []
 
-    private var sources: [String] {
-        var seen = Set<String>()
-        return model.servers.compactMap(\.subscription).filter { seen.insert($0).inserted }
+    private var groups: [String?: [ProxyServer]] {
+        var groups: [String?: [ProxyServer]] = [:]
+        for server in model.servers {
+            groups[server.subscription, default: []].append(server)
+            for (source, _) in server.otherSubscriptionNames ?? [:] {
+                groups[source, default: []].append(server)
+            }
+        }
+        return groups
     }
 
     var body: some View {
@@ -41,9 +48,9 @@ struct ServerManager: View {
                 }
             }
             List {
-                let groups = Dictionary(grouping: model.servers, by: \.subscription)
-                if let manual = groups[nil] { serverRows(manual) }
-                ForEach(sources, id: \.self) { source in
+                let groups = self.groups
+                if let manual = groups[nil] { serverRows(manual, source: nil) }
+                ForEach(groups.keys.compactMap { $0 }.sorted(), id: \.self) { source in
                     let servers = groups[source] ?? []
                     let expanded = !collapsedSources.contains(source)
                     ServerGroupHeader(title: URL(string: source)?.host ?? "Подписка", expanded: expanded) {
@@ -57,7 +64,7 @@ struct ServerManager: View {
                             Image(systemName: "arrow.clockwise").frame(width: 26, height: 26)
                         }.accessibilityLabel("Обновить подписку").help("Обновить подписку").disabled(model.working).allowsHitTesting(!model.busy)
                     }.catalogRow()
-                    if expanded { serverRows(servers) }
+                    if expanded { serverRows(servers, source: source) }
                 }
                 FinderGroup(finder: finder, model: model, openSettings: openSearchSettings)
             }.catalogList()
@@ -123,17 +130,29 @@ struct ServerManager: View {
                 }
             }.disabled(model.busy).padding(16).frame(width: min(440, windowSize.width - 16), height: 320)
         }
-        .alert("Удалить сервер из V2DPI?", isPresented: Binding(get: { deleting != nil },
+        .alert(deletingSource == nil ? "Удалить ручной сервер?" : "Удалить сервер из подписки?", isPresented: Binding(get: { deleting != nil },
             set: { if !$0 { deleting = nil } }), presenting: deleting) { server in
-            Button("Удалить", role: .destructive) { perform { try await model.removeServer(server.id) } }
+            Button("Удалить", role: .destructive) { perform { try await model.removeServer(server.id, source: deletingSource) } }
             Button("Отмена", role: .cancel) {}
         } message: { server in Text(server.name) }
     }
 
-    private func serverRows(_ group: [ProxyServer]) -> some View {
-        ForEach(group) { server in
-            serverRow(server)
-                .catalogRow(nested: server.subscription != nil).disabled(model.working)
+    // A server can be visible in several groups in the same List.
+    private struct CatalogRow: Identifiable {
+        struct ID: Hashable {
+            let source: String?
+            let serverID: String
+        }
+
+        let source: String?
+        let server: ProxyServer
+        var id: ID { ID(source: source, serverID: server.id) }
+    }
+
+    private func serverRows(_ group: [ProxyServer], source: String?) -> some View {
+        ForEach(group.map { CatalogRow(source: source, server: $0) }) { row in
+            serverRow(row.server, source: source)
+                .catalogRow(nested: source != nil).disabled(model.working)
         }.onMove { offsets, destination in
             guard !model.busy, let from = offsets.first, offsets.count == 1 else { return }
             let target = destination > from ? destination - 1 : destination
@@ -142,9 +161,10 @@ struct ServerManager: View {
         }
     }
 
-    private func serverRow(_ server: ProxyServer) -> some View {
+    private func serverRow(_ server: ProxyServer, source: String?) -> some View {
         let selected = model.cascade.enabled ? model.activeReserveID == server.id : server.id == model.selectedServer?.id
-        return ManagementRow(name: server.name, selected: selected, detail: server.endpointLabel, isServer: true, select: model.cascade.enabled || selected ? nil : { model.choose(server) }) {
+        let title = source.flatMap { server.otherSubscriptionNames?[$0] } ?? server.name
+        return ManagementRow(name: title, selected: selected, detail: server.endpointLabel, isServer: true, select: model.cascade.enabled || selected ? nil : { model.choose(server) }) {
             if model.cascade.enabled, let index = model.priorityServers.firstIndex(where: { $0.id == server.id }) {
                 Text(index == 0 ? "Основной" : "Резерв \(index)")
                     .font(.caption).foregroundStyle(.secondary)
@@ -155,14 +175,19 @@ struct ServerManager: View {
             case .failure(let reason): Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).help(reason)
             case nil: EmptyView()
             }
-            Button { edit(server) } label: { Image(systemName: "square.and.pencil").frame(width: 24, height: 24) }
-                .buttonStyle(.borderless).help("Редактировать сервер")
-                .accessibilityLabel("Редактировать сервер \(server.name)")
+            if source == server.subscription {
+                Button { edit(server) } label: { Image(systemName: "square.and.pencil").frame(width: 24, height: 24) }
+                    .buttonStyle(.borderless).help("Редактировать сервер")
+                    .accessibilityLabel("Редактировать сервер \(server.name)")
+            }
             Menu {
                 Button("Удалить…", role: .destructive) {
-                    if selected && model.state.enabled && !model.cascade.enabled {
-                        message = "Сначала выберите другой сервер или выключите V2DPI"
-                    } else { deleting = server }
+                    if selected && model.state.enabled && !model.cascade.enabled && server.removingSource(source) == nil {
+                        model.notice = "Сначала выберите другой сервер или выключите V2DPI"
+                    } else {
+                        deletingSource = source
+                        deleting = server
+                    }
                 }
             } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -198,6 +223,7 @@ struct ServerManager: View {
 
     private func perform(_ action: @escaping () async throws -> Void) {
         message = nil
+        model.notice = nil
         Task {
             do { try await action() } catch { message = error.localizedDescription }
         }

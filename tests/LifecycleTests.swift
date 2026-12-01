@@ -216,6 +216,34 @@ struct LifecycleTests {
         try subscription.replaceSubscription(source, nodes: [alias, reserve, reserve], connected: false)
         precondition(subscription.servers.map(\.id) == [first.id, reserve.id])
         precondition(subscription.servers.map(\.subscription) == [nil, source])
+        precondition(subscription.servers[0].name == first.name)
+        precondition(subscription.servers[0].otherSubscriptionNames == [source: alias.name])
+
+        // Both feed entries already exist as manual servers, including the active one.
+        var overlap = savedRoute
+        try overlap.replaceSubscription(source, nodes: [alias, reserve], connected: true)
+        let reloaded = try JSONDecoder().decode(ServerLibrary.self, from: JSONEncoder().encode(overlap))
+        let route = try reloaded.connectionData()
+        let reloadedRoute = try JSONSerialization.jsonObject(with: route) as! NSDictionary
+        let originalRoute = try JSONSerialization.jsonObject(with: savedRoute.connectionData()) as! NSDictionary
+        precondition(reloadedRoute == originalRoute)
+        precondition(reloaded.servers.map(\.id) == [first.id, reserve.id])
+        precondition(reloaded.servers.allSatisfy { $0.subscription == nil && $0.otherSubscriptionNames?[source] != nil })
+        try overlap.replaceSubscription(source, nodes: [alias, reserve], connected: true)
+        precondition(overlap == reloaded)
+        try overlap.replaceSubscription(source, nodes: [reserve], connected: true)
+        precondition(overlap.selected == first)
+        precondition(overlap.servers[1].otherSubscriptionNames == [source: reserve.name])
+        try overlap.remove(reserve.id, source: source, enabled: true)
+        precondition(overlap == savedRoute)
+
+        let otherFeed = "https://example.com/other"
+        var shared = ServerLibrary()
+        try shared.replaceSubscription(source, nodes: [first], connected: false)
+        try shared.replaceSubscription(otherFeed, nodes: [alias], connected: true)
+        try shared.replaceSubscription(source, nodes: [reserve], connected: true)
+        precondition(shared.selectedID == first.id && shared.selected?.subscription == otherFeed)
+        precondition(shared.selected?.name == alias.name && shared.selected?.otherSubscriptionNames == nil)
         try subscription.setPriority([reserve.id, first.id])
         let refreshed = ProxyServer(id: "new-id", name: "Renamed", outbound: reserve.outbound)
         try subscription.replaceSubscription(source, nodes: [refreshed], connected: false)

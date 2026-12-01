@@ -6,6 +6,25 @@ struct ProxyServer: Identifiable, Codable, Equatable, Sendable {
     let outbound: Data
     var subscription: String?
 
+    // A shared endpoint keeps one ID for selection, probes and priority.
+    // Other feeds can give that same endpoint their own display name.
+    var otherSubscriptionNames: [String: String]?
+
+    func removingSource(_ source: String?) -> ProxyServer? {
+        var kept = self
+        if source == subscription {
+            guard let next = otherSubscriptionNames?.keys.min(),
+                  let title = otherSubscriptionNames?[next] else { return nil }
+            kept.subscription = next
+            kept.name = title
+            kept.otherSubscriptionNames?.removeValue(forKey: next)
+        } else if let source {
+            kept.otherSubscriptionNames?.removeValue(forKey: source)
+        }
+        if kept.otherSubscriptionNames?.isEmpty == true { kept.otherSubscriptionNames = nil }
+        return kept
+    }
+
     var endpointLabel: String? {
         guard let config = (try? JSONSerialization.jsonObject(with: outbound)) as? [String: Any],
               let settings = config["settings"] as? [String: Any] else { return nil }

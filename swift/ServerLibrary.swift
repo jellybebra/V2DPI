@@ -32,18 +32,27 @@ struct ServerLibrary: Codable, Equatable, Sendable {
     mutating func replaceSubscription(_ source: String, nodes: [ProxyServer], connected: Bool) throws {
         var incoming = Dictionary(nodes.compactMap { node in node.identity.map { ($0, node) } },
                                   uniquingKeysWith: { first, _ in first })
-        let existing = Set(servers.compactMap(\.identity))
         var updated: [ProxyServer] = []
         for old in servers {
-            guard old.subscription == source else { updated.append(old); continue }
             if let key = old.identity, let node = incoming.removeValue(forKey: key) {
-                updated.append(ProxyServer(id: old.id, name: node.name, outbound: node.outbound, subscription: source))
+                if old.subscription == source {
+                    updated.append(ProxyServer(id: old.id, name: node.name, outbound: node.outbound,
+                                               subscription: source, otherSubscriptionNames: old.otherSubscriptionNames))
+                } else {
+                    var shared = old
+                    var names = old.otherSubscriptionNames ?? [:]
+                    names[source] = node.name
+                    shared.otherSubscriptionNames = names
+                    updated.append(shared)
+                }
+            } else if let kept = old.removingSource(source) {
+                updated.append(kept)
             } else if connected && cascade?.enabled != true && old.id == selectedID {
                 throw ProxyError("Подписка больше не содержит активный сервер. Выберите другой сервер")
             }
         }
         for var node in nodes {
-            guard let key = node.identity, !existing.contains(key), incoming.removeValue(forKey: key) != nil else { continue }
+            guard let key = node.identity, incoming.removeValue(forKey: key) != nil else { continue }
             node.subscription = source
             updated.append(node)
         }
@@ -86,14 +95,26 @@ struct ServerLibrary: Codable, Equatable, Sendable {
             throw ProxyError("Такой сервер уже есть в списке")
         }
         if let index = servers.firstIndex(where: { $0.id == server.id }) {
+            let previous = servers[index]
             servers[index] = server
+            if previous.identity == server.identity {
+                servers[index].otherSubscriptionNames = previous.otherSubscriptionNames
+            } else if let shared = previous.removingSource(previous.subscription) {
+                servers.append(ProxyServer(id: UUID().uuidString, name: shared.name, outbound: shared.outbound,
+                                           subscription: shared.subscription, otherSubscriptionNames: shared.otherSubscriptionNames))
+            }
         } else {
             servers.append(server)
         }
         if select || selectedID == nil { selectedID = server.id }
     }
 
-    mutating func remove(_ id: String, enabled: Bool) throws {
+    mutating func remove(_ id: String, source: String? = nil, enabled: Bool) throws {
+        guard let index = servers.firstIndex(where: { $0.id == id }) else { return }
+        if let kept = servers[index].removingSource(source) {
+            servers[index] = kept
+            return
+        }
         if selectedID == id && enabled && cascade?.enabled != true {
             throw ProxyError("Сначала выберите другой сервер или выключите V2DPI")
         }

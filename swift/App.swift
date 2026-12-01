@@ -123,7 +123,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !event.isARepeat else { return true }
 
         if inPanel { showManagement(.servers) } else { navigation.page = .servers }
-        guard !model.busy else { return true }
         let clipboard = NSPasteboard.general
         guard let source = clipboard.string(forType: .URL) ?? clipboard.string(forType: .string) else {
             model.notice = "Скопируйте ссылку на подписку"
