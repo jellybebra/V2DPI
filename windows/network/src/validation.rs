@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn elevated_engines_only_accept_data_and_scoped_files() {
-        let original = crate::profile::builtin(Path::new("default.json")).unwrap();
+        let original = crate::profile::builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
         for (field, bad) in [
             ("lists", json!({"../config.txt":"bad"})),
             ("lists", json!({"CoM1.txt":"bad"})),
@@ -331,13 +331,7 @@ mod tests {
             p[field] = bad;
             assert!(parse(&p.to_string()).is_err(), "{field}");
         }
-        for name in [
-            "youtube-autocache.json",
-            "youtube-3ggl-direct.json",
-            "youtube-skip-local-caches.json",
-        ] {
-            let json = crate::builtin_profile(name).unwrap();
-            assert_eq!(parse(&json).unwrap()["youtubeStartupRetry"], true);
-        }
+        let json = crate::builtin_profile("youtube-3ggl-direct.json").unwrap();
+        assert_eq!(parse(&json).unwrap()["youtubeStartupRetry"], true);
     }
 }

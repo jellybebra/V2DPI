@@ -317,6 +317,40 @@ struct LifecycleTests {
         print("PASS: independent server catalog, migration, TLS/REALITY links, active deletion and persistence")
     }
 
+    static func checkRecommendedSelection() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("settings.json")
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("profiles/all-vless.json")
+        let document = try JSONDecoder().decode(EditableProfileConfiguration.self, from: Data(contentsOf: fixture))
+        let entry = RecommendedProfile(id: "all-vless", document: document)
+        let fake = try FakeHelper { command, _, fd in
+            FakeHelper.send(fd, policy: command == "policy" ? ["strategy": "general-exp", "entries": []] : nil)
+            return true
+        }
+        let service = ProxyService(settingsURL: url, clientFactory: { try HelperClient(path: fake.path, expectedUID: getuid()) })
+        let empty = await service.resume()
+        precondition(empty.selectedProfileID == nil)
+        let blocked = await service.setEnabled(true)
+        precondition(blocked.error == "Выберите профиль" && fake.commands.isEmpty)
+        let copy = await service.useRecommended(entry, copying: true)
+        precondition(copy.error == nil && copy.selectedProfileID == nil && copy.configurations.count == 1)
+        let restored = await ProxyService(settingsURL: url).resume()
+        precondition(restored.error == nil && restored.selectedProfileID == nil)
+        let selected = await service.useRecommended(entry, copying: false)
+        precondition(selected.error == nil && selected.selectedProfileID == entry.key && selected.configurations.count == 2)
+        var changed = document
+        changed.fastRetry.toggle()
+        let updated = await service.useRecommended(RecommendedProfile(id: entry.id, document: changed), copying: false)
+        precondition(updated.error == nil && updated.configurations.first(where: { $0.key == entry.key })?.fastRetry == changed.fastRetry)
+        precondition(updated.configurations.first(where: { $0.key != entry.key })?.fastRetry == document.fastRetry)
+        precondition(!fake.commands.contains("start"))
+        await service.shutdown()
+        fake.finish()
+        print("PASS: explicit recommended selection, updates, independent copies and empty selection after restart")
+    }
+
     static func checkNetworkProfiles() async throws {
         let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -686,6 +720,7 @@ struct LifecycleTests {
         _ = try policyClient.request("status")
         policyClient.disconnect(); policyHelper.finish()
         print("PASS: full policy IPC, large lists, Unicode search and session reuse")
+        try await checkRecommendedSelection()
         try await checkNetworkProfiles()
         try await checkNetworkProfileRollback()
         try await checkServerProbes()

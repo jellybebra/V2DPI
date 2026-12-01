@@ -252,10 +252,14 @@ impl Desktop {
             ComboBox::from_id_salt("connection-profile")
                 .width(ui.available_width())
                 .truncate()
-                .selected_text(&settings.current_profile().name)
+                .selected_text(
+                    settings
+                        .current_profile()
+                        .map_or("Выбрать профиль", |p| p.name.as_str()),
+                )
                 .show_ui(ui, |ui| {
-                    for p in &settings.profiles {
-                        ui.selectable_value(&mut key, p.key.clone(), &p.name);
+                    for (id, name) in self.model.profile_choices() {
+                        ui.selectable_value(&mut key, id, name);
                     }
                 });
             if key != settings.profile {
@@ -374,13 +378,61 @@ impl Desktop {
                 ui.label("Загрузка подписки…");
             });
         }
-        if count == 0 {
-            if !servers {
-                ui.weak("Нет профилей");
+        let mut indices: Vec<_> = (0..count).collect();
+        if !servers {
+            ui.horizontal(|ui| {
+                ui.strong("Рекомендуемые");
+                if ui
+                    .add_enabled(!self.model.checking_catalog(), Button::new("Обновить"))
+                    .clicked()
+                {
+                    self.model.refresh_catalog();
+                }
+                if let Some(message) = &self.model.catalog_status {
+                    ui.weak(message);
+                }
+            });
+            let mut choice = None;
+            let mut copy = None;
+            for entry in &self.model.catalog.profiles {
+                let key = entry.key();
+                let selected = self.model.settings.profile == key;
+                ui.horizontal(|ui| {
+                    let response = ui.selectable_label(selected, entry.name());
+                    if response.clicked()
+                        || (selected
+                            && !self.model.uses_latest(entry)
+                            && ui.button("Обновить профиль").clicked())
+                    {
+                        choice = Some(key.clone());
+                    }
+                    ui.menu_button("⋯", |ui| {
+                        if ui.button("Создать копию").clicked() {
+                            copy = Some(key);
+                            ui.close();
+                        }
+                    });
+                });
             }
+            if let Some(key) = choice {
+                self.model.choose_profile(&key, self.hwnd());
+            }
+            if let Some(key) = copy {
+                self.error = self.model.copy_recommended(&key).err().map(|e| (m, e));
+            }
+            indices.retain(|&i| {
+                !self
+                    .model
+                    .is_recommended(&self.model.settings.profiles[i].key)
+            });
+            if !indices.is_empty() {
+                ui.separator();
+                ui.strong("Мои профили");
+            }
+        }
+        if indices.is_empty() {
             return;
         }
-        let mut indices: Vec<_> = (0..count).collect();
         let settings = &self.model.settings;
         let active = if servers && settings.cascade.enabled {
             self.model
@@ -569,7 +621,7 @@ impl Desktop {
                         );
                         response.dnd_set_drag_payload(position);
                         if let Some(source) = row_response.dnd_hover_payload::<usize>() {
-                            if *source < count
+                            if *source < indices.len()
                                 && (!servers
                                     || self.model.settings.servers[indices[*source]].subscription
                                         == self.model.settings.servers[i].subscription)

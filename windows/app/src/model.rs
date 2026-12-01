@@ -7,11 +7,16 @@ use crate::{
 };
 use probes::Probes;
 pub use probes::{probe_worker, Probe};
+use std::sync::mpsc::{self, Receiver};
 use std::{env, net::TcpListener, path::PathBuf, sync::mpsc::TryRecvError};
+use v2dpi_update::catalog::{self, Catalog, Entry};
 use v2dpi_windows_network as network;
 
 pub struct Model {
     pub settings: Settings,
+    pub catalog: Catalog,
+    pub catalog_status: Option<String>,
+    catalog_request: Option<Receiver<Result<Catalog, String>>>,
     pub enabled: bool,
     pub busy: bool,
     pub checking: bool,
@@ -39,8 +44,12 @@ impl Model {
             .ok_or("Не найдена папка приложения")?
             .to_owned();
         let autostart = settings::autostart();
+        let catalog = catalog::local(&settings::directory().map_err(|e| e.to_string())?);
         Ok(Self {
             settings,
+            catalog,
+            catalog_status: None,
+            catalog_request: None,
             enabled: false,
             busy: false,
             checking: false,
@@ -201,7 +210,7 @@ impl Model {
 
     fn connect(&mut self, hwnd: isize) -> Result<(), String> {
         let uri = self.settings.route()?;
-        let profile = self.settings.current_profile();
+        let profile = self.settings.current_profile().ok_or("Выберите профиль")?;
         network::validate_profile(&profile.json)?;
         self.notice = None;
         self.connection = Some(connection::connect(
@@ -249,7 +258,7 @@ impl Model {
         }
         let c = self.connection.as_ref().ok_or("Подключение завершилось")?;
         let uri = next.route()?;
-        let config = &next.current_profile().json;
+        let config = &next.current_profile().ok_or("Выберите профиль")?.json;
         network::validate_profile(config)?;
         c.reconfigure(uri, config.clone(), next.port)?;
         self.candidate = Some(next);
@@ -282,8 +291,9 @@ impl Model {
         }
     }
     fn fast_retry(&self) -> bool {
-        serde_json::from_str::<serde_json::Value>(&self.settings.current_profile().json)
-            .ok()
+        self.settings
+            .current_profile()
+            .and_then(|p| serde_json::from_str::<serde_json::Value>(&p.json).ok())
             .and_then(|p| p["fastRetry"].as_bool())
             .unwrap_or(false)
     }
@@ -333,6 +343,31 @@ impl Model {
         self.remember_error(result);
     }
     pub fn poll(&mut self) {
+        if let Some(request) = &self.catalog_request {
+            match request.try_recv() {
+                Ok(Ok(new)) => {
+                    self.catalog_status = Some(
+                        if new.revision > self.catalog.revision {
+                            "Каталог обновлён"
+                        } else {
+                            "Каталог актуален"
+                        }
+                        .into(),
+                    );
+                    self.catalog = new;
+                    self.catalog_request = None;
+                }
+                Ok(Err(message)) => {
+                    self.catalog_status = Some(message);
+                    self.catalog_request = None;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.catalog_status = Some("Проверка прервана".into());
+                    self.catalog_request = None;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
         while let Some(c) = &self.connection {
             let event = match c.events.try_recv() {
                 Ok(event) => event,
@@ -492,19 +527,81 @@ impl Model {
         self.probes.forget(&removed.uri);
         Ok(())
     }
-    pub fn choose_profile(&mut self, key: &str, _hwnd: isize) {
-        if self.ready().is_err() || key == self.settings.profile {
+    pub fn checking_catalog(&self) -> bool {
+        self.catalog_request.is_some()
+    }
+
+    pub fn refresh_catalog(&mut self) {
+        if self.checking_catalog() {
             return;
         }
-        if !self.settings.profiles.iter().any(|p| p.key == key) {
+        let (sender, receiver) = mpsc::channel();
+        self.catalog_request = Some(receiver);
+        self.catalog_status = Some("Проверка…".into());
+        std::thread::spawn(move || {
+            let result = settings::directory()
+                .map_err(|e| e.to_string())
+                .and_then(|dir| catalog::refresh(&dir).map_err(|e| format!("{e:#}")));
+            let _ = sender.send(result);
+        });
+    }
+
+    pub fn is_recommended(&self, key: &str) -> bool {
+        self.catalog.profiles.iter().any(|entry| entry.key() == key)
+    }
+
+    pub fn profile_choices(&self) -> Vec<(String, String)> {
+        self.catalog
+            .profiles
+            .iter()
+            .map(|e| (e.key(), e.name().to_owned()))
+            .chain(
+                self.settings
+                    .profiles
+                    .iter()
+                    .filter(|p| !self.is_recommended(&p.key))
+                    .map(|p| (p.key.clone(), p.name.clone())),
+            )
+            .collect()
+    }
+
+    pub fn uses_latest(&self, entry: &Entry) -> bool {
+        self.settings
+            .current_profile()
+            .filter(|p| p.key == entry.key())
+            .is_some_and(|p| p.json == entry.document.to_string())
+    }
+
+    pub fn choose_profile(&mut self, key: &str, _hwnd: isize) {
+        if self.ready().is_err() {
             return;
         }
         let mut next = self.settings.clone();
+        if let Some(entry) = self.catalog.profiles.iter().find(|e| e.key() == key) {
+            if self.uses_latest(entry) {
+                return;
+            }
+            let json = entry.document.to_string();
+            if let Err(e) = network::check_profile(&json, &self.app_dir) {
+                self.notice = Some(e);
+                return;
+            }
+            let snapshot = settings::Profile {
+                key: key.into(),
+                name: entry.name().into(),
+                json,
+            };
+            next.profiles.retain(|p| p.key != key);
+            next.profiles.push(snapshot);
+        } else if key == self.settings.profile || !next.profiles.iter().any(|p| p.key == key) {
+            return;
+        }
         next.profile = key.into();
         self.notice = None;
         let result = self.apply(next);
         self.remember_error(result);
     }
+
     pub fn new_profile(&self) -> Result<(String, String), String> {
         self.ready()?;
         let mut draft = self.settings.clone();
@@ -534,6 +631,18 @@ impl Model {
         } else {
             self.persist(next)
         }
+    }
+    pub fn copy_recommended(&mut self, key: &str) -> Result<(), String> {
+        self.ready()?;
+        let entry = self
+            .catalog
+            .profiles
+            .iter()
+            .find(|e| e.key() == key)
+            .ok_or("Профиль не найден")?;
+        let mut next = self.settings.clone();
+        next.copy_document(entry.document.clone())?;
+        self.persist(next)
     }
     pub fn duplicate_profile(&mut self, key: &str) -> Result<(), String> {
         self.ready()?;

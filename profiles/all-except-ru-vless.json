@@ -1,5 +1,5 @@
 {
-  "name": "Всё, кроме РФ → VLESS",
+  "name": "Всё, кроме РФ",
   "fastRetry": true,
   "routing": {
     "rules": [

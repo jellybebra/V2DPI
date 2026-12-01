@@ -113,41 +113,61 @@ struct ProfileManager: View {
             HStack {
                 Text("Профили").font(.system(size: 25, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
-                if !model.state.configurations.isEmpty {
-                    Button("Добавить профиль", systemImage: "plus", action: addProfile).disabled(model.working)
+                Button("Добавить профиль", systemImage: "plus", action: addProfile).disabled(model.busy)
+            }
+            List {
+                HStack {
+                    Text("Рекомендуемые").font(.headline)
+                    Spacer()
+                    if model.catalogChecking { ProgressView().controlSize(.small) }
+                    Button("Обновить") { Task { await model.loadCatalog(refresh: true) } }
+                        .buttonStyle(.borderless).disabled(model.catalogChecking)
+                }.catalogRow()
+                if let status = model.catalogStatus {
+                    Text(status).font(.caption).foregroundStyle(.secondary).catalogRow()
                 }
-            }
-            if model.state.configurations.isEmpty {
-                ManagementEmptyState(title: "Нет профилей", symbol: "slider.horizontal.3", actionTitle: "Добавить профиль…", action: addProfile)
-                    .disabled(model.working)
-            } else {
-                List {
-                        ForEach(model.state.configurations) { config in
-                            let selected = config.key == model.state.selectedProfileID
-                            ManagementRow(name: config.name, selected: selected, select: selected ? nil : { model.selectConfiguration(config.key) }) {
-                                Button { editing = config } label: { Image(systemName: "square.and.pencil").frame(width: 24, height: 24) }
-                                    .buttonStyle(.borderless).help("Редактировать профиль")
-                                    .accessibilityLabel("Редактировать профиль \(config.name)")
-                                Menu {
-                                    Button("Создать копию") {
-                                        Task { _ = await model.createConfiguration(copying: config.key) }
-                                    }.disabled(model.busy)
-                                    Button("Переименовать…") { name = config.name; renaming = config }
-                                    Button("Удалить…", role: .destructive) { deleting = config }.disabled(selected)
-                                } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
-                                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                                    .accessibilityLabel("Действия с профилем \(config.name)")
-                            }
-                            .catalogRow()
+                ForEach(model.catalog.profiles) { entry in
+                    let selected = entry.key == model.state.selectedProfileID
+                    ManagementRow(name: entry.document.name, selected: selected, select: selected ? nil : { model.useRecommended(entry) }) {
+                        if selected, !entry.matches(model.state.configurations.first { $0.key == entry.key }) {
+                            Button("Обновить профиль") { model.useRecommended(entry) }.buttonStyle(.borderless)
                         }
-                        .onMove { offsets, destination in
-                            guard let from = offsets.first, offsets.count == 1 else { return }
-                            let key = model.state.configurations[from].key
-                            Task { await model.moveConfiguration(key, to: destination > from ? destination - 1 : destination) }
+                        Menu {
+                            Button("Создать копию") { model.useRecommended(entry, copying: true) }
+                        } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .accessibilityLabel("Действия с профилем " + entry.document.name)
+                    }.catalogRow().disabled(model.busy)
+                }
+                if !model.personalConfigurations.isEmpty {
+                    Text("Мои профили").font(.headline).catalogRow()
+                    ForEach(model.personalConfigurations) { config in
+                        let selected = config.key == model.state.selectedProfileID
+                        ManagementRow(name: config.name, selected: selected, select: selected ? nil : { model.selectConfiguration(config.key) }) {
+                            Button { editing = config } label: { Image(systemName: "square.and.pencil").frame(width: 24, height: 24) }
+                                .buttonStyle(.borderless).help("Редактировать профиль")
+                                .accessibilityLabel("Редактировать профиль \(config.name)")
+                            Menu {
+                                Button("Создать копию") {
+                                    Task { _ = await model.createConfiguration(copying: config.key) }
+                                }.disabled(model.busy)
+                                Button("Переименовать…") { name = config.name; renaming = config }
+                                Button("Удалить…", role: .destructive) { deleting = config }.disabled(selected)
+                            } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
+                                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                                .accessibilityLabel("Действия с профилем \(config.name)")
                         }
-                }.catalogList()
-                    .disabled(model.working)
-            }
+                        .catalogRow()
+                    }
+                    .onMove { offsets, destination in
+                        let personal = model.personalConfigurations
+                        guard let from = offsets.first, offsets.count == 1 else { return }
+                        let target = destination > from ? destination - 1 : destination
+                        guard personal.indices.contains(target), let index = model.state.configurations.firstIndex(where: { $0.key == personal[target].key }) else { return }
+                        Task { await model.moveConfiguration(personal[from].key, to: index) }
+                    }
+                }
+            }.catalogList().disabled(model.working)
             if let error = model.state.error { Text(error).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

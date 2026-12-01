@@ -20,8 +20,7 @@ mkdirSync(dist, { recursive: true });
 const sing = 'sing-box-1.14.3-windows-amd64';
 const flowseal = '2401b7a13837139b0265632464ba563dddbf80d8';
 const flowsealFolder = 'zapret-discord-youtube-' + flowseal;
-const profileNames = ['default', 'github-assets-vless', 'youtube-vless', 'youtube-short-window',
-  'youtube-autocache', 'youtube-skip-local-caches', 'youtube-3ggl-direct', 'all-except-ru-vless'];
+const profileNames = ['youtube-3ggl-direct', 'all-except-ru-vless', 'all-vless'];
 const target = 'x86_64-pc-windows-msvc';
 const digest = (path, algorithm) => createHash(algorithm).update(readFileSync(path)).digest('hex');
 
@@ -80,7 +79,7 @@ try {
     copyFileSync(join(root, 'profiles', file), join(profiles, file));
   }
   for (const file of payloads) copyFileSync(join(stage, flowsealFolder, 'bin', file), join(lists, file));
-  const defaults = JSON.parse(readFileSync(join(profiles, 'default.json'), 'utf8'));
+  const defaults = JSON.parse(readFileSync(join(root, 'windows/network/src/legacy-default.json'), 'utf8'));
   for (const [name, content] of Object.entries(defaults.lists)) {
     if (!/^[\w.-]+\.txt$/.test(name)) throw new Error('Invalid list filename: ' + name);
     writeFileSync(join(lists, name), content);

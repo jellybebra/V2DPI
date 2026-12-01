@@ -1,0 +1,42 @@
+name: Publish recommended profiles
+on:
+  push:
+    branches: [main]
+    paths: ['profiles/**', '.github/workflows/profiles.yml', 'scripts/sign-catalog.mjs']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: recommended-profiles-v1
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - run: cargo test --locked -p v2dpi-windows-network -p v2dpi-update
+      - run: cargo run --locked --quiet -p v2dpi-update -- catalog-bundled > catalog-payload.json
+      - name: Check revision and sign
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V2DPI_UPDATE_SIGNING_KEY: ${{ secrets.V2DPI_UPDATE_SIGNING_KEY }}
+        run: |
+          release=$(gh api graphql -F owner="${GITHUB_REPOSITORY%/*}" -F repo="${GITHUB_REPOSITORY#*/}" -f query='
+            query($owner: String!, $repo: String!) {
+              repository(owner: $owner, name: $repo) { release(tagName: "profiles-v1") { id } }
+            }' --jq '.data.repository.release.id // "absent"')
+          if [ "$release" != absent ]; then
+            gh release download profiles-v1 --pattern catalog.json --output previous.json
+          fi
+          node scripts/sign-catalog.mjs
+      - name: Publish catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f previous.json ]; then
+            gh release upload profiles-v1 catalog.json --clobber
+          else
+            gh release create profiles-v1 catalog.json --target "$(git rev-parse HEAD)" --prerelease --latest=false --title 'Каталог профилей' --notes 'Обновление из раздела «Рекомендуемые» в V2DPI.'
+          fi

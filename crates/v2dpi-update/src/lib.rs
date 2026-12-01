@@ -1,4 +1,6 @@
 //! Download signed GitHub release assets. Installation belongs to the native app.
+pub mod catalog;
+
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::{digest, signature};
@@ -153,7 +155,7 @@ fn fetch(
     let out = child.wait_with_output()?;
     if !out.status.success() {
         let status = String::from_utf8_lossy(&out.stderr);
-        if no_release_ok && out.status.code() == Some(22) && status == "404" {
+        if no_release_ok && status == "404" {
             return Ok(false);
         }
         bail!(
@@ -167,12 +169,15 @@ fn metadata(url: &str, optional: bool, stopping: Option<&AtomicBool>) -> Result<
     let mut bytes = Vec::new();
     Ok(fetch(url, &mut bytes, META_LIMIT, optional, stopping)?.then_some(bytes))
 }
-fn verify_manifest(data: &[u8], sig: &[u8], key: &str) -> Result<Manifest> {
+fn verify_signature(data: &[u8], sig: &[u8], key: &str) -> Result<()> {
     let key = STANDARD.decode(key.trim())?;
     let sig = STANDARD.decode(std::str::from_utf8(sig)?.trim())?;
     signature::UnparsedPublicKey::new(&signature::ED25519, key)
         .verify(data, &sig)
-        .map_err(|_| anyhow::anyhow!("Недействительная подпись обновления"))?;
+        .map_err(|_| anyhow::anyhow!("Недействительная подпись обновления"))
+}
+fn verify_manifest(data: &[u8], sig: &[u8], key: &str) -> Result<Manifest> {
+    verify_signature(data, sig, key)?;
     Ok(serde_json::from_slice(data)?)
 }
 fn manifest(
@@ -303,6 +308,14 @@ pub fn download_update(version: &str, dest: &Path, stopping: Option<&AtomicBool>
 pub fn run_cli() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
+        [cmd] if cmd == "catalog-bundled" => {
+            println!("{}", serde_json::to_string(&catalog::bundled())?);
+        }
+        [cmd, directory] if cmd == "catalog" || cmd == "catalog-refresh" => {
+            let directory = Path::new(directory);
+            let catalog = if cmd == "catalog-refresh" { catalog::refresh(directory)? } else { catalog::local(directory) };
+            println!("{}", serde_json::to_string(&catalog)?);
+        }
         [cmd] if cmd == "check" => {
             if let Some(v) = available_update(None)? {
                 println!("{v}");

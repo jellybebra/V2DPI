@@ -3,6 +3,7 @@ name: V2DPI release
 on:
   push:
     branches: [main]
+    paths-ignore: ['profiles/**']
   workflow_dispatch:
 
 permissions:

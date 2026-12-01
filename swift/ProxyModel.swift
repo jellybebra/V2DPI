@@ -49,7 +49,7 @@ actor ProxyService {
     private var running = false
     private var error: String?
     private var reconnectAfter = Date.distantPast
-    private let settingsURL: URL
+    let settingsURL: URL
 
     init(settingsURL: URL? = nil, profile: @escaping () throws -> Data = VLESSProfile.load,
          checkTunnel: @escaping () throws -> Void = ProxyService.checkTunnelConflict,
@@ -330,6 +330,9 @@ actor ProxyService {
     func setEnabled(_ enabled: Bool) -> ProxyState {
         error = nil
         do {
+            if enabled && selectedConfiguration == nil {
+                throw ProxyError("Выберите профиль")
+            }
             // Record user intent before cleanup: a failed stop must never re-enable us.
             settings.lastEnabled = enabled
             recoveryPending = false
@@ -388,7 +391,7 @@ actor ProxyService {
 
     private func migrateWiFiConfigurations() throws {
         guard settings.selectedProfileID == nil,
-              settings.defaultConfiguration != nil || !(settings.configurations ?? []).isEmpty else { return }
+              settings.defaultConfiguration != nil || (settings.configurations ?? []).contains(where: { $0.key.count == 64 && $0.key.allSatisfy(\.isHexDigit) }) else { return }
         let before = settings
         do {
             try connect(allowInstall: false)
@@ -437,6 +440,22 @@ actor ProxyService {
         }
         let config = original.copied(to: UUID().uuidString, name: ProfileConfiguration.copyName(original.name, among: (settings.configurations ?? []).map(\.name)))
         return storeConfiguration(config, refreshPolicy: false)
+    }
+
+    func useRecommended(_ entry: RecommendedProfile, copying: Bool) -> ProxyState {
+        do {
+            try connect(allowInstall: true)
+            let key = copying ? UUID().uuidString : entry.key
+            let blank = ProfileConfiguration(key: key, name: entry.document.name, fastRetry: false,
+                selection: StrategySelection(), policy: PolicySnapshot(strategy: "", entries: []))
+            var config = try entry.document.updating(blank)
+            if copying {
+                config.name = ProfileConfiguration.copyName(config.name, among: (settings.configurations ?? []).map(\.name))
+            }
+            let saved = storeConfiguration(config, refreshPolicy: true)
+            if copying || saved.error != nil || saved.selectedProfileID == key { return saved }
+            return selectConfiguration(key)
+        } catch { self.error = error.localizedDescription; return state() }
     }
 
     func selectConfiguration(_ key: String) -> ProxyState {
@@ -502,7 +521,7 @@ actor ProxyService {
             var updated = configuration
             updated.name = updated.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !updated.name.isEmpty && updated.name.count <= 100 else { throw ProxyError("Название профиля: от 1 до 100 символов") }
-            guard !(settings.configurations ?? []).contains(where: { $0.key != updated.key && $0.name.localizedCaseInsensitiveCompare(updated.name) == .orderedSame }) else { throw ProxyError("Профиль с таким названием уже существует") }
+            guard updated.key.hasPrefix("recommended:") || !(settings.configurations ?? []).contains(where: { $0.key != updated.key && $0.name.localizedCaseInsensitiveCompare(updated.name) == .orderedSame }) else { throw ProxyError("Профиль с таким названием уже существует") }
             guard updated.selection.networkProfiles?.isEmpty != false else { throw ProxyError("Профиль не должен содержать привязку к сети") }
             try NetworkRuleProfile.validate(updated.selection)
             if refreshPolicy {
@@ -515,7 +534,6 @@ actor ProxyService {
             if let index = configs.firstIndex(where: { $0.key == updated.key }) { configs[index] = updated }
             else { configs.append(updated) }
             settings.configurations = configs
-            if settings.selectedProfileID == nil { settings.selectedProfileID = updated.key }
             let changed = previous?.selection != updated.selection || previous?.fastRetry != updated.fastRetry
             if settings.selectedProfileID == updated.key && changed && wasEnabled {
                 activationAttempted = true
@@ -592,6 +610,39 @@ actor ProxyService {
 @MainActor
 final class ProxyModel: ObservableObject {
     let probes = ServerProbes()
+    @Published private(set) var catalog = RecommendedCatalog()
+    @Published private(set) var catalogChecking = false
+    @Published private(set) var catalogStatus: String?
+
+    var personalConfigurations: [ProfileConfiguration] {
+        let managed = Set(catalog.profiles.map(\.key))
+        return state.configurations.filter { !managed.contains($0.key) }
+    }
+
+    func loadCatalog(refresh: Bool) async {
+        guard !catalogChecking else { return }
+        catalogChecking = true
+        defer { catalogChecking = false }
+        let directory = service.settingsURL.deletingLastPathComponent()
+        do {
+            let loaded = try await Task.detached(priority: .utility) {
+                try RecommendedCatalog.load(directory: directory, refresh: refresh)
+            }.value
+            if refresh { catalogStatus = loaded.revision > catalog.revision ? "Каталог обновлён" : "Каталог актуален" }
+            catalog = loaded
+        } catch { catalogStatus = error.localizedDescription }
+    }
+
+    func useRecommended(_ entry: RecommendedProfile, copying: Bool = false) {
+        guard !busy else { return }
+        operation = .working
+        Task {
+            defer { operation = .idle }
+            if state.enabled && !copying { await probes.shutdown() }
+            update(await service.useRecommended(entry, copying: copying))
+        }
+    }
+
     @Published private(set) var state = ProxyState()
     enum Operation { case idle, working, importingSubscription, switchingServer, switchingProfile }
     @Published private(set) var operation = Operation.idle
@@ -761,11 +812,13 @@ final class ProxyModel: ObservableObject {
         update(await service.removeConfiguration(key)); operation = .idle
     }
 
-    private let service = ProxyService()
+    private let service: ProxyService
     private var monitor: Task<Void, Never>?
     private var wakeObserver: AnyCancellable?
 
-    init() {
+    init(service: ProxyService = ProxyService()) {
+        self.service = service
+        Task { await loadCatalog(refresh: false) }
         wakeObserver = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in await self?.service.networkDidWake() }

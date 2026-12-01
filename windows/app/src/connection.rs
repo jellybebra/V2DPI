@@ -506,7 +506,7 @@ mod tests {
             uri: ServerRoute::Single(
                 "vless://00000000-0000-4000-8000-000000000001@vpn.example:443?security=tls".into(),
             ),
-            profile: include_str!("../../../profiles/default.json").into(),
+            profile: include_str!("../../network/src/legacy-default.json").into(),
             port: 52000,
         };
         let update =

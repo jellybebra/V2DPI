@@ -1,5 +1,9 @@
-use anyhow::{bail, Context, Result};
-use serde_json::{json, Value};
+#[cfg(any(windows, test))]
+use anyhow::Context;
+use anyhow::{bail, Result};
+#[cfg(any(windows, test))]
+use serde_json::json;
+use serde_json::Value;
 use std::path::Path;
 
 pub(crate) fn builtin(path: &Path) -> Result<Value> {
@@ -9,19 +13,15 @@ pub(crate) fn builtin(path: &Path) -> Result<Value> {
         };
     }
     let data = match path.file_name().and_then(|s| s.to_str()) {
-        Some("youtube-autocache.json") => profile!("youtube-autocache"),
         Some("youtube-3ggl-direct.json") => profile!("youtube-3ggl-direct"),
-        Some("youtube-skip-local-caches.json") => profile!("youtube-skip-local-caches"),
-        Some("default.json") => profile!("default"),
-        Some("github-assets-vless.json") => profile!("github-assets-vless"),
-        Some("youtube-vless.json") => profile!("youtube-vless"),
-        Some("youtube-short-window.json") => profile!("youtube-short-window"),
+        Some("all-vless.json") => profile!("all-vless"),
         Some("all-except-ru-vless.json") => profile!("all-except-ru-vless"),
         _ => bail!("Этот профиль не поддерживается в Windows"),
     };
     Ok(serde_json::from_str(data)?)
 }
 
+#[cfg(any(windows, test))]
 pub(crate) fn sing_config(
     profile: &Value,
     xray_port: u16,
@@ -49,6 +49,7 @@ pub(crate) fn sing_config(
     }))
 }
 
+#[cfg(any(windows, test))]
 pub(crate) fn winws_args(profile: &Value, interface: u32) -> Result<Vec<String>> {
     let strategy = profile["dpiArguments"].as_array().context("dpiArguments")?;
     if strategy.is_empty()
@@ -79,14 +80,9 @@ mod tests {
     #[cfg(windows)]
     use std::path::PathBuf;
 
-    const PROFILES: [&str; 8] = [
-        "default.json",
-        "youtube-autocache.json",
+    const PROFILES: [&str; 3] = [
+        "all-vless.json",
         "youtube-3ggl-direct.json",
-        "youtube-skip-local-caches.json",
-        "github-assets-vless.json",
-        "youtube-short-window.json",
-        "youtube-vless.json",
         "all-except-ru-vless.json",
     ];
     #[test]
@@ -100,15 +96,14 @@ mod tests {
             assert_eq!(config["route"]["final"], profile["routing"]["final"]);
             assert_eq!(config["outbounds"][1]["server_port"], 49222);
             let args = winws_args(&profile, 17).unwrap();
-            assert_eq!(args.is_empty(), name == "all-except-ru-vless.json");
+            assert_eq!(args.is_empty(), name != "youtube-3ggl-direct.json");
             assert!(!args.join(" ").contains("[списки]"));
         }
-        assert!(builtin(Path::new("youtube-autocache.json")).is_ok());
     }
 
     #[test]
     fn managed_dns_port_respects_other_dial_options_and_explicit_ports() {
-        let mut policy = builtin(Path::new("default.json")).unwrap();
+        let mut policy = builtin(Path::new("all-vless.json")).unwrap();
         let server = &mut policy["dns"]["servers"][0];
         server["domain_resolver"] = json!("meta-vless");
         let config = sing_config(&policy, 49880, 49222, 49223).unwrap();
@@ -128,7 +123,7 @@ mod tests {
             let profile = crate::builtin_profile(name).unwrap();
             crate::check_profile(&profile, &package).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
-        let mut custom = builtin(Path::new("default.json")).unwrap();
+        let mut custom = builtin(Path::new("all-vless.json")).unwrap();
         custom["lists"]["custom.txt"] = json!("www.example.org\n");
         custom["dpiArguments"] = json!([
             "--filter-tcp=443",

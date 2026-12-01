@@ -64,37 +64,30 @@ pub struct Settings {
     pub enabled: bool,
 }
 
-// Keep a copy of the policy itself so upgrading the binaries does not silently
-// change a saved or duplicated configuration.
-fn default_profiles() -> Vec<Profile> {
-    macro_rules! catalog {
-        ($($name:literal),+) => { [$(
-            ($name, include_str!(concat!("../../../profiles/", $name)))
-        ),+] };
-    }
-    catalog!(
-        "default.json",
-        "github-assets-vless.json",
-        "youtube-vless.json",
-        "youtube-short-window.json",
-        "youtube-autocache.json",
-        "youtube-skip-local-caches.json",
-        "youtube-3ggl-direct.json",
-        "all-except-ru-vless.json"
-    )
-    .into_iter()
-    .map(|(key, json)| {
-        let value: Value = serde_json::from_str(json).expect("built-in profile JSON");
-        Profile {
-            key: key.into(),
-            name: value["name"]
-                .as_str()
-                .expect("built-in profile name")
-                .into(),
-            json: json.into(),
+// Older Windows settings stored only the selected filename. These snapshots are
+// private migration data and are never offered in the recommended catalog.
+fn legacy_profile(key: &str) -> Option<&'static str> {
+    match key {
+        "default.json" => Some(include_str!("../../network/src/legacy-default.json")),
+        "github-assets-vless.json" => {
+            Some(include_str!("../legacy-profiles/github-assets-vless.json"))
         }
-    })
-    .collect()
+        "youtube-vless.json" => Some(include_str!("../legacy-profiles/youtube-vless.json")),
+        "youtube-short-window.json" => {
+            Some(include_str!("../legacy-profiles/youtube-short-window.json"))
+        }
+        "youtube-autocache.json" => Some(include_str!("../legacy-profiles/youtube-autocache.json")),
+        "youtube-skip-local-caches.json" => Some(include_str!(
+            "../legacy-profiles/youtube-skip-local-caches.json"
+        )),
+        "youtube-3ggl-direct.json" => {
+            Some(include_str!("../../../profiles/youtube-3ggl-direct.json"))
+        }
+        "all-except-ru-vless.json" => {
+            Some(include_str!("../../../profiles/all-except-ru-vless.json"))
+        }
+        _ => None,
+    }
 }
 
 impl Default for Settings {
@@ -107,8 +100,8 @@ impl Default for Settings {
             selected: None,
             cascade: Cascade::default(),
             finder: Default::default(),
-            profile: "default.json".into(),
-            profiles: default_profiles(),
+            profile: String::new(),
+            profiles: Vec::new(),
             port: 49956,
             enabled: false,
         }
@@ -229,11 +222,10 @@ impl Settings {
         if state.selected.is_none_or(|i| i >= state.servers.len()) {
             state.selected = (!state.servers.is_empty()).then_some(0);
         }
-        if state.profiles.is_empty() {
-            state.profiles = default_profiles();
-        }
-        if !state.profiles.iter().any(|p| p.key == state.profile) {
-            state.profile.clone_from(&state.profiles[0].key);
+        state.migrate_catalog();
+        if state.current_profile().is_none() {
+            state.profile.clear();
+            state.enabled = false;
         }
         if state.port < 1024 {
             state.port = 49956;
@@ -266,11 +258,43 @@ impl Settings {
         }
     }
 
-    pub fn current_profile(&self) -> &Profile {
-        self.profiles
-            .iter()
-            .find(|p| p.key == self.profile)
-            .unwrap_or(&self.profiles[0])
+    pub fn current_profile(&self) -> Option<&Profile> {
+        self.profiles.iter().find(|p| p.key == self.profile)
+    }
+
+    fn migrate_catalog(&mut self) {
+        if self.profiles.is_empty() {
+            if let Some(json) = legacy_profile(&self.profile) {
+                let value: Value = serde_json::from_str(json).expect("legacy profile");
+                self.profiles.push(Profile {
+                    key: self.profile.clone(),
+                    name: value["name"].as_str().expect("legacy profile name").into(),
+                    json: json.into(),
+                });
+            }
+        }
+        // Built-ins could be edited in place. Keep active and modified snapshots.
+        self.profiles.retain(|p| {
+            if p.key == self.profile {
+                return true;
+            }
+            let Some(original) = legacy_profile(&p.key) else {
+                return true;
+            };
+            if p.json.lines().eq(original.lines()) {
+                return false;
+            }
+            let old_name = match p.key.as_str() {
+                "youtube-3ggl-direct.json" => {
+                    "githubassets → VLESS — YouTube без местных кэшей, кроме 3ggl (DNS и TCP)"
+                }
+                "all-except-ru-vless.json" => "Всё, кроме РФ → VLESS",
+                _ => return true,
+            };
+            let mut template: Value = serde_json::from_str(original).expect("legacy profile");
+            template["name"] = old_name.into();
+            serde_json::from_str::<Value>(&p.json).ok().as_ref() != Some(&template)
+        });
     }
 
     fn unique_name(&self, base: &str, copy: bool) -> String {
@@ -299,8 +323,9 @@ impl Settings {
     }
 
     pub fn new_profile(&mut self) -> Result<String, String> {
-        let mut value: Value = serde_json::from_str(include_str!("../../../profiles/default.json"))
-            .map_err(|e| e.to_string())?;
+        let mut value: Value =
+            serde_json::from_str(include_str!("../../network/src/legacy-default.json"))
+                .map_err(|e| e.to_string())?;
         value["name"] = self.unique_name("Новый профиль", false).into();
         self.save_profile(None, &value.to_string())
     }
@@ -311,8 +336,13 @@ impl Settings {
             .iter()
             .find(|p| p.key == key)
             .ok_or("Профиль не найден")?;
-        let mut value: Value = serde_json::from_str(&src.json).map_err(|e| e.to_string())?;
-        value["name"] = self.unique_name(&src.name, true).into();
+        let value: Value = serde_json::from_str(&src.json).map_err(|e| e.to_string())?;
+        self.copy_document(value)
+    }
+
+    pub fn copy_document(&mut self, mut value: Value) -> Result<String, String> {
+        let name = value["name"].as_str().ok_or("Укажите имя")?;
+        value["name"] = self.unique_name(name, true).into();
         self.store_snapshot(None, value)
     }
 
@@ -542,17 +572,23 @@ mod tests {
     }
 
     #[test]
-    fn earlier_windows_settings_keep_the_server_and_selected_policy() {
+    fn legacy_filename_keeps_the_selected_policy_without_seeding_the_catalog() {
         let data = br#"{"servers":[{"name":"test","uri":"vless://fixture"}],"selected":0,"profile":"youtube-vless.json"}"#;
         let settings = Settings::from_data(data).unwrap();
         assert_eq!(settings.selected, Some(0));
         assert_eq!(settings.servers[0].name, "test");
         assert_eq!(
-            settings.current_profile().name,
+            settings.current_profile().unwrap().name,
             "githubassets → VLESS — YouTube VLESS"
         );
-        assert_eq!(settings.profiles.len(), 8);
-        assert_eq!(settings.port, 49956);
+        assert_eq!(settings.profiles.len(), 1);
+    }
+
+    #[test]
+    fn new_install_starts_without_a_profile() {
+        let settings = Settings::from_data(b"{}").unwrap();
+        assert!(settings.profiles.is_empty());
+        assert!(settings.current_profile().is_none());
         assert!(!settings.enabled);
     }
 
@@ -573,27 +609,29 @@ mod tests {
     #[test]
     fn profile_copies_are_independent_and_survive_restart() {
         let mut settings = Settings::default();
-        let id = settings.duplicate_profile("default.json").unwrap();
+        let original = settings.new_profile().unwrap();
+        settings.profile.clone_from(&original);
+        let id = settings.duplicate_profile(&original).unwrap();
         let mut value: Value =
             serde_json::from_str(&settings.profiles.last().unwrap().json).unwrap();
-        assert_eq!(value["name"], "По умолчанию (2)");
+        assert_eq!(value["name"], "Новый профиль (2)");
         value["name"] = "Для работы".into();
         value["fastRetry"] = true.into();
         settings
             .save_profile(Some(&id), &value.to_string())
             .unwrap();
-        assert_eq!(settings.current_profile().name, "По умолчанию");
+        assert_eq!(settings.current_profile().unwrap().name, "Новый профиль");
         assert!(settings.save_profile(None, &value.to_string()).is_err());
-        assert!(settings.remove_profile("default.json").is_err());
+        assert!(settings.remove_profile(&original).is_err());
         settings.profile = id;
         settings.port = 49163;
         settings.enabled = true;
         let restored = Settings::from_data(&serde_json::to_vec(&settings).unwrap()).unwrap();
-        assert_eq!(restored.current_profile().name, "Для работы");
+        assert_eq!(restored.current_profile().unwrap().name, "Для работы");
         assert_eq!(restored.port, 49163);
         assert!(restored.enabled);
         assert_eq!(
-            serde_json::from_str::<Value>(&restored.current_profile().json).unwrap(),
+            serde_json::from_str::<Value>(&restored.current_profile().unwrap().json).unwrap(),
             value
         );
     }
@@ -609,15 +647,15 @@ mod tests {
     #[test]
     fn catalog_snapshots_can_be_copied_and_renamed_independently_of_engine_support() {
         let mut settings = Settings::default();
-        let copy = settings
-            .duplicate_profile("youtube-autocache.json")
-            .unwrap();
-        settings.rename_profile(&copy, "Копия автокэша").unwrap();
+        let json = include_str!("../../../profiles/youtube-3ggl-direct.json");
+        let key = settings.save_profile(None, json).unwrap();
+        let copy = settings.duplicate_profile(&key).unwrap();
+        settings.rename_profile(&copy, "Копия 3ggl").unwrap();
         let p = settings.profiles.iter().find(|p| p.key == copy).unwrap();
         let value: Value = serde_json::from_str(&p.json).unwrap();
         assert_eq!(value["name"], p.name);
         assert_eq!(value["youtubeStartupRetry"], true);
         settings.remove_profile(&copy).unwrap();
-        assert_eq!(settings.profiles.len(), 8);
+        assert_eq!(settings.profiles.len(), 1);
     }
 }

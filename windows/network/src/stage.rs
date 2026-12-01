@@ -43,7 +43,7 @@ impl Stage {
         let stage = Self(dir);
         let dest = stage.path().join("lists");
         fs::create_dir(&dest)?;
-        let defaults = crate::profile::builtin(Path::new("default.json"))?;
+        let defaults = serde_json::from_str::<Value>(include_str!("legacy-default.json"))?;
         let custom = policy["lists"].as_object().context("lists")?;
         for arg in policy["dpiArguments"].as_array().context("dpiArguments")? {
             let Some((_, name)) = arg.as_str().and_then(|s| s.split_once("[списки]/")) else {

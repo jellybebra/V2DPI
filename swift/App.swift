@@ -195,7 +195,7 @@ struct ProxyPanel: View {
                     .labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(model.working).allowsHitTesting(!model.busy)
                     .accessibilityLabel(model.state.enabled ? "Выключить прокси" : "Включить прокси")
             }
-            if !model.state.configurations.isEmpty {
+            if !model.state.configurations.isEmpty || !model.catalog.profiles.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Профиль").font(.caption).foregroundStyle(.secondary)
                     ProfileMenu(model: model)
@@ -321,9 +321,14 @@ private struct ProfileMenu: View {
         let name = model.state.configurations.first { $0.key == model.state.selectedProfileID }?.name ?? "Выбрать профиль"
         SelectionMenu(title: "Профиль", name: name, switching: model.operation == .switchingProfile) {
             Picker("Профиль", selection: Binding(get: { model.state.selectedProfileID },
-                set: { if let key = $0 { model.selectConfiguration(key) } })) {
+                set: { key in
+                    guard let key else { return }
+                    if let entry = model.catalog.profiles.first(where: { $0.key == key }) { model.useRecommended(entry) }
+                    else { model.selectConfiguration(key) }
+                })) {
                 if model.state.selectedProfileID == nil { Text("Выбрать профиль").tag(String?.none) }
-                ForEach(model.state.configurations) { Text($0.name).tag(Optional($0.key)) }
+                ForEach(model.catalog.profiles) { Text($0.document.name).tag(Optional($0.key)) }
+                ForEach(model.personalConfigurations) { Text($0.name).tag(Optional($0.key)) }
             }.pickerStyle(.inline).labelsHidden()
         }.disabled(model.working).allowsHitTesting(!model.busy)
     }

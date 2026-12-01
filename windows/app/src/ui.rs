@@ -300,20 +300,24 @@ impl Desktop {
                 }
             });
         });
-        if !self.model.settings.profiles.is_empty() {
+        {
             ui.add_space(10.);
             selection_caption(ui, "Профиль", self.model.switching_profile());
             ui.add_enabled_ui(!self.model.show_busy(), |ui| {
                 lock_during_switch(ui, self.model.busy);
-                let selected = &self.model.settings.current_profile().name;
-                let picker = selection_button(ui, "Профиль", selected);
+                let selected = self
+                    .model
+                    .settings
+                    .current_profile()
+                    .map_or("Выбрать профиль", |p| p.name.as_str())
+                    .to_owned();
+                let picker = selection_button(ui, "Профиль", &selected);
                 if picker.clicked() {
                     let items = self
                         .model
-                        .settings
-                        .profiles
-                        .iter()
-                        .map(|p| (Choice::Profile(p.key.clone()), p.name.clone()))
+                        .profile_choices()
+                        .into_iter()
+                        .map(|(key, name)| (Choice::Profile(key), name))
                         .collect();
                     if let Err(err) = self.tray.show_choices(
                         picker.rect,

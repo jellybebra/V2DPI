@@ -68,7 +68,7 @@ struct CustomPolicyConfiguration: Codable, Equatable, Sendable {
     var lists: [String: String]
 }
 
-struct EditableProfileConfiguration: Codable {
+struct EditableProfileConfiguration: Codable, Equatable, Sendable {
     var youtubeStartupRetry: Bool? = nil
     var name: String
     var fastRetry: Bool
@@ -118,5 +118,37 @@ struct EditableProfileConfiguration: Codable {
     func text() throws -> String {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         return String(decoding: try encoder.encode(self), as: UTF8.self)
+    }
+}
+
+struct RecommendedProfile: Decodable, Identifiable, Sendable {
+    let id: String
+    let document: EditableProfileConfiguration
+    var key: String { "recommended:" + id }
+
+    func matches(_ saved: ProfileConfiguration?) -> Bool {
+        guard let saved, saved.key == key else { return false }
+        return (try? EditableProfileConfiguration(saved)) == document
+    }
+}
+
+struct RecommendedCatalog: Decodable, Sendable {
+    var revision: UInt64 = 0
+    var profiles: [RecommendedProfile] = []
+
+    static func load(directory: URL, refresh: Bool) throws -> Self {
+        let process = Process(), output = Pipe(), errors = Pipe()
+        process.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/v2dpi-update")
+        process.arguments = [refresh ? "catalog-refresh" : "catalog", directory.path]
+        process.standardOutput = output
+        process.standardError = errors
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            throw ProxyError(message.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return try JSONDecoder().decode(Self.self, from: data)
     }
 }
