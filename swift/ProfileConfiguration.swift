@@ -127,8 +127,11 @@ struct RecommendedProfile: Decodable, Identifiable, Sendable {
     var key: String { "recommended:" + id }
 
     func matches(_ saved: ProfileConfiguration?) -> Bool {
-        guard let saved, saved.key == key else { return false }
-        return (try? EditableProfileConfiguration(saved)) == document
+        guard let saved, saved.key == key, var installed = try? EditableProfileConfiguration(saved),
+              (installed.youtubeStartupRetry == true) == (document.youtubeStartupRetry == true) else { return false }
+        // Storage omits the optional flag when it is false.
+        installed.youtubeStartupRetry = document.youtubeStartupRetry
+        return installed == document
     }
 }
 
@@ -136,10 +139,24 @@ struct RecommendedCatalog: Decodable, Sendable {
     var revision: UInt64 = 0
     var profiles: [RecommendedProfile] = []
 
-    static func load(directory: URL, refresh: Bool) throws -> Self {
+    func update(for selected: ProfileConfiguration?) -> RecommendedProfile? {
+        guard let selected, let entry = profiles.first(where: { $0.key == selected.key }),
+              !entry.matches(selected) else { return nil }
+        return entry
+    }
+
+    static func load(directory: URL, applyingUpdate: Bool = false) throws -> Self {
+        try run(applyingUpdate ? "catalog-apply" : "catalog", directory: directory)
+    }
+
+    static func checkForUpdate(directory: URL) throws -> Bool {
+        try run("catalog-check", directory: directory)
+    }
+
+    private static func run<T: Decodable>(_ command: String, directory: URL) throws -> T {
         let process = Process(), output = Pipe(), errors = Pipe()
         process.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/v2dpi-update")
-        process.arguments = [refresh ? "catalog-refresh" : "catalog", directory.path]
+        process.arguments = [command, directory.path]
         process.standardOutput = output
         process.standardError = errors
         try process.run()
@@ -149,6 +166,6 @@ struct RecommendedCatalog: Decodable, Sendable {
             let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             throw ProxyError(message.trimmingCharacters(in: .whitespacesAndNewlines))
         }
-        return try JSONDecoder().decode(Self.self, from: data)
+        return try JSONDecoder().decode(T.self, from: data)
     }
 }

@@ -186,9 +186,16 @@ final class ManagementDesktop {
         var update: [String: Any] = ["version": updates.installedVersion ?? "", "status": updateStatus,
                                      "available": updates.availableVersion != nil,
                                      "busy": updates.downloading || updates.checkStatus == .checking]
-        if case let .receiving(received, total) = updates.progress {
+        update["nextVersion"] = updates.availableVersion
+        switch updates.progress {
+        case let .receiving(received, total):
+            update["phase"] = "download"
             update["received"] = received
             update["total"] = total
+        case .preparing: update["phase"] = "download"
+        case .verifying: update["phase"] = "verify"
+        case .installing: update["phase"] = "install"
+        case nil: break
         }
         let servers = model.servers.map { server -> [String: Any] in
             var row: [String: Any] = ["id": server.id, "name": server.name, "address": server.endpointLabel ?? ""]
@@ -229,6 +236,8 @@ final class ManagementDesktop {
             "connectionReport": true,
             "port": model.state.port, "autostart": loginStatus == .enabled || loginStatus == .requiresApproval,
             "servers": servers, "profiles": profiles, "finder": finderState,
+            "catalogUpdate": ["available": model.catalogUpdateAvailable, "busy": model.catalogChecking,
+                              "error": model.catalogError as Any],
             "refreshingGroup": model.refreshingSubscription.map(identifier) as Any,
             "refreshedUntil": Dictionary(uniqueKeysWithValues: model.subscriptionChecksUntil.map {
                 (identifier($0.key), Int64($0.value.timeIntervalSince1970 * 1000))
@@ -306,7 +315,8 @@ final class ManagementDesktop {
             finder.start()
             if !finder.running, !finder.message.isEmpty { throw ProxyError(finder.message) }
         case "stopFinder": finder.stop()
-        case "refreshProfiles": await model.loadCatalog(refresh: true)
+        case "checkProfiles": model.checkCatalogUpdates()
+        case "refreshProfiles": await model.applyCatalogUpdate()
         case "check":
             model.probes.checkAll(model.servers)
         default:

@@ -4,11 +4,13 @@ const cities = [
   ["Амстердам", "ams", "Нидерланды", 32], ["Хельсинки", "hel", "Финляндия", 24],
   ["Франкфурт", "fra", "Германия", 46], ["Стокгольм", "sto", "Швеция", 38],
 ] as const
+const previewRelease = "0.1.1"
 
 let options: FinderOptions = {sourceText:"https://example.com/sub", countries:"", requireUdp:true, continuous:true, speedTest:false, publish:false, worker:"", readToken:"", writeToken:"", r2:false}
 export function previewFinderOptions() { return {...options} }
 export function createPreview(): Snapshot {
   const theme = localStorage.getItem("preview-theme")
+  const updated = localStorage.getItem("preview-app-version") === previewRelease
   return {
     theme: theme === "light" || theme === "dark" ? theme : "system",
     hideOnStartup: localStorage.getItem("preview-hide-on-startup") !== "false", connectionReport: true,
@@ -19,8 +21,11 @@ export function createPreview(): Snapshot {
       { id: "full", name: "Всё", detail: "Весь публичный трафик через выбранный сервер", recommended: true },
       { id: "personal", name: "Рабочий", detail: "Личный профиль" },
     ],
+    catalogUpdate: { available: true, busy: false },
     selectedProfile: "split", selectedServer: "ams", auto: false, enabled: true, busy: false,
-    port: 49956, autostart: false, checking: false, update:{version:"0.1.0",available:false,busy:false,status:""}, finder: { running: false, phase: "", tested: 0, candidates: 0, found: 0 },
+    port: 49956, autostart: false, checking: false,
+    update: { version: updated ? previewRelease : "0.1.0", nextVersion: updated ? null : previewRelease, available: !updated, busy: false, status: "" },
+    finder: { running: false, phase: "", tested: 0, candidates: 0, found: 0 },
   }
 }
 
@@ -82,7 +87,11 @@ export function previewAction(current: Snapshot, action: Action): Snapshot {
       s.refreshedUntil = { ...s.refreshedUntil, [action.id]: Date.now() + 2000 }
       break
     case "checkUpdate": if(s.update)s.update.status="Предпросмотр использует тестовую версию";break
-    case "installUpdate": throw Error("Установка доступна в основном приложении")
+    case "installUpdate":
+      if (s.update?.available && !s.update.busy) {
+        s.update = { ...s.update, phase: "download", busy: true, received: 0, total: 32 * 1048576 }
+      }
+      break
     case "copyFound": case "copySubscription": throw Error("В предпросмотре нет рабочей ссылки")
     case "saveFinderOptions": options={...action.options};s.finder.hasSources=!!options.sourceText.trim();break
     case "saveProfile": {
@@ -133,7 +142,18 @@ export function previewAction(current: Snapshot, action: Action): Snapshot {
     case "check":
       s.notice = "Показаны тестовые значения задержки"
       break
-    case "refreshProfiles": s.notice = "Показан тестовый каталог"; break
+    case "refreshProfiles": {
+      if (s.catalogUpdate?.available) {
+        const updated = s.profiles.find(p => p.id === "split" && p.recommended)
+        if (updated) {
+          const document = JSON.parse(updated.document ?? getPreviewProfileDocument(updated.name))
+          document.fastRetry = true
+          updated.document = JSON.stringify(document, null, 2)
+        }
+        s.catalogUpdate.available = false
+      }
+      break
+    }
     case "copyProfile": {
       const original = s.profiles.find(p => p.id === action.id)
       if (original) {
@@ -160,6 +180,18 @@ export function previewAction(current: Snapshot, action: Action): Snapshot {
     case "openNative": throw Error("Системное окно доступно при запуске из меню V2DPI")
   }
   return s
+}
+
+export function advancePreviewUpdate(s: Snapshot): Snapshot {
+  const update = s.update
+  if (!update?.phase) return s
+  if (update.phase === "download" && update.received != null && update.total) {
+    const received = Math.min(update.total, update.received + 4 * 1048576)
+    return { ...s, update: { ...update, received, phase: received === update.total ? "verify" : "download" } }
+  }
+  if (update.phase === "verify") return { ...s, update: { ...update, phase: "install" } }
+  localStorage.setItem("preview-app-version", previewRelease)
+  return { ...s, update: { version: previewRelease, status: "", available: false, busy: false } }
 }
 
 export function getPreviewProfileDocument(name: string) {

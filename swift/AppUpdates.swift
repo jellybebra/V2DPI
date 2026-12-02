@@ -121,7 +121,7 @@ private final class UpdateJob: @unchecked Sendable {
 }
 
 enum DownloadProgress: Equatable, Sendable {
-    case preparing, receiving(Int64, Int64), verifying
+    case preparing, receiving(Int64, Int64), verifying, installing
 
     init?(line: String) {
         let fields = line.split(separator: " ")
@@ -141,6 +141,7 @@ enum DownloadProgress: Equatable, Sendable {
         case .preparing: return "Подготовка загрузки…"
         case .receiving: return "Загрузка \(percent ?? 0) %"
         case .verifying: return "Проверка пакета…"
+        case .installing: return "Установка обновления…"
         }
     }
 }
@@ -176,7 +177,7 @@ final class AppUpdates: ObservableObject {
 
     // A scheduled check reads signed release metadata only.
     func check() {
-        guard checking == nil, download == nil, !stopping else { return }
+        guard checking == nil, !downloading, !stopping else { return }
         let updater = app.appendingPathComponent("Contents/MacOS/v2dpi-update")
         let job = UpdateJob()
         checking = job
@@ -197,7 +198,7 @@ final class AppUpdates: ObservableObject {
     }
 
     func activate() {
-        guard let version = availableVersion, download == nil, !stopping else { return }
+        guard let version = availableVersion, !downloading, !stopping else { return }
         checking?.cancel()
         checking = nil
         checkStatus = .finished
@@ -229,6 +230,7 @@ final class AppUpdates: ObservableObject {
         case .success(let staged):
             guard !stopping else { staged.discard(); return }
             do {
+                progress = .installing
                 try staged.install(over: app)
                 do { try relaunchAfterExit() }
                 catch {

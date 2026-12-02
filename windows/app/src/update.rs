@@ -98,8 +98,7 @@ impl Updater {
         });
     }
 
-    // The tray and Settings buttons are the only callers that can start a
-    // package download. Startup, the timer and normal exit only see metadata.
+    // Only an explicit install action downloads the package.
     pub fn download(&mut self) {
         if self.working() || self.stopping.load(Ordering::Acquire) {
             return;

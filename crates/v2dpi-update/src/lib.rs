@@ -388,9 +388,18 @@ pub fn run_cli() -> Result<()> {
         [cmd] if cmd == "catalog-bundled" => {
             println!("{}", serde_json::to_string(&catalog::bundled())?);
         }
-        [cmd, directory] if cmd == "catalog" || cmd == "catalog-refresh" => {
+        [cmd, directory] if cmd == "catalog-check" => {
+            println!("{}", catalog::check(Path::new(directory))?);
+        }
+        [cmd, directory] if cmd == "catalog" || cmd == "catalog-refresh" || cmd == "catalog-apply" => {
             let directory = Path::new(directory);
-            let catalog = if cmd == "catalog-refresh" { catalog::refresh(directory)? } else { catalog::local(directory) };
+            let catalog = if cmd == "catalog-apply" {
+                catalog::apply_checked(directory)?
+            } else if cmd == "catalog-refresh" {
+                catalog::refresh(directory)?
+            } else {
+                catalog::local(directory)
+            };
             println!("{}", serde_json::to_string(&catalog)?);
         }
         [cmd] if cmd == "check" => {

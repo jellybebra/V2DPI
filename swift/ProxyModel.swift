@@ -451,6 +451,11 @@ actor ProxyService {
         return storeConfiguration(config, refreshPolicy: false)
     }
 
+    func applySelectedRecommendation(from catalog: RecommendedCatalog) -> ProxyState {
+        guard let entry = catalog.update(for: selectedConfiguration) else { return state() }
+        return useRecommended(entry, copying: false)
+    }
+
     func useRecommended(_ entry: RecommendedProfile, copying: Bool) -> ProxyState {
         do {
             let key = copying ? UUID().uuidString : entry.key
@@ -667,25 +672,58 @@ final class ProxyModel: ObservableObject {
     let probes = ServerProbes()
     @Published private(set) var catalog = RecommendedCatalog()
     @Published private(set) var catalogChecking = false
-    @Published private(set) var catalogStatus: String?
+    @Published private var pendingCatalog = false
+    @Published private(set) var catalogError: String?
+
+    private var selectedRecommendationUpdate: RecommendedProfile? {
+        catalog.update(for: state.configurations.first { $0.key == state.selectedProfileID })
+    }
+
+    var catalogUpdateAvailable: Bool { pendingCatalog || selectedRecommendationUpdate != nil }
 
     var personalConfigurations: [ProfileConfiguration] {
         let managed = Set(catalog.profiles.map(\.key))
         return state.configurations.filter { !managed.contains($0.key) }
     }
 
-    func loadCatalog(refresh: Bool) async {
+    func checkCatalogUpdates() {
         guard !catalogChecking else { return }
         catalogChecking = true
-        defer { catalogChecking = false }
+        pendingCatalog = false
+        catalogError = nil
         let directory = service.settingsURL.deletingLastPathComponent()
+        Task {
+            defer { catalogChecking = false }
+            do {
+                pendingCatalog = try await Task.detached(priority: .utility) {
+                    try RecommendedCatalog.checkForUpdate(directory: directory)
+                }.value
+            } catch { catalogError = error.localizedDescription }
+        }
+    }
+
+    private func loadCatalog(applyingUpdate: Bool) async throws {
+        let directory = service.settingsURL.deletingLastPathComponent()
+        let loaded = try await Task.detached(priority: .utility) {
+            try RecommendedCatalog.load(directory: directory, applyingUpdate: applyingUpdate)
+        }.value
+        if loaded.revision >= catalog.revision { catalog = loaded }
+    }
+
+    func applyCatalogUpdate() async {
+        guard !busy, !catalogChecking, catalogUpdateAvailable else { return }
+        operation = .working
+        catalogChecking = true
+        catalogError = nil
+        defer { catalogChecking = false; operation = .idle }
         do {
-            let loaded = try await Task.detached(priority: .utility) {
-                try RecommendedCatalog.load(directory: directory, refresh: refresh)
-            }.value
-            if refresh { catalogStatus = loaded.revision > catalog.revision ? "Каталог обновлён" : "Каталог актуален" }
-            catalog = loaded
-        } catch { catalogStatus = error.localizedDescription }
+            if pendingCatalog {
+                try await loadCatalog(applyingUpdate: true)
+                pendingCatalog = false
+            }
+            if state.enabled, selectedRecommendationUpdate != nil { await probes.shutdown() }
+            update(await service.applySelectedRecommendation(from: catalog))
+        } catch { catalogError = error.localizedDescription }
     }
 
     func useRecommended(_ entry: RecommendedProfile, copying: Bool = false) {
@@ -920,7 +958,10 @@ final class ProxyModel: ObservableObject {
     init(service: ProxyService = ProxyService()) {
         self.service = service
         history.record("Запуск V2DPI")
-        Task { await loadCatalog(refresh: false) }
+        Task {
+            do { try await loadCatalog(applyingUpdate: false) }
+            catch { catalogError = error.localizedDescription }
+        }
         wakeObserver = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in

@@ -11,6 +11,7 @@ import { Connection } from "./Connection"
 import { Servers } from "./Servers"
 import { Profiles } from "./Profiles"
 import { Settings } from "./Settings"
+import { AppUpdateControl } from "./AppUpdateControl"
 import { useFinderOptions } from "./useFinderOptions"
 import { FinderSettings } from "./Finder"
 import { useDesktop } from "./useDesktop"
@@ -201,12 +202,18 @@ export default function App() {
                   </TabsTrigger>
                 ))}
               </TabsList>
+              <AppUpdateControl
+                update={snapshot.update}
+                locked={props.locked}
+                install={() => void act({ type: "installUpdate" })}
+              />
             </div>
             <TabsContent
               key={page}
               value={page === "finder" ? "servers" : page}
               className={"page page-" + page}
             >
+              {snapshot.update?.error && <p className="error" role="alert">{snapshot.update.error}</p>}
               {page === "servers" && (
                 <Servers
                   {...props}

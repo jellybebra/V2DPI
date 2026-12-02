@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import {
   ClipboardCopy,
   Copy,
@@ -8,7 +8,6 @@ import {
   FileSliders,
   Pencil,
   Plus,
-  RefreshCw,
   Trash2,
 } from "lucide-react"
 import { invoke } from "@tauri-apps/api/core"
@@ -34,7 +33,7 @@ import {
   DropdownMenuItem,
 } from "./components/ui/dropdown-menu"
 import { CatalogSection, RowName, Tool } from "./Controls"
-import type { Profile, ScreenProps } from "./types"
+import type { Action, Profile, ScreenProps } from "./types"
 
 export function Profiles({
   state: s,
@@ -48,6 +47,24 @@ export function Profiles({
   const [shareStatus, setShareStatus] = useState("")
   const [form, setForm] = useState<{ item: Profile; remove: boolean } | null>(null)
   const [name, setName] = useState("")
+  const [checkError, setCheckError] = useState("")
+  useEffect(() => {
+    if (preview) return
+    let active = true
+    function check() {
+      if (document.hidden) return
+      setCheckError("")
+      void invoke("action", { payload: { type: "checkProfiles" } satisfies Action }).catch((e) => {
+        if (active) setCheckError(String(e))
+      })
+    }
+    check()
+    document.addEventListener("visibilitychange", check)
+    return () => {
+      active = false
+      document.removeEventListener("visibilitychange", check)
+    }
+  }, [preview])
   async function share(item: Profile, copy: boolean) {
     setShareStatus("")
     try {
@@ -86,22 +103,23 @@ export function Profiles({
         const items = s.profiles.filter((p) => !!p.recommended === rec)
         if (!rec && !items.length) return null
         return (
-          <CatalogSection
-            key={String(rec)}
-            title={rec ? "Рекомендуемые" : "Мои профили"}
-            actions={
-              rec && (
-                <Tool
-                  className="text-muted-foreground"
-                  label="Обновить рекомендуемые профили"
-                  disabled={locked}
-                  onClick={() => act({ type: "refreshProfiles" })}
-                >
-                  <RefreshCw />
-                </Tool>
-              )
-            }
-          >
+          <CatalogSection key={String(rec)} title={rec ? "Рекомендуемые" : "Мои профили"}>
+            {rec && s.catalogUpdate?.available && (
+              <button
+                type="button"
+                className="catalog-update-row"
+                aria-label="Применить новые правила"
+                disabled={locked || s.catalogUpdate.busy}
+                onClick={() => act({ type: "refreshProfiles" })}
+              >
+                <Download aria-hidden="true" />
+                <span className="text-foreground">Доступны новые правила</span>
+                <span className="catalog-update-action">Применить</span>
+              </button>
+            )}
+            {rec && (checkError || s.catalogUpdate?.error) && (
+              <FieldError className="px-4 py-2">{checkError || s.catalogUpdate?.error}</FieldError>
+            )}
             <SortableList
               items={items}
               label={rec ? "Рекомендуемые" : "Мои профили"}

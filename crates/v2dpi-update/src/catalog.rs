@@ -3,9 +3,16 @@ use super::{fetch, release_url, verify_signature, PUBLIC_KEY};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashSet, fs, io::Write, path::Path};
+use std::{
+    collections::HashSet,
+    fs,
+    io::{Read, Write},
+    path::Path,
+};
 
 const LIMIT: u64 = 6_000_000;
+const INSTALLED: &str = "recommended-v1.json";
+const PENDING: &str = "recommended-pending-v1.json";
 pub const MANAGED_PREFIX: &str = "recommended:";
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -103,7 +110,7 @@ fn verified(bytes: &[u8], key: &str) -> Result<Catalog> {
 
 pub fn local(directory: &Path) -> Catalog {
     let base = bundled();
-    let file = directory.join("recommended-v1.json");
+    let file = directory.join(INSTALLED);
     fs::metadata(&file)
         .ok()
         .filter(|m| m.len() <= LIMIT)
@@ -113,17 +120,49 @@ pub fn local(directory: &Path) -> Catalog {
         .unwrap_or(base)
 }
 
-pub fn refresh(directory: &Path) -> Result<Catalog> {
+fn download() -> Result<Option<Vec<u8>>> {
     let url = format!("{}/download/profiles-v1/catalog.json", release_url());
     let mut data = Vec::new();
-    let current = local(directory);
-    if !fetch(&url, &mut data, LIMIT, true, None)? {
-        anyhow::bail!("Каталог ещё не опубликован");
-    }
-    install(directory, current, &data, PUBLIC_KEY)
+    Ok(fetch(&url, &mut data, LIMIT, true, None)?.then_some(data))
 }
 
-fn install(directory: &Path, current: Catalog, data: &[u8], key: &str) -> Result<Catalog> {
+pub fn check(directory: &Path) -> Result<bool> {
+    let Some(data) = download()? else {
+        return Ok(false);
+    };
+    let current = local(directory);
+    let revision = current.revision;
+    let pending = save_newer(directory, PENDING, current, &data, PUBLIC_KEY)?;
+    Ok(pending.revision > revision)
+}
+
+pub fn apply_checked(directory: &Path) -> Result<Catalog> {
+    let path = directory.join(PENDING);
+    let mut data = Vec::new();
+    fs::File::open(&path)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut data)?;
+    ensure!(
+        data.len() as u64 <= LIMIT,
+        "Каталог превышает допустимый размер"
+    );
+    let catalog = save_newer(directory, INSTALLED, local(directory), &data, PUBLIC_KEY)?;
+    let _ = fs::remove_file(path);
+    Ok(catalog)
+}
+
+pub fn refresh(directory: &Path) -> Result<Catalog> {
+    let data = download()?.context("Каталог ещё не опубликован")?;
+    save_newer(directory, INSTALLED, local(directory), &data, PUBLIC_KEY)
+}
+
+fn save_newer(
+    directory: &Path,
+    name: &str,
+    current: Catalog,
+    data: &[u8],
+    key: &str,
+) -> Result<Catalog> {
     let next = verified(data, key).context("Не удалось проверить каталог профилей")?;
     if next.revision <= current.revision {
         return Ok(current);
@@ -132,7 +171,7 @@ fn install(directory: &Path, current: Catalog, data: &[u8], key: &str) -> Result
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     file.write_all(data)?;
     file.as_file().sync_all()?;
-    file.persist(directory.join("recommended-v1.json"))?;
+    file.persist(directory.join(name))?;
     Ok(next)
 }
 
@@ -145,7 +184,7 @@ mod tests {
     #[test]
     fn only_a_newer_signed_catalog_replaces_the_offline_copy() {
         let directory = tempfile::tempdir().unwrap();
-        let file = directory.path().join("recommended-v1.json");
+        let file = directory.path().join(INSTALLED);
         let pair = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
         let key = STANDARD.encode(pair.public_key().as_ref());
         let release = |revision| {
@@ -156,17 +195,36 @@ mod tests {
         };
         let revision = bundled().revision + 1;
         let newer = release(revision);
-        let installed = install(directory.path(), bundled(), newer.as_bytes(), &key).unwrap();
+        let pending =
+            save_newer(directory.path(), PENDING, bundled(), newer.as_bytes(), &key).unwrap();
+        assert_eq!(pending.revision, revision);
+        assert!(!file.exists());
+        assert_eq!(local(directory.path()).revision, bundled().revision);
+        let staged = fs::read(directory.path().join(PENDING)).unwrap();
+        let installed = save_newer(directory.path(), INSTALLED, bundled(), &staged, &key).unwrap();
         assert_eq!(installed.revision, revision);
         let old = release(revision - 1);
         assert_eq!(
-            install(directory.path(), installed.clone(), old.as_bytes(), &key)
-                .unwrap()
-                .revision,
+            save_newer(
+                directory.path(),
+                INSTALLED,
+                installed.clone(),
+                old.as_bytes(),
+                &key
+            )
+            .unwrap()
+            .revision,
             revision
         );
         let tampered = newer.replace("zapret", "edited");
-        assert!(install(directory.path(), installed, tampered.as_bytes(), &key).is_err());
+        assert!(save_newer(
+            directory.path(),
+            INSTALLED,
+            installed,
+            tampered.as_bytes(),
+            &key
+        )
+        .is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), newer);
         fs::write(file, "broken cache").unwrap();
         assert_eq!(local(directory.path()).revision, bundled().revision);

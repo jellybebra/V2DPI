@@ -1,4 +1,4 @@
-use super::{Context, Desktop, Manager, Probe};
+use super::{CatalogRequest, Context, Desktop, Manager, Probe};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -64,6 +64,7 @@ enum Action {
         id: String,
         json: String,
     },
+    CheckProfiles,
     RefreshProfiles,
     SetAuto {
         enabled: bool,
@@ -219,15 +220,16 @@ impl Manager {
 }
 
 impl Desktop {
-    pub(super) fn show_desktop(&mut self, page: Manager) -> Result<(), String> {
+    pub(super) fn show_desktop(&mut self, page: Manager, navigate: bool) -> Result<(), String> {
         if let Some(window) = &mut self.management {
             if matches!(window.child.try_wait(), Ok(None)) {
                 unsafe {
                     AllowSetForegroundWindow(window.child.id());
                 }
+                let event = if navigate { "navigate" } else { "show" };
                 if window
                     .outgoing
-                    .try_send(json!({"event": "navigate", "page": page.identifier()}))
+                    .try_send(json!({"event": event, "page": page.identifier()}))
                     .is_ok()
                 {
                     return Ok(());
@@ -365,15 +367,22 @@ impl Desktop {
             "selectedServer": selected.and_then(|i| servers.get(i)).map(|s| &s["id"]),
             "selectedProfile": (!settings.profile.is_empty()).then_some(&settings.profile),
             "servers": servers, "profiles": profiles,
+            "catalogUpdate": {"available": self.model.catalog_update_available(),
+                              "busy": self.model.checking_catalog(), "error": self.model.catalog_error},
             "refreshingGroup": self.model.refreshing_subscription().map(server_id),
             "refreshedUntil": refreshed_until,
             "enabled": self.model.enabled, "busy": self.model.busy || self.model.downloading(),
             "checking": self.model.checking, "auto": settings.cascade.enabled,
             "priority": settings.priority_indices().into_iter().map(|i| &servers[i]["id"]).collect::<Vec<_>>(),
             "update": {"version": crate::update::VERSION, "status": self.updater.status,
+                       "nextVersion": self.updater.available(),
+                       "phase": self.updater.downloading.then(|| {
+                           if progress.is_some_and(|(received, total)| received == total) { "verify" } else { "download" }
+                       }),
+                       "error": self.updater.download_failed.then_some(&self.updater.status),
                        "received": progress.map(|p| p.0), "total": progress.map(|p| p.1),
                        "available": self.updater.available().is_some(), "busy": self.updater.working()},
-            "notice": self.model.notice.as_ref().or(self.model.catalog_status.as_ref()),
+            "notice": self.model.notice,
         })
     }
 
@@ -428,7 +437,8 @@ impl Desktop {
             OpenNative { page } => self.open_native(ctx, page),
             StartFinder => self.finder.start(&mut self.model)?,
             StopFinder => self.finder.stop(),
-            RefreshProfiles => self.model.refresh_catalog(),
+            CheckProfiles => self.model.request_catalog(CatalogRequest::Check),
+            RefreshProfiles => self.model.request_catalog(CatalogRequest::Apply),
             _ if self.model.busy => return Err("Дождитесь завершения переключения".into()),
             SetPort { port } => self.model.set_port(port, hwnd)?,
             SetAutostart { enabled } => self.model.set_autostart(enabled)?,
@@ -487,7 +497,7 @@ impl Desktop {
                 {
                     return Err("Профиль уже удалён".into());
                 }
-                self.model.choose_profile(&id, hwnd);
+                self.model.choose_profile(&id);
             }
             CopyProfile { id } if self.model.is_recommended(&id) => {
                 self.model.copy_recommended(&id)?

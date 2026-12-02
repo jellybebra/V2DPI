@@ -53,6 +53,9 @@ impl Desktop {
             .frame(Frame::new().fill(ctx.style().visuals.panel_fill))
             .show(ctx, |ui| {
                 self.management_tabs(ui, page);
+                if self.updater.download_failed {
+                    ui.colored_label(ui.visuals().error_fg_color, &self.updater.status);
+                }
                 Frame::new()
                     .inner_margin(Margin::symmetric(20, 14))
                     .show(ui, |ui| {
@@ -125,6 +128,14 @@ impl Desktop {
                                     .show(ui, |ui| self.list(ui, page));
                             }
                             Manager::Settings => {
+                                TopBottomPanel::bottom("settings-version")
+                                    .frame(Frame::NONE)
+                                    .show_separator_line(false)
+                                    .show_inside(ui, |ui| {
+                                        ui.vertical_centered(|ui| {
+                                            ui.weak(format!("Версия {}", crate::update::VERSION));
+                                        });
+                                    });
                                 ScrollArea::vertical()
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
@@ -193,8 +204,43 @@ impl Desktop {
                             self.select_page(tab);
                         }
                     }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.app_update_control(ui);
+                    });
                 });
             });
+    }
+
+    fn app_update_control(&mut self, ui: &mut Ui) {
+        let Some(version) = self.updater.available() else {
+            return;
+        };
+        if self.updater.downloading {
+            if let Some((received, total)) = self.updater.progress().filter(|(r, t)| r < t) {
+                ui.add(
+                    ProgressBar::new(received as f32 / total as f32)
+                        .desired_width(62.)
+                        .show_percentage(),
+                )
+                .on_hover_text(&self.updater.status);
+            } else {
+                ui.add(Spinner::new().size(16.))
+                    .on_hover_text(&self.updater.status);
+            }
+            return;
+        }
+        let title = format!("Обновить V2DPI до {version}");
+        let button = ui
+            .add_enabled_ui(!self.updater.working(), |ui| {
+                icon_button(ui, Icon::Download, &title)
+            })
+            .inner;
+        let dot = button.rect.right_top() + vec2(-3., 3.);
+        ui.painter()
+            .circle_filled(dot, 3., ui.visuals().hyperlink_color);
+        if button.clicked() {
+            self.updater.download();
+        }
     }
 
     fn connection_panel(&mut self, ui: &mut Ui) {
@@ -349,7 +395,7 @@ impl Desktop {
                     }
                 });
             if key != settings.profile {
-                self.model.choose_profile(&key, self.hwnd());
+                self.model.choose_profile(&key);
             }
             match choice {
                 Some(Some(i)) => self.model.choose_server(i, self.hwnd()),
@@ -463,21 +509,18 @@ impl Desktop {
     }
 
     fn recommended_profiles(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.label(strong("Рекомендуемые", 16.));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add_enabled(
-                        !self.model.checking_catalog(),
-                        Button::new("Обновить").frame(false),
-                    )
-                    .clicked()
-                {
-                    self.model.refresh_catalog();
-                }
-            });
-        });
-        if let Some(message) = &self.model.catalog_status {
+        ui.label(strong("Рекомендуемые", 16.));
+        if self.model.catalog_update_available()
+            && ui
+                .add_enabled(
+                    !self.model.checking_catalog() && !self.model.busy,
+                    catalog_update_row,
+                )
+                .clicked()
+        {
+            self.model.request_catalog(CatalogRequest::Apply);
+        }
+        if let Some(message) = &self.model.catalog_error {
             ui.weak(message);
         }
         let mut choice = None;
@@ -509,12 +552,6 @@ impl Desktop {
                                         ui.close();
                                     }
                                 });
-                                if selected
-                                    && !self.model.uses_latest(entry)
-                                    && ui.button("Обновить профиль").clicked()
-                                {
-                                    choice = Some(key.clone());
-                                }
                                 let (rect, response) = ui.allocate_exact_size(
                                     vec2(ui.available_width(), 50.),
                                     Sense::click(),
@@ -547,7 +584,7 @@ impl Desktop {
             }
         });
         if let Some(key) = choice {
-            self.model.choose_profile(&key, self.hwnd());
+            self.model.choose_profile(&key);
         }
         if let Some(key) = copy {
             self.error = self
@@ -817,7 +854,7 @@ impl Desktop {
                             if servers {
                                 self.model.choose_server(i, self.hwnd());
                             } else {
-                                self.model.choose_profile(&key, self.hwnd());
+                                self.model.choose_profile(&key);
                             }
                         }
                         let actions = Rect::from_min_max(
@@ -1376,63 +1413,6 @@ impl Desktop {
                 .wrap(),
             );
         }
-        separator(ui);
-        ui.horizontal(|ui| {
-            ui.label("Обновления");
-            ui.label(
-                RichText::new(crate::update::VERSION)
-                    .monospace()
-                    .small()
-                    .weak(),
-            );
-            if !self.updater.status.is_empty()
-                && !self.updater.working()
-                && self.updater.status != "Установлена последняя версия"
-                && !self.updater.status.starts_with("Доступна версия ")
-            {
-                let status = icon_button(ui, Icon::Info, &self.updater.status);
-                Popup::menu(&status).show(|ui| {
-                    ui.set_max_width(280.);
-                    ui.add(Label::new(&self.updater.status).selectable(true).wrap());
-                });
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(version) = self.updater.available() {
-                    if ui
-                        .add_enabled(
-                            !self.updater.working(),
-                            Button::new(if self.updater.downloading {
-                                "Загрузка…".to_owned()
-                            } else {
-                                format!("Обновить до {version}")
-                            }),
-                        )
-                        .clicked()
-                    {
-                        self.updater.download();
-                    }
-                } else {
-                    let label = if self.updater.working() {
-                        "Проверка…"
-                    } else if self.updater.status == "Установлена последняя версия"
-                    {
-                        "Актуально"
-                    } else {
-                        "Проверить"
-                    };
-                    if ui
-                        .add_enabled(
-                            !self.updater.working(),
-                            Button::new(label).min_size(vec2(100., 26.)),
-                        )
-                        .on_hover_text("Проверить обновления")
-                        .clicked()
-                    {
-                        self.updater.check();
-                    }
-                }
-            });
-        });
     }
 
     fn profile_import_dialog(&mut self, ui: &mut Ui) {

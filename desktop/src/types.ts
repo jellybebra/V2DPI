@@ -34,8 +34,20 @@ export interface Finder {
   message?: string | null
   hasSources?: boolean
 }
+export interface AppUpdate {
+  version: string
+  status: string
+  available: boolean
+  busy: boolean
+  nextVersion?: string | null
+  phase?: "download" | "verify" | "install" | null
+  received?: number | null
+  total?: number | null
+  error?: string | null
+}
 export interface Snapshot {
-  update?: {version:string; status:string; available:boolean; busy:boolean; received?:number; total?:number}
+  catalogUpdate?: { available: boolean; busy: boolean; error?: string | null }
+  update?: AppUpdate
   theme?: Theme
   hideOnStartup?: boolean
   showInDock?: boolean
@@ -61,7 +73,7 @@ export type Action =
   | { type: "setTheme"; theme: Theme }
   | { type: "setHideOnStartup" | "setShowInDock"; enabled: boolean }
   | { type: "importProfile"; json: string; id?: string }
-  | { type: "toggle" | "check" | "startFinder" | "stopFinder" | "refreshProfiles" | "installUpdate" | "checkUpdate" | "copySubscription" }
+  | { type: "toggle" | "check" | "startFinder" | "stopFinder" | "checkProfiles" | "refreshProfiles" | "installUpdate" | "checkUpdate" | "copySubscription" }
   | { type: "copyProfile" | "removeProfile" | "addFound" | "copyFound" | "checkGroup" | "refreshGroup"; id: string }
   | { type: "renameProfile"; id: string; name: string }
   | { type: "saveProfile"; id:string; json:string }

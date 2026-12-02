@@ -7,7 +7,7 @@ mod tray;
 mod widgets;
 
 use super::{
-    model::{Model, Probe},
+    model::{CatalogRequest, Model, Probe},
     update::Updater,
     wide,
 };
@@ -180,15 +180,16 @@ impl Desktop {
     fn hwnd(&self) -> isize {
         self.tray.hwnd as isize
     }
-    fn open(&mut self, ctx: &Context, m: Manager) {
+    fn open(&mut self, ctx: &Context, destination: Option<Manager>) {
         self.tray.hide();
-        match self.show_desktop(m) {
+        let page = destination.or(self.page).unwrap_or(Manager::Servers);
+        match self.show_desktop(page, destination.is_some()) {
             Ok(()) => return,
             Err(error) => {
                 self.model.notice = Some(format!("Не удалось открыть окно управления. {error}"))
             }
         }
-        self.open_native(ctx, m);
+        self.open_native(ctx, page);
     }
     fn open_native(&mut self, ctx: &Context, m: Manager) {
         self.select_page(m);
@@ -218,7 +219,7 @@ impl Desktop {
         });
         if let Some(text) = pasted {
             if ctx.viewport_id() == ViewportId::ROOT {
-                self.open(ctx, Manager::Servers);
+                self.open(ctx, Some(Manager::Servers));
             } else {
                 self.select_page(Manager::Servers);
             }
@@ -238,23 +239,26 @@ impl Desktop {
             self.port = self.model.settings.port.to_string();
             self.autostart = self.model.autostart();
         }
+        if page == Manager::Profiles {
+            self.model.request_catalog(CatalogRequest::Check);
+        }
         self.page = Some(page);
     }
     fn poll(&mut self, ctx: &Context) {
         while let Ok(event) = self.tray.events.try_recv() {
             match event {
                 Event::Select(Choice::Manage) => {
-                    self.open(ctx, self.page.unwrap_or(Manager::Servers))
+                    self.open(ctx, Some(self.page.unwrap_or(Manager::Servers)))
                 }
                 Event::Select(Choice::Toggle) => self.model.toggle(self.hwnd()),
                 Event::Select(Choice::Update) => {
                     if !self.updater.working() {
-                        self.open(ctx, Manager::Settings);
+                        self.open(ctx, None);
                         self.updater.download();
                     }
                 }
                 Event::Select(Choice::Paste) => {
-                    self.open(ctx, Manager::Servers);
+                    self.open(ctx, Some(Manager::Servers));
                     self.model.notice = arboard::Clipboard::new()
                         .and_then(|mut c| c.get_text())
                         .map_err(|e| e.to_string())
@@ -277,7 +281,7 @@ impl Desktop {
                         self.model.choose_server(i, self.hwnd());
                     }
                 }
-                Event::Select(Choice::Profile(key)) => self.model.choose_profile(&key, self.hwnd()),
+                Event::Select(Choice::Profile(key)) => self.model.choose_profile(&key),
                 Event::MenuError(message) => self.model.notice = Some(message),
                 Event::Exit | Event::Select(Choice::Quit) => self.exit(),
             }
@@ -323,7 +327,7 @@ impl Desktop {
             self.model.resume(self.hwnd());
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             if !self.model.settings.hide_on_startup {
-                self.open(ctx, Manager::Servers);
+                self.open(ctx, Some(Manager::Servers));
             } else if !self.background {
                 self.tray.open_menu();
             }
@@ -338,7 +342,7 @@ impl Desktop {
             self.tray.hide();
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Comma)) {
-            self.open(ctx, Manager::Settings);
+            self.open(ctx, Some(Manager::Settings));
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) && !Popup::is_any_open(ctx) {
             self.tray.hide();

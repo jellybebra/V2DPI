@@ -25,6 +25,7 @@
 }
 :root {
   color-scheme: light;
+  --update-accent: #2157a5;
   --background: hsl(0 0% 100%);
   --foreground: hsl(0 0% 3.9%);
   --card: hsl(0 0% 100%);
@@ -47,6 +48,7 @@
 }
 :root.dark {
   color-scheme: dark;
+  --update-accent: #9ec5ff;
   --background: hsl(0 0% 3.9%);
   --foreground: hsl(0 0% 98%);
   --card: hsl(0 0% 3.9%);
@@ -101,16 +103,31 @@ body:has([role=dialog]) .page > .error { display: none; }
 }
 
 /* Catalog surfaces keep the heading, entries and actions on one set of gutters. */
-.left-panel { @apply bg-muted/35; }
-.tabs-bar { @apply bg-background px-6 py-2; }
+.left-panel { @apply bg-muted/35; container-type: inline-size; }
+.tabs-bar { @apply flex items-center justify-between gap-2 bg-background px-6 py-2; }
 .tabs-bar [role=tablist] { @apply gap-2; }
 .tabs-bar [role=tab] { @apply gap-2 px-3; }
 .tabs-bar [role=tab]:focus-visible { outline: none; box-shadow: none; border-color: transparent; }
 .tabs-bar [role=tab]:focus-visible::after { height: 4px; opacity: 1; background: currentColor; }
+.app-update-button { @apply relative cursor-pointer; }
+.app-update-button::after {
+  content: "";
+  @apply pointer-events-none absolute end-1 top-1 size-2 rounded-full border border-background;
+  background-color: var(--update-accent);
+}
+.app-update-progress { @apply flex h-8 shrink-0 items-center gap-1.5 px-1 text-xs font-medium whitespace-nowrap tabular-nums; }
+.app-update-progress svg { @apply size-4; color: var(--update-accent); }
+@container (max-width: 29rem) {
+  .tabs-bar { @apply gap-1 px-3; }
+  .tabs-bar [role=tablist] { @apply gap-1; }
+  .tabs-bar [role=tab] { @apply gap-1.5 px-2; }
+}
 @media (forced-colors: active) {
   .tabs-bar [role=tab]:focus-visible::after { background: Highlight; forced-color-adjust: none; }
 }
 .page { @apply space-y-4 p-6; }
+.page-settings { @apply flex flex-col; }
+.settings-version { @apply order-last mt-auto shrink-0 pt-3 text-center text-xs text-muted-foreground tabular-nums; }
 .page-heading { @apply mb-5 min-h-9; }
 .catalog-section { @apply shrink-0 gap-0 overflow-hidden rounded-xl border bg-card py-0 shadow-xs; }
 .catalog-heading { @apply flex h-11 shrink-0 items-center justify-between gap-2 bg-muted/45 px-4; }
@@ -120,6 +137,17 @@ body:has([role=dialog]) .page > .error { display: none; }
 .section-actions { @apply flex shrink-0 items-center gap-0.5; }
 .catalog-heading:has(+ :not([hidden])) { @apply border-b; }
 .catalog-heading:has(+ [data-state=closed]) { @apply border-b-transparent; }
+.catalog-update-row {
+  @apply flex min-h-9 w-full items-center gap-2 border-b bg-[#f0f5fc] px-4 py-2 text-start text-xs enabled:cursor-pointer disabled:opacity-50 dark:bg-[#18212e];
+  color: var(--update-accent);
+}
+.catalog-update-row svg { @apply size-4 shrink-0; }
+.catalog-update-action { @apply ms-auto font-semibold; }
+.catalog-update-row:enabled:hover .catalog-update-action { text-decoration: underline; }
+.catalog-update-row:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+@media (pointer: coarse) {
+  .catalog-update-row { @apply min-h-11; }
+}
 .section-reveal { display: grid; grid-template-rows: 1fr; }
 [data-state=closed] > .section-reveal { grid-template-rows: 0fr; }
 .section-clip { @apply flex min-h-0 flex-col justify-end overflow-hidden; }
@@ -151,7 +179,7 @@ body:has([role=dialog]) .page > .error { display: none; }
 .fields { @apply grid gap-5 p-4; }
 .page-finder [data-slot=field-set] { @apply gap-4; }
 @container (max-width: 25rem) {
-  .catalog-heading, .catalog-section .catalog-row { @apply px-3; }
+  .catalog-heading, .catalog-update-row, .catalog-section .catalog-row { @apply px-3; }
 }
 
 .management-dialog { @apply flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden rounded-xl p-0; }

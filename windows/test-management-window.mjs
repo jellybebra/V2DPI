@@ -24,7 +24,11 @@ async function run(scale) {
       { id: 'one', name: 'Тестовый сервер', address: 'example.com:443', latency: 42 },
       { id: 'two', name: 'Запасной сервер', address: '192.0.2.18:443' },
     ],
-    profiles: [{ id: 'home', name: 'Тестовый профиль', recommended: false }],
+    profiles: [
+      { id: 'recommended', name: 'Рекомендуемый профиль', recommended: true },
+      { id: 'home', name: 'Тестовый профиль', recommended: false },
+    ],
+    catalogUpdate: { available: false, busy: false },
     selectedServer: 'one', selectedProfile: 'home', enabled: false, busy: false,
     checking: false, auto: false, priority: ['one', 'two'], port: 49956, autostart: false,
     update: { version: '0.1.0', status: '', available: false, busy: false },
@@ -41,8 +45,25 @@ async function run(scale) {
   const lines = createInterface({ input: child.stdout });
   let finderOptions = { sourceText: '', countries: '', requireUdp: true,
     continuous: true, speedTest: false, publish: false, worker: '', readToken: '', writeToken: '', r2: false };
+  let catalogChecks = 0;
+  let appInstalls = 0;
+  let newerCatalog = true;
   lines.on('line', line => {
     const { id, command, payload } = JSON.parse(line);
+    if (command === 'action' && payload.type === 'checkProfiles') {
+      catalogChecks++;
+      state.catalogUpdate.available = newerCatalog;
+    }
+    if (command === 'action' && payload.type === 'refreshProfiles') {
+      assert.equal(state.catalogUpdate.available, true);
+      newerCatalog = false;
+      state.catalogUpdate.available = false;
+    }
+    if (command === 'action' && payload.type === 'installUpdate') {
+      assert.equal(state.update.available, true);
+      appInstalls++;
+      Object.assign(state.update, { busy: true, phase: 'download', received: 37, total: 100 });
+    }
     if (command === 'action' && payload.type === 'selectServer') state.selectedServer = payload.id;
     if (command === 'action' && payload.type === 'saveFinderOptions') finderOptions = payload.options;
     if (command === 'finderOptions') {
@@ -84,6 +105,25 @@ async function run(scale) {
       const left = await nav.boundingBox();
       const right = await panel.boundingBox();
       assert.ok(left && right && right.x >= left.x + left.width - 1, 'Connection panel belongs to the right of the tabs');
+      if (route === 'profiles') {
+        const update = page.getByRole('button', { name: 'Применить новые правила', exact: true });
+        await update.waitFor();
+        const heading = await page.getByRole('heading', { name: 'Рекомендуемые', exact: true }).boundingBox();
+        const row = await update.boundingBox();
+        const profile = await page.getByRole('button', { name: 'Выбрать Рекомендуемый профиль' }).boundingBox();
+        assert.ok(heading && row && profile && heading.y + heading.height <= row.y
+          && row.y + row.height <= profile.y, 'The update row belongs above the recommended profiles');
+        assert.ok(await update.getByText('Применить', { exact: true }).isVisible());
+        await update.getByText('Доступны новые правила').click();
+        await update.waitFor({ state: 'hidden' });
+        assert.equal(catalogChecks, 1);
+        await nav.getByRole('tab', { name: 'Серверы' }).click();
+        await nav.getByRole('tab', { name: 'Профили' }).click();
+        const deadline = Date.now() + 5000;
+        while (catalogChecks === 1 && Date.now() < deadline) await delay(50);
+        assert.equal(catalogChecks, 2, 'Each visit should check the catalog');
+        assert.equal(await update.count(), 0, 'An up-to-date catalog has no update row');
+      }
       if (route === 'finder') {
         await page.getByRole('textbox', { name: 'Страны выхода' }).fill('DE, NL');
         const savedBy = Date.now() + 5000;
@@ -92,6 +132,9 @@ async function run(scale) {
         assert.equal(await page.getByRole('button', { name: 'Сохранить', exact: true }).count(), 0);
       }
       if (route === 'settings') {
+        await page.locator('footer').getByText('Версия 0.1.0', { exact: true }).waitFor();
+        assert.equal(await page.getByRole('heading', { name: 'Обновления', exact: true }).count(), 0);
+        assert.equal(await page.getByRole('button', { name: /^(Проверить|Проверить обновления)$/ }).count(), 0);
         assert.equal(await page.getByRole('group', { name: 'Тема оформления' }).count(), 0);
         assert.equal(await page.getByRole('button', { name: 'Тёмная', exact: true }).count(), 0);
         assert.equal(await page.locator('aside.rail').count(), 0);
@@ -99,6 +142,22 @@ async function run(scale) {
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       await page.screenshot({ path: join(screenshots, route + '-' + scale + '.png') });
     }
+    const header = page.locator('.tabs-bar');
+    assert.equal(await header.getByRole('button').count(), 0, 'No install or check action without a release');
+    Object.assign(state.update, { available: true, nextVersion: '0.1.1' });
+    await header.getByRole('button', { name: 'Обновить V2DPI до 0.1.1' }).click();
+    const progress = header.getByRole('progressbar', { name: 'Загрузка обновления V2DPI' });
+    await progress.waitFor();
+    await page.getByRole('tab', { name: 'Настройки' }).click();
+    assert.equal(await progress.getAttribute('aria-valuenow'), '37');
+    assert.equal(await header.getByRole('button').count(), 0);
+    state.update.phase = 'verify';
+    await header.getByRole('progressbar', { name: 'Проверка обновления V2DPI' }).waitFor();
+    state.update = { version: '0.1.1', available: false, busy: false, status: '' };
+    await page.locator('footer').getByText('Версия 0.1.1', { exact: true }).waitFor();
+    assert.equal(await header.getByRole('progressbar').count(), 0);
+    assert.equal(await header.getByRole('button').count(), 0);
+    assert.equal(appInstalls, 1, 'Installation takes one user action');
     child.stdin.end();
     const status = await Promise.race([exited, delay(10_000, null, { ref: false })]);
     assert.deepEqual(status, [0, null], 'The window must close cleanly when its tray process exits');

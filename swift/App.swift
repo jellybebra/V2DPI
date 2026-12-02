@@ -238,7 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleProxy() { model?.isConnected.toggle() }
     @objc private func openFromMenu() { showManagement() }
-    @objc private func updateFromMenu() { showManagement(.settings); updates.activate() }
+    @objc private func updateFromMenu() { showManagement(); updates.activate() }
     @objc private func pasteFromMenu() {
         guard let model, !model.busy else { return }
         showManagement(.servers)
@@ -491,6 +491,31 @@ private struct ManagementView: View {
                 }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
             }
             Spacer(minLength: 0)
+            if let progress = updates.progress {
+                HStack(spacing: 5) {
+                    if let percent = progress.percent {
+                        ProgressView(value: Double(percent), total: 100).progressViewStyle(.circular)
+                        Text(verbatim: "\(percent)%").monospacedDigit()
+                    } else {
+                        ProgressView()
+                        Text(progress.title)
+                    }
+                }
+                .font(.caption).controlSize(.small).fixedSize()
+                .accessibilityElement(children: .ignore).accessibilityLabel("Обновление V2DPI")
+                .accessibilityValue(progress.title).help(progress.title)
+            } else if let version = updates.availableVersion {
+                Button(action: updates.activate) {
+                    Image(systemName: "arrow.down.to.line")
+                        .frame(width: 30, height: 30)
+                        .overlay(alignment: .topTrailing) {
+                            Circle().fill(Color(nsColor: .linkColor)).frame(width: 6, height: 6).padding(3)
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).disabled(updates.checkStatus == .checking)
+                .accessibilityLabel("Обновить V2DPI до \(version)").help("Обновить V2DPI до \(version)")
+            }
         }.padding(.horizontal, 14).frame(height: 54).background(palette.surface)
     }
 
@@ -514,7 +539,7 @@ private struct ManagementView: View {
                     ServerManager(model: model, finder: finder) { navigation.page = .search }
                 case .profiles: ProfileManager(model: model, importing: $navigation.profileImport)
                 case .search: FinderSettingsView(finder: finder)
-                case .settings: GeneralSettingsView(model: model, updates: updates)
+                case .settings: GeneralSettingsView(model: model, version: updates.installedVersion)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             }
@@ -530,10 +555,9 @@ private struct ManagementView: View {
 private struct GeneralSettingsView: View {
     @ObservedObject private var appearance = AppearanceSettings.shared
     @ObservedObject var model: ProxyModel
-    @ObservedObject var updates: AppUpdates
+    let version: String?
     @State private var port = ""
     @State private var portError: String?
-    @State private var showUpdateError = false
     @FocusState private var editingPort: Bool
     @State private var error: String?
     @Environment(\.interfacePalette) private var palette
@@ -549,11 +573,14 @@ private struct GeneralSettingsView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                applicationSection
+        VStack(spacing: 12) {
+            ScrollView {
+                applicationSection.frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            if let version {
+                Text("Версия \(version)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { port = String(model.state.port); loginStatus = SMAppService.mainApp.status }
@@ -614,8 +641,6 @@ private struct GeneralSettingsView: View {
             if let message = portError ?? error ?? model.state.error {
                 Text(message).foregroundStyle(.red).font(.caption).fixedSize(horizontal: false, vertical: true)
             }
-            Divider()
-            updatesRow
         }
     }
 
@@ -634,55 +659,4 @@ private struct GeneralSettingsView: View {
         }
     }
 
-    private var updatesRow: some View {
-        HStack(spacing: 8) {
-            Text("Обновления")
-            if let version = updates.installedVersion {
-                Text(verbatim: version).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                    .accessibilityLabel("Версия \(version)")
-            }
-            if case .failed(let reason) = updates.checkStatus {
-                Button { showUpdateError = true } label: {
-                    Image(systemName: "exclamationmark.triangle")
-                }.buttonStyle(.borderless).accessibilityLabel("Ошибка проверки")
-                    .help(reason).popover(isPresented: $showUpdateError) {
-                        Text(reason).textSelection(.enabled).padding(12).frame(maxWidth: 320)
-                    }
-            }
-            Spacer(minLength: 4)
-            if let progress = updates.progress {
-                Text(progress.title).font(.callout.monospacedDigit())
-                if let percent = progress.percent {
-                    ProgressView(value: Double(percent), total: 100).frame(width: 55)
-                } else { ProgressView().controlSize(.small) }
-            } else if let version = updates.availableVersion {
-                Menu {
-                    Button("Проверить обновления", action: updates.check)
-                } label: {
-                    ZStack {
-                        Text("Обновить до \(version)").hidden()
-                        Text(updates.checkStatus == .checking ? "Проверка…" : "Обновить до \(version)")
-                    }
-                } primaryAction: { updates.activate() }
-                .disabled(updates.downloading || updates.checkStatus == .checking)
-            } else {
-                Button(action: updates.check) {
-                    HStack(spacing: 4) {
-                        if updates.checkStatus == .checking {
-                            ProgressView().controlSize(.mini)
-                            Text("Проверка…")
-                        } else if updates.checkStatus == .finished {
-                            Image(systemName: "checkmark")
-                            Text("Актуально")
-                        } else {
-                            Text("Проверить")
-                        }
-                    }.frame(width: 92, height: 18)
-                }.buttonStyle(.bordered).tint(palette.ink)
-                    .disabled(updates.checkStatus == .checking)
-                    .accessibilityLabel("Проверить обновления")
-                    .help(updates.checkStatus == .finished ? "Установлена последняя версия. Проверить снова" : "Проверить обновления")
-            }
-        }.frame(maxWidth: .infinity).frame(height: 28)
-    }
 }

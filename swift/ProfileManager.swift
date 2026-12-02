@@ -117,22 +117,30 @@ struct ProfileManager: View {
                 Button("Добавить профиль", systemImage: "plus") { importing = NativeProfileImport() }.disabled(model.busy)
             }
             List {
-                HStack {
-                    Text("Рекомендуемые").font(.headline)
-                    Spacer()
-                    if model.catalogChecking { ProgressView().controlSize(.small) }
-                    Button("Обновить") { Task { await model.loadCatalog(refresh: true) } }
-                        .buttonStyle(.borderless).disabled(model.catalogChecking)
-                }.catalogRow()
-                if let status = model.catalogStatus {
-                    Text(status).font(.caption).foregroundStyle(.secondary).catalogRow()
+                Text("Рекомендуемые").font(.headline).catalogRow()
+                if model.catalogUpdateAvailable {
+                    Button {
+                        Task { await model.applyCatalogUpdate() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.down.to.line").foregroundStyle(Color(nsColor: .linkColor))
+                            Text("Доступны новые правила")
+                            Spacer(minLength: 8)
+                            Text("Применить").fontWeight(.semibold).foregroundStyle(Color(nsColor: .linkColor))
+                        }
+                        .font(.system(size: 12)).padding(.horizontal, 12)
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .background(Color(nsColor: .linkColor).opacity(0.08)).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("Применить новые правила")
+                    .disabled(model.busy || model.catalogChecking).catalogRow()
+                }
+                if let error = model.catalogError {
+                    Text(error).font(.caption).foregroundStyle(.secondary).catalogRow()
                 }
                 ForEach(model.catalog.profiles) { entry in
                     let selected = entry.key == model.state.selectedProfileID
                     ManagementRow(name: entry.document.name, selected: selected, select: selected ? nil : { model.useRecommended(entry) }) {
-                        if selected, !entry.matches(model.state.configurations.first { $0.key == entry.key }) {
-                            Button("Обновить профиль") { model.useRecommended(entry) }.buttonStyle(.borderless)
-                        }
                         Menu {
                             Button("Экспортировать файл…") { export { entry.document } }
                             Button("Создать копию") { model.useRecommended(entry, copying: true) }
@@ -172,6 +180,7 @@ struct ProfileManager: View {
             if let error = model.state.error { Text(error).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear { model.checkCatalogUpdates() }
         .dropDestination(for: URL.self) { urls, _ in
             guard !model.busy, let file = urls.first, file.isFileURL else { return false }
             let request = NativeProfileImport()

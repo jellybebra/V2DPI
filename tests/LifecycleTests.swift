@@ -325,13 +325,23 @@ struct LifecycleTests {
             .appendingPathComponent("profiles/all-vless.json")
         let document = try JSONDecoder().decode(EditableProfileConfiguration.self, from: Data(contentsOf: fixture))
         let entry = RecommendedProfile(id: "all-vless", document: document)
+        let port = freePort()
+        var starts = 0
         let fake = try FakeHelper { command, _, fd in
-            FakeHelper.send(fd, policy: command == "policy" ? ["strategy": "general-exp", "entries": []] : nil)
+            if command == "start" { starts += 1 }
+            let reject = command == "start" && starts == 2
+            FakeHelper.send(fd, running: command == "start" && !reject, ok: !reject, port: Int(port),
+                            policy: command == "policy" ? ["strategy": "general-exp", "entries": []] : nil)
             return true
         }
-        let service = ProxyService(settingsURL: url, clientFactory: { try HelperClient(path: fake.path, expectedUID: getuid()) })
+        let service = ProxyService(settingsURL: url, profile: { Data("{}".utf8) }, checkTunnel: {},
+                                   clientFactory: { try HelperClient(path: fake.path, expectedUID: getuid()) })
+        _ = await service.setPort(port)
         let empty = await service.resume()
         precondition(empty.selectedProfileID == nil)
+        let original = RecommendedCatalog(revision: 1, profiles: [entry])
+        let withoutSelection = await service.applySelectedRecommendation(from: original)
+        precondition(withoutSelection.selectedProfileID == nil && fake.commands.isEmpty)
         let blocked = await service.setEnabled(true)
         precondition(blocked.error == "Выберите профиль" && fake.commands.isEmpty)
         let copy = await service.useRecommended(entry, copying: true)
@@ -342,13 +352,32 @@ struct LifecycleTests {
         precondition(selected.error == nil && selected.selectedProfileID == entry.key && selected.configurations.count == 2)
         var changed = document
         changed.fastRetry.toggle()
-        let updated = await service.useRecommended(RecommendedProfile(id: entry.id, document: changed), copying: false)
+        let newer = RecommendedCatalog(revision: 2, profiles: [RecommendedProfile(id: entry.id, document: changed)])
+        let updated = await service.applySelectedRecommendation(from: newer)
         precondition(updated.error == nil && updated.configurations.first(where: { $0.key == entry.key })?.fastRetry == changed.fastRetry)
         precondition(updated.configurations.first(where: { $0.key != entry.key })?.fastRetry == document.fastRetry)
         precondition(!fake.commands.contains("start"))
+        let connected = await service.setEnabled(true)
+        precondition(connected.running && connected.error == nil)
+        var next = document
+        next.youtubeStartupRetry = false
+        let latest = RecommendedCatalog(revision: 3, profiles: [RecommendedProfile(id: entry.id, document: next)])
+        let failed = await service.applySelectedRecommendation(from: latest)
+        precondition(failed.error != nil && failed.running && failed.activeConfiguration?.fastRetry == changed.fastRetry)
+        let applied = await service.applySelectedRecommendation(from: latest)
+        precondition(applied.error == nil && applied.running && applied.selectedProfileID == entry.key)
+        precondition(applied.activeConfiguration?.fastRetry == next.fastRetry)
+        let commands = fake.commands
+        _ = await service.applySelectedRecommendation(from: latest)
+        precondition(fake.commands == commands)
+        let personalID = copy.configurations[0].key
+        _ = await service.selectConfiguration(personalID)
+        let beforePersonal = fake.commands
+        let personal = await service.applySelectedRecommendation(from: newer)
+        precondition(personal.selectedProfileID == personalID && fake.commands == beforePersonal)
         await service.shutdown()
         fake.finish()
-        print("PASS: explicit recommended selection, updates, independent copies and empty selection after restart")
+        print("PASS: one-step catalog updates apply selected rules offline and live, roll back on failure, and preserve personal profiles")
     }
 
     static func checkNetworkProfiles() async throws {

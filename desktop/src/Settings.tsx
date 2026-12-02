@@ -4,7 +4,6 @@ import type { ScreenProps } from "./types"
 import { Button } from "./components/ui/button"
 import { Field, FieldGroup, FieldLabel } from "./components/ui/field"
 import { Input } from "./components/ui/input"
-import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "./components/ui/item"
 import { Switch } from "./components/ui/switch"
 import { CatalogSection, Tool } from "./Controls"
 import { ReportButton } from "./ReportButton"
@@ -110,50 +109,6 @@ export function Settings({ state: s, act, locked, preview }: ScreenProps) {
           </form>
         </FieldGroup>
       </CatalogSection>
-      {s.update && (
-        <CatalogSection title="Обновления">
-          <Item>
-            <ItemContent>
-              <ItemTitle>
-                Версия <span className="font-normal text-muted-foreground">{s.update.version}</span>
-              </ItemTitle>
-              {s.update.status && (
-                <ItemDescription role="status" className="line-clamp-none break-words">
-                  {s.update.status}
-                </ItemDescription>
-              )}
-              {s.update.total != null && s.update.received != null && (
-                <div className="grid gap-1">
-                  <progress
-                    className="h-1.5 w-full accent-primary"
-                    aria-label="Скачивание обновления"
-                    value={s.update.received}
-                    max={s.update.total}
-                  />
-                  <small className="text-muted-foreground tabular-nums">
-                    {(s.update.received / 1048576).toFixed(1)} из{" "}
-                    {(s.update.total / 1048576).toFixed(1)} МиБ
-                  </small>
-                </div>
-              )}
-            </ItemContent>
-            {!s.update.busy && (
-              <ItemActions>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={locked}
-                  onClick={() =>
-                    act({ type: s.update?.available ? "installUpdate" : "checkUpdate" })
-                  }
-                >
-                  {s.update.available ? "Обновить" : "Проверить"}
-                </Button>
-              </ItemActions>
-            )}
-          </Item>
-        </CatalogSection>
-      )}
       {s.connectionReport && (
         <CatalogSection title="Диагностика">
           <div className="flex flex-wrap gap-2 p-4">
@@ -169,6 +124,7 @@ export function Settings({ state: s, act, locked, preview }: ScreenProps) {
           </div>
         </CatalogSection>
       )}
+      {s.update?.version && <footer className="settings-version">Версия {s.update.version}</footer>}
     </>
   )
 }

@@ -193,6 +193,7 @@ pub enum Icon {
     Priority,
     Pulse,
     Refresh,
+    Download,
     Sliders,
     Play,
     Stop,
@@ -221,6 +222,7 @@ impl Icon {
             Self::Priority => regular::LIST_BULLETS,
             Self::Pulse => regular::PULSE,
             Self::Refresh => regular::ARROW_CLOCKWISE,
+            Self::Download => regular::DOWNLOAD_SIMPLE,
             Self::Sliders => regular::SLIDERS_HORIZONTAL,
             Self::Play => fill::PLAY,
             Self::Stop => fill::STOP,
@@ -363,6 +365,37 @@ pub fn toolbar_button<'a>(
         }
     }
 }
+pub(super) fn catalog_update_row(ui: &mut Ui) -> Response {
+    let (background, link) = if ui.visuals().dark_mode {
+        (
+            Color32::from_rgb(24, 33, 46),
+            Color32::from_rgb(158, 197, 255),
+        )
+    } else {
+        (
+            Color32::from_rgb(240, 245, 252),
+            Color32::from_rgb(33, 87, 165),
+        )
+    };
+    let button = Button::new((
+        Icon::Download.text(16.).color(link),
+        RichText::new("Доступны новые правила").size(12.),
+    ))
+    .right_text(strong("Применить", 12.).color(link))
+    .min_size(vec2(ui.available_width(), 36.))
+    .fill(background)
+    .corner_radius(0);
+    let response = ui.add(button);
+    response.widget_info(|| {
+        WidgetInfo::labeled(
+            WidgetType::Button,
+            ui.is_enabled(),
+            "Применить новые правила",
+        )
+    });
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 pub fn icon_button(ui: &mut Ui, icon: Icon, help: &str) -> Response {
     let ink = match icon {
         Icon::More => accent(ui),

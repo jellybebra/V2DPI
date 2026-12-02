@@ -13,11 +13,22 @@ use std::{env, net::TcpListener, path::PathBuf, sync::mpsc::TryRecvError};
 use v2dpi_update::catalog::{self, Catalog, Entry};
 use v2dpi_windows_network as network;
 
+pub enum CatalogRequest {
+    Check,
+    Apply,
+}
+
+enum CatalogReply {
+    Checked(bool),
+    Applied(Catalog),
+}
+
 pub struct Model {
     pub settings: Settings,
     pub catalog: Catalog,
-    pub catalog_status: Option<String>,
-    catalog_request: Option<Receiver<Result<Catalog, String>>>,
+    pending_catalog: bool,
+    pub catalog_error: Option<String>,
+    catalog_request: Option<Receiver<Result<CatalogReply, String>>>,
     pub enabled: bool,
     pub busy: bool,
     pub checking: bool,
@@ -81,7 +92,8 @@ impl Model {
         Ok(Self {
             settings,
             catalog,
-            catalog_status: None,
+            pending_catalog: false,
+            catalog_error: None,
             catalog_request: None,
             enabled: false,
             busy: false,
@@ -400,26 +412,31 @@ impl Model {
         self.remember_error(result);
     }
     pub fn poll(&mut self) {
-        if let Some(request) = &self.catalog_request {
+        // A server or profile switch commits its settings when the worker acknowledges it.
+        // Resolve the selected profile after that switch, before applying new rules.
+        if let Some(request) = self
+            .catalog_request
+            .as_ref()
+            .filter(|_| !self.busy && !self.exiting)
+        {
             match request.try_recv() {
-                Ok(Ok(new)) => {
-                    self.catalog_status = Some(
-                        if new.revision > self.catalog.revision {
-                            "Каталог обновлён"
-                        } else {
-                            "Каталог актуален"
-                        }
-                        .into(),
-                    );
-                    self.catalog = new;
+                Ok(Ok(reply)) => {
                     self.catalog_request = None;
+                    match reply {
+                        CatalogReply::Checked(available) => self.pending_catalog = available,
+                        CatalogReply::Applied(catalog) => {
+                            self.catalog = catalog;
+                            self.pending_catalog = false;
+                            self.apply_selected_recommendation();
+                        }
+                    }
                 }
                 Ok(Err(message)) => {
-                    self.catalog_status = Some(message);
+                    self.catalog_error = Some(message);
                     self.catalog_request = None;
                 }
                 Err(TryRecvError::Disconnected) => {
-                    self.catalog_status = Some("Проверка прервана".into());
+                    self.catalog_error = Some("Обновление каталога прервано".into());
                     self.catalog_request = None;
                 }
                 Err(TryRecvError::Empty) => {}
@@ -592,17 +609,39 @@ impl Model {
         self.catalog_request.is_some()
     }
 
-    pub fn refresh_catalog(&mut self) {
+    pub fn catalog_update_available(&self) -> bool {
+        self.pending_catalog || self.selected_recommendation_update().is_some()
+    }
+
+    pub fn request_catalog(&mut self, request: CatalogRequest) {
         if self.checking_catalog() {
             return;
         }
+        match request {
+            CatalogRequest::Check => self.pending_catalog = false,
+            CatalogRequest::Apply if self.ready().is_err() => return,
+            CatalogRequest::Apply if !self.pending_catalog => {
+                self.catalog_error = None;
+                self.apply_selected_recommendation();
+                return;
+            }
+            CatalogRequest::Apply => (),
+        }
         let (sender, receiver) = mpsc::channel();
         self.catalog_request = Some(receiver);
-        self.catalog_status = Some("Проверка…".into());
+        self.catalog_error = None;
         std::thread::spawn(move || {
             let result = settings::directory()
                 .map_err(|e| e.to_string())
-                .and_then(|dir| catalog::refresh(&dir).map_err(|e| format!("{e:#}")));
+                .and_then(|dir| {
+                    match request {
+                        CatalogRequest::Check => catalog::check(&dir).map(CatalogReply::Checked),
+                        CatalogRequest::Apply => {
+                            catalog::apply_checked(&dir).map(CatalogReply::Applied)
+                        }
+                    }
+                    .map_err(|e| format!("{e:#}"))
+                });
             let _ = sender.send(result);
         });
     }
@@ -626,14 +665,31 @@ impl Model {
             .collect()
     }
 
-    pub fn uses_latest(&self, entry: &Entry) -> bool {
+    fn uses_latest(&self, entry: &Entry) -> bool {
         self.settings
             .current_profile()
             .filter(|p| p.key == entry.key())
-            .is_some_and(|p| p.json == entry.document.to_string())
+            .is_some_and(|p| {
+                serde_json::from_str::<serde_json::Value>(&p.json)
+                    .is_ok_and(|document| document == entry.document)
+            })
     }
 
-    pub fn choose_profile(&mut self, key: &str, _hwnd: isize) {
+    fn selected_recommendation_update(&self) -> Option<&Entry> {
+        self.catalog
+            .profiles
+            .iter()
+            .find(|entry| entry.key() == self.settings.profile && !self.uses_latest(entry))
+    }
+
+    fn apply_selected_recommendation(&mut self) {
+        if let Some(entry) = self.selected_recommendation_update() {
+            let key = entry.key();
+            self.choose_profile(&key);
+        }
+    }
+
+    pub fn choose_profile(&mut self, key: &str) {
         if self.ready().is_err() {
             return;
         }

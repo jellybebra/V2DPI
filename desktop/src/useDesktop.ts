@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
-import { createPreview, previewAction } from "./preview"
+import { advancePreviewUpdate, createPreview, previewAction } from "./preview"
 import type { Action, Page, Snapshot } from "./types"
 
 export function useDesktop() {
@@ -61,6 +61,12 @@ export function useDesktop() {
       clearTimeout(timer)
     }
   }, [attempt])
+  const previewUpdateRunning = mode === "preview" && !!snapshot?.update?.phase
+  useEffect(() => {
+    if (!previewUpdateRunning) return
+    const timer = setInterval(() => setSnapshot(s => s && advancePreviewUpdate(s)), 600)
+    return () => clearInterval(timer)
+  }, [previewUpdateRunning])
   useEffect(() => {
     if (mode !== "preview" || !snapshot?.finder.running) return
     const timer = setInterval(
@@ -109,6 +115,8 @@ export function useDesktop() {
       try {
         if (mode === "preview" && action.type === "refreshGroup") {
           await new Promise((resolve) => setTimeout(resolve, 350))
+          setSnapshot(current => current && previewAction(current, action))
+          return true
         }
         const next =
           mode === "native"
