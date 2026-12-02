@@ -158,22 +158,29 @@ final class AppUpdates: ObservableObject {
         download = job
         downloading = true
         Task {
-            defer { download = nil; downloading = false }
-            do {
-                let staged = try await Task.detached(priority: .utility) { try job.stage(version, app: app, updater: updater) }.value
-                guard !stopping else { staged.discard(); return }
-                // No other main-thread event can intervene between recording the
-                // user's requested restart and initiating that termination.
-                requestedRestart = staged
-                NSApp.terminate(nil)
-            } catch {
-                if !stopping {
-                    alert(error.localizedDescription)
-                    // Refresh metadata in case this release was superseded.
-                    download = nil
-                    check()
-                }
+            let result = await Task.detached(priority: .utility) {
+                try job.stage(version, app: app, updater: updater)
+            }.result
+            // terminateLater runs a nested AppKit loop. Enter it outside the main
+            // dispatch queue so shutdown tasks on the main actor can finish.
+            RunLoop.main.perform {
+                MainActor.assumeIsolated { self.finishDownload(result) }
             }
+        }
+    }
+
+    private func finishDownload(_ result: Result<StagedAppUpdate, Error>) {
+        defer { downloading = false }
+        download = nil
+        switch result {
+        case .success(let staged):
+            guard !stopping else { staged.discard(); return }
+            requestedRestart = staged
+            NSApp.terminate(nil)
+        case .failure(let error):
+            guard !stopping else { return }
+            alert(error.localizedDescription)
+            check()
         }
     }
 
