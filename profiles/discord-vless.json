@@ -388,6 +388,13 @@
         "port": 443
       },
       {
+        "domain": "abs.twimg.com",
+        "network": "tcp",
+        "outbound": "dpi",
+        "override_address": "twimg.twitter.map.fastly.net",
+        "port": 443
+      },
+      {
         "domain": "pbs.twimg.com",
         "outbound": "dpi",
         "override_address": "pbs.twimg.com",
