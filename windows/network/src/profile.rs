@@ -15,6 +15,7 @@ pub(crate) fn builtin(path: &Path) -> Result<Value> {
     let data = match path.file_name().and_then(|s| s.to_str()) {
         Some("youtube-3ggl-direct.json") => profile!("youtube-3ggl-direct"),
         Some("discord-vless.json") => profile!("discord-vless"),
+        Some("githubassets-vless.json") => profile!("githubassets-vless"),
         Some("all-vless.json") => profile!("all-vless"),
         Some("all-except-ru-vless.json") => profile!("all-except-ru-vless"),
         _ => bail!("Этот профиль не поддерживается в Windows"),
@@ -81,9 +82,10 @@ mod tests {
     #[cfg(windows)]
     use std::path::PathBuf;
 
-    const PROFILES: [&str; 4] = [
+    const PROFILES: [&str; 5] = [
         "all-vless.json",
         "discord-vless.json",
+        "githubassets-vless.json",
         "youtube-3ggl-direct.json",
         "all-except-ru-vless.json",
     ];
@@ -91,6 +93,7 @@ mod tests {
     fn profiles_use_native_windows_outbounds_and_dns() {
         for name in PROFILES {
             let profile = builtin(Path::new(name)).unwrap();
+            crate::validate_profile(&profile.to_string()).unwrap_or_else(|e| panic!("{name}: {e}"));
             let config = sing_config(&profile, 49880, 49222, 49223).unwrap();
             assert!(config["inbounds"][0].get("route_exclude_address").is_none());
             assert_eq!(config["outbounds"][2]["server_port"], 49880);

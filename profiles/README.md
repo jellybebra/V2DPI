@@ -6,6 +6,7 @@
 | --- | --- |
 | [Заблокированное + zapret](youtube-3ggl-direct.json) | Профиль с правилами zapret и выборочными маршрутами через VLESS. Для YouTube сохранён прямой TCP к кэшу 3ggl. |
 | [Заблокированное + zapret · Discord через VLESS](discord-vless.json) | Публичный трафик приложения Discord и запросы к доменам Discord идут через выбранный VLESS-сервер. Остальные маршруты такие же, как в «Заблокированное + zapret». |
+| [githubassets → VLESS — YouTube без местных кэшей, кроме 3ggl (DNS и TCP)](githubassets-vless.json) | Домен `githubassets.com` и его поддомены идут через VLESS. Для кэша YouTube 3ggl разрешён прямой TCP, а три группы местных кэшей блокируются на уровне DNS и TCP. |
 | [Всё, кроме РФ](all-except-ru-vless.json) | Домены .ru и .рф, российские IPv4-подсети и локальные сети идут напрямую. Остальной IPv4-трафик идёт через VLESS. |
 | [Всё](all-vless.json) | Весь публичный IPv4-трафик и публичные DNS-запросы идут через VLESS, локальная сеть доступна напрямую. |
 
