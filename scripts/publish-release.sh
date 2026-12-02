@@ -36,11 +36,11 @@ else
   jq -e '.ref == null' <<<"$repo_state" >/dev/null || { echo "Tag $tag already exists without a matching release" >&2; exit 1; }
   notes=$(mktemp)
   trap 'rm -f "$notes"' EXIT
-  printf 'V2DPI %s для Windows x64 и macOS 14 и новее.\n' "$version" >"$notes"
+  printf 'V2DPI %s для Windows x64 и Mac с Apple Silicon (macOS 14 и новее).\n' "$version" >"$notes"
   cat >>"$notes" <<'EOF'
 
 **Windows** — скачайте и откройте `V2DPI-windows-x64.msi`, затем запустите V2DPI из меню «Пуск». В версиях 0.1.10 и 0.1.12 также работает кнопка «Обновить». Приложение и сетевой компонент устанавливаются вместе.
-**macOS** — выберите DMG для своего Mac (`aarch64` для Apple Silicon или `x86_64` для Intel) и перенесите V2DPI в Applications.
+**macOS** — откройте DMG для Apple Silicon (`aarch64`) и перенесите V2DPI в Applications.
 
 Сборка macOS использует локальную ad-hoc подпись. При первом открытии macOS может потребовать подтверждение в разделе «Конфиденциальность и безопасность».
 

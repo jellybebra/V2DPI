@@ -33,24 +33,15 @@ jobs:
 
   build:
     needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-26
-            target: aarch64-apple-darwin
-            arch: arm64
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
-            arch: x86_64
-    runs-on: ${{ matrix.runner }}
+    name: macOS Apple Silicon
+    runs-on: macos-26
     timeout-minutes: 60
     env:
       MACOSX_DEPLOYMENT_TARGET: '14.0'
       V2DPI_VERSION: ${{ needs.prepare.outputs.version }}
       V2DPI_RELEASE_REPOSITORY: ${{ github.repository }}
-      BUILD_TARGET: ${{ matrix.target }}
-      BUILD_ARCH: ${{ matrix.arch }}
+      BUILD_TARGET: aarch64-apple-darwin
+      BUILD_ARCH: arm64
     steps:
       - uses: actions/checkout@v4
         with:
@@ -111,7 +102,7 @@ jobs:
           shasum -a 256 -c SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: zapret-local-release-${{ matrix.target }}
+          name: zapret-local-release-aarch64-apple-darwin
           path: |
             .build/dist/*.dmg
             .build/dist/V2DPI-macos-*.zip
@@ -156,12 +147,9 @@ jobs:
         run: |
           mkdir publish
           cp release/zapret-local-release-windows-x64/{V2DPI-windows-x64.zip,V2DPI-windows-x64.msi} publish/
-          for arch in aarch64 x86_64; do
-            package="release/zapret-local-release-${arch}-apple-darwin"
-            (cd "$package" && sha256sum --check SHA256SUMS.txt)
-            cp "$package/V2DPI_${V2DPI_VERSION}_${arch}.dmg" "$package/V2DPI-macos-${arch}.zip" publish/
-          done
-          cp release/zapret-local-release-aarch64-apple-darwin/flowseal-source-*.tar.gz publish/
+          package=release/zapret-local-release-aarch64-apple-darwin
+          (cd "$package" && sha256sum --check SHA256SUMS.txt)
+          cp "$package/V2DPI_${V2DPI_VERSION}_aarch64.dmg" "$package/V2DPI-macos-aarch64.zip" "$package"/flowseal-source-*.tar.gz publish/
       - name: Sign updater manifest
         env:
           V2DPI_UPDATE_SIGNING_KEY: ${{ secrets.V2DPI_UPDATE_SIGNING_KEY }}
