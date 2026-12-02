@@ -45,16 +45,16 @@ final class ManagementDesktop {
         self.openNative = openNative
     }
 
-    func show(_ destination: ManagementPage) throws {
-        page = destination
+    func show(_ destination: ManagementPage? = nil) throws {
+        if let destination { page = destination }
         if let child = process, child.isRunning, let input {
-            try send(["event": "navigate", "page": destination.desktopID], to: input)
+            try send(["event": destination == nil ? "show" : "navigate", "page": page.desktopID], to: input)
             return
         }
         guard let executable else { throw ProxyError("Не найден исполняемый файл") }
         let child = Process(), requests = Pipe(), replies = Pipe()
         child.executableURL = executable
-        child.arguments = ["--native-bridge", "--page", destination.desktopID]
+        child.arguments = ["--native-bridge", "--page", page.desktopID]
         child.standardInput = replies
         child.standardOutput = requests
         let writer = replies.fileHandleForWriting
@@ -110,6 +110,9 @@ final class ManagementDesktop {
               let id = request["id"] as? Int else { throw ProxyError("Некорректный запрос окна управления") }
         do {
             switch request["command"] as? String {
+            case "connectionReport":
+                try send(["id": id, "result": model.connectionReport(version: updates.installedVersion)], to: writer)
+                return
             case "finderOptions":
                 var options = try finder.loadedOptions()
                 options.speedTest = options.speedTest ?? false
@@ -168,7 +171,7 @@ final class ManagementDesktop {
     }
 
     private var updateStatus: String {
-        if updates.downloading { return "Загрузка…" }
+        if let progress = updates.progress { return progress.title }
         if case .checking = updates.checkStatus { return "Проверка…" }
         if case let .failed(reason) = updates.checkStatus { return reason }
         if let version = updates.availableVersion { return "Доступна " + version }
@@ -180,9 +183,13 @@ final class ManagementDesktop {
         let groups: [[String: Any]] = sources.keys.sorted().map { source in
             ["id": identifier(source), "name": URLComponents(string: source)?.host ?? "Подписка", "rows": sources[source] ?? []]
         }
-        let update: [String: Any] = ["version": updates.installedVersion ?? "", "status": updateStatus,
+        var update: [String: Any] = ["version": updates.installedVersion ?? "", "status": updateStatus,
                                      "available": updates.availableVersion != nil,
                                      "busy": updates.downloading || updates.checkStatus == .checking]
+        if case let .receiving(received, total) = updates.progress {
+            update["received"] = received
+            update["total"] = total
+        }
         let servers = model.servers.map { server -> [String: Any] in
             var row: [String: Any] = ["id": server.id, "name": server.name, "address": server.endpointLabel ?? ""]
             if let source = server.subscription {
@@ -217,8 +224,15 @@ final class ManagementDesktop {
         let notice: String? = model.state.error ?? model.notice
         let loginStatus = SMAppService.mainApp.status
         return [
+            "theme": AppearanceSettings.shared.theme.rawValue, "hideOnStartup": AppearanceSettings.shared.hideOnStartup,
+            "showInDock": AppearanceSettings.shared.showInDock,
+            "connectionReport": true,
             "port": model.state.port, "autostart": loginStatus == .enabled || loginStatus == .requiresApproval,
             "servers": servers, "profiles": profiles, "finder": finderState,
+            "refreshingGroup": model.refreshingSubscription.map(identifier) as Any,
+            "refreshedUntil": Dictionary(uniqueKeysWithValues: model.subscriptionChecksUntil.map {
+                (identifier($0.key), Int64($0.value.timeIntervalSince1970 * 1000))
+            }),
             "selectedServer": selectedServer as Any,
             "selectedProfile": model.state.selectedProfileID as Any,
             "enabled": model.isConnected, "busy": model.busy, "checking": model.probes.isChecking,
@@ -238,6 +252,15 @@ final class ManagementDesktop {
         }
         let type = try string("type")
         switch type {
+        case "setTheme":
+            guard let theme = AppTheme(rawValue: try string("theme")) else { throw ProxyError("Неизвестная тема") }
+            AppearanceSettings.shared.theme = theme
+        case "setHideOnStartup":
+            guard let hidden = action["enabled"] as? Bool else { throw ProxyError("Не указан режим окна") }
+            AppearanceSettings.shared.hideOnStartup = hidden
+        case "setShowInDock":
+            guard let enabled = action["enabled"] as? Bool else { throw ProxyError("Не указан режим Dock") }
+            AppearanceSettings.shared.showInDock = enabled
         case "openNative":
             let id = try string("page")
             guard let destination = ManagementPage.allCases.first(where: { $0.desktopID == id }) else { throw ProxyError("Неизвестный раздел") }
@@ -304,12 +327,15 @@ final class ManagementDesktop {
                 guard let enabled = action["enabled"] as? Bool else { throw ProxyError("Некорректный параметр автозапуска") }
                 try await AppLogin.setEnabled(enabled)
             case "toggle": model.isConnected.toggle()
+            case "importProfile":
+                let document = try EditableProfileConfiguration.parse(string("json"))
+                try await model.importConfiguration(document, replacing: action["id"] as? String)
             case "selectServer": model.choose(try server())
             case "saveProfile":
                 let id = try string("id")
                 guard !id.hasPrefix("recommended:"),
                       let original = id.isEmpty ? draft : model.personalConfigurations.first(where: { $0.key == id }) else {
-                    throw ProxyError("Откройте редактируемый профиль")
+                    throw ProxyError("Свой профиль не найден")
                 }
                 let changed = try EditableProfileConfiguration.parse(string("json")).updating(original)
                 await model.saveConfiguration(changed)

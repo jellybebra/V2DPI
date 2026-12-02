@@ -23,6 +23,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var model: ProxyModel?
     private let updates = AppUpdates()
     private var statusItem: NSStatusItem?
+    private weak var updateMenuItem: NSMenuItem?
+    private var progressObserver: AnyCancellable?
 
     private var pasteMonitor: Any?
     private var managerWindow: NSWindow?
@@ -41,12 +43,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.showNativeManagement(page)
             })
         }
-        let page = destination ?? .servers
         do {
-            try desktop?.show(page)
+            try desktop?.show(destination)
         } catch {
             model.notice = "Не удалось открыть интерфейс V2DPI: " + error.localizedDescription
-            showNativeManagement(page)
+            showNativeManagement(destination)
         }
     }
 
@@ -84,7 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
+        AppearanceSettings.shared.applyDockVisibility()
         if let id = Bundle.main.bundleIdentifier,
            let existing = NSRunningApplication.runningApplications(withBundleIdentifier: id)
             .first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }) {
@@ -92,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
+        NSApp.appearance = AppearanceSettings.shared.theme.appearance
         // Start the saved proxy session on launch, even before opening the menu.
         let model = ProxyModel()
         self.model = model
@@ -114,6 +116,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.autoenablesItems = false
         menu.delegate = self
         item.menu = menu
+        progressObserver = updates.$progress.sink { [weak self] value in
+            if let value { self?.updateMenuItem?.title = value.title }
+        }
+        if !AppearanceSettings.shared.hideOnStartup { showManagement() }
     }
 
     private func handlePaste(_ event: NSEvent) -> Bool {
@@ -130,8 +136,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             editor.paste(nil)
             return true
         }
-        guard window.sheetParent == nil, window.attachedSheet == nil else { return false }
         guard !event.isARepeat else { return true }
+        if let request = navigation.profileImport, window.attachedSheet == nil {
+            request.paste()
+            return true
+        }
+        guard window.sheetParent == nil, window.attachedSheet == nil else { return false }
+        if NativeProfileImport.clipboardHasProfile {
+            let request = NativeProfileImport()
+            request.paste()
+            navigation.page = .profiles
+            navigation.profileImport = request
+            return true
+        }
 
         navigation.page = .servers
         importClipboard(model)
@@ -161,7 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         func command(_ title: String, _ action: Selector?, in parent: NSMenu,
                      enabled: Bool = true, key: String = "") -> NSMenuItem {
             let isMainMenu = parent === menu
-            let label = menuLabel(title, font: parent.font, width: isMainMenu ? 300 : 400,
+            let label = menuLabel(title, font: parent.font, width: isMainMenu ? 212 : 400,
                                   keepEnding: !isMainMenu)
             let item = parent.addItem(withTitle: label, action: action, keyEquivalent: key)
             if label != title {
@@ -212,8 +229,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         command("Открыть V2DPI", #selector(openFromMenu), in: menu)
         command("Вставить ссылку", #selector(pasteFromMenu), in: menu, enabled: !model.busy, key: "v")
         if let version = updates.availableVersion {
-            command(updates.downloading ? "Загрузка и проверка " + version + "…" : "Обновить до " + version,
-                    #selector(updateFromMenu), in: menu, enabled: !updates.downloading)
+            updateMenuItem = command(updates.progress?.title ?? "Обновить " + version,
+                                     #selector(updateFromMenu), in: menu, enabled: !updates.downloading)
         }
         menu.addItem(.separator())
         command("Выйти", #selector(NSApplication.terminate(_:)), in: menu, key: "q").target = NSApp
@@ -221,7 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleProxy() { model?.isConnected.toggle() }
     @objc private func openFromMenu() { showManagement() }
-    @objc private func updateFromMenu() { updates.activate() }
+    @objc private func updateFromMenu() { showManagement(.settings); updates.activate() }
     @objc private func pasteFromMenu() {
         guard let model, !model.busy else { return }
         showManagement(.servers)
@@ -252,7 +269,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let model else { return .terminateNow }
         updates.stopChecking()
         model.shutdown {
-            self.updates.finishRequestedRestart()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -332,6 +348,7 @@ private func serverTitle(_ server: ProxyServer, probe: ServerProbeResult?) -> St
 
 private final class ManagementNavigation: ObservableObject {
     @Published var page = ManagementPage.servers
+    @Published var profileImport: NativeProfileImport?
 }
 
 private struct ProfileMenu: View {
@@ -495,7 +512,7 @@ private struct ManagementView: View {
                 switch navigation.page {
                 case .servers:
                     ServerManager(model: model, finder: finder) { navigation.page = .search }
-                case .profiles: ProfileManager(model: model)
+                case .profiles: ProfileManager(model: model, importing: $navigation.profileImport)
                 case .search: FinderSettingsView(finder: finder)
                 case .settings: GeneralSettingsView(model: model, updates: updates)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -511,6 +528,7 @@ private struct ManagementView: View {
 
 @MainActor
 private struct GeneralSettingsView: View {
+    @ObservedObject private var appearance = AppearanceSettings.shared
     @ObservedObject var model: ProxyModel
     @ObservedObject var updates: AppUpdates
     @State private var port = ""
@@ -546,6 +564,14 @@ private struct GeneralSettingsView: View {
 
     private var applicationSection: some View {
         VStack(alignment: .leading, spacing: 12) {
+            Picker("Тема", selection: $appearance.theme) {
+                ForEach(AppTheme.allCases, id: \.self) { Text($0.title).tag($0) }
+            }.pickerStyle(.segmented)
+            Toggle("Скрывать окно при запуске", isOn: $appearance.hideOnStartup)
+                .toggleStyle(.switch).controlSize(.small)
+            Toggle("Показывать V2DPI в Dock", isOn: $appearance.showInDock)
+                .toggleStyle(.switch).controlSize(.small)
+            Divider()
             HStack {
                 Text("Автозапуск")
                 Spacer()
@@ -624,13 +650,18 @@ private struct GeneralSettingsView: View {
                     }
             }
             Spacer(minLength: 4)
-            if let version = updates.availableVersion {
+            if let progress = updates.progress {
+                Text(progress.title).font(.callout.monospacedDigit())
+                if let percent = progress.percent {
+                    ProgressView(value: Double(percent), total: 100).frame(width: 55)
+                } else { ProgressView().controlSize(.small) }
+            } else if let version = updates.availableVersion {
                 Menu {
                     Button("Проверить обновления", action: updates.check)
                 } label: {
                     ZStack {
                         Text("Обновить до \(version)").hidden()
-                        Text(updates.downloading ? "Загрузка…" : updates.checkStatus == .checking ? "Проверка…" : "Обновить до \(version)")
+                        Text(updates.checkStatus == .checking ? "Проверка…" : "Обновить до \(version)")
                     }
                 } primaryAction: { updates.activate() }
                 .disabled(updates.downloading || updates.checkStatus == .checking)

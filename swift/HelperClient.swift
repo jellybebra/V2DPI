@@ -21,6 +21,10 @@ struct ProxyError: LocalizedError, Sendable {
     init(_ message: String) { self.message = message }
 }
 
+struct OutdatedHelper: LocalizedError {
+    var errorDescription: String? { "Сетевой помощник требует обновления" }
+}
+
 final class HelperClient {
     static let path = "/var/run/com.jellybebra.zapret-cudy.sock"
     private var descriptor: Int32 = -1
@@ -107,10 +111,10 @@ final class HelperClient {
         let line = pending.prefix(upTo: end)
         let reply = try JSONDecoder().decode(HelperReply.self, from: line)
         pending.removeSubrange(...end)
-        guard reply.version == (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0") else {
-            throw ProxyError("Сетевой помощник требует обновления")
+        guard reply.version == (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"),
+              reply.protocolVersion == 27 else {
+            throw OutdatedHelper()
         }
-        guard reply.protocolVersion == 27 else { throw ProxyError("Сетевой помощник требует обновления") }
         completed = true
         return reply
     }

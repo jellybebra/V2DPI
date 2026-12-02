@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct NetworkDomainRule: Codable, Equatable, Sendable {
     var domain: String
@@ -103,7 +104,7 @@ struct PolicyEntry: Codable, Identifiable, Equatable, Sendable {
 
 struct ProfileManager: View {
     @ObservedObject var model: ProxyModel
-    @State private var editing: ProfileConfiguration?
+    @Binding var importing: NativeProfileImport?
     @State private var deleting: ProfileConfiguration?
     @State private var renaming: ProfileConfiguration?
     @State private var name = ""
@@ -113,7 +114,7 @@ struct ProfileManager: View {
             HStack {
                 Text("Профили").font(.system(size: 25, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button("Добавить профиль", systemImage: "plus", action: addProfile).disabled(model.busy)
+                Button("Добавить профиль", systemImage: "plus") { importing = NativeProfileImport() }.disabled(model.busy)
             }
             List {
                 HStack {
@@ -133,6 +134,7 @@ struct ProfileManager: View {
                             Button("Обновить профиль") { model.useRecommended(entry) }.buttonStyle(.borderless)
                         }
                         Menu {
+                            Button("Экспортировать файл…") { export { entry.document } }
                             Button("Создать копию") { model.useRecommended(entry, copying: true) }
                         } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -144,10 +146,9 @@ struct ProfileManager: View {
                     ForEach(model.personalConfigurations) { config in
                         let selected = config.key == model.state.selectedProfileID
                         ManagementRow(name: config.name, selected: selected, select: selected ? nil : { model.selectConfiguration(config.key) }) {
-                            Button { editing = config } label: { Image(systemName: "square.and.pencil").frame(width: 24, height: 24) }
-                                .buttonStyle(.borderless).help("Редактировать профиль")
-                                .accessibilityLabel("Редактировать профиль \(config.name)")
                             Menu {
+                                Button("Экспортировать файл…") { export { try EditableProfileConfiguration(config) } }
+                                Button("Заменить из файла…") { importing = NativeProfileImport(target: config) }
                                 Button("Создать копию") {
                                     Task { _ = await model.createConfiguration(copying: config.key) }
                                 }.disabled(model.busy)
@@ -171,11 +172,18 @@ struct ProfileManager: View {
             if let error = model.state.error { Text(error).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .sheet(item: $editing) { ConfigurationEditor(model: model, configuration: $0) }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !model.busy, let file = urls.first, file.isFileURL else { return false }
+            let request = NativeProfileImport()
+            request.read(file)
+            importing = request
+            return true
+        }
+        .sheet(item: $importing) { ProfileFileSheet(model: model, request: $0) }
         .alert("Название профиля", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { original in
             TextField("Название", text: $name)
             Button("Сохранить") {
-                var config = original; config.name = name; Task { await model.saveConfiguration(config) }
+                Task { await model.renameConfiguration(original.key, to: name) }
             }
             Button("Отмена", role: .cancel) {}
         } message: { _ in }
@@ -185,62 +193,115 @@ struct ProfileManager: View {
         } message: { config in Text(config.name) }
     }
 
-    private func addProfile() {
-        Task { editing = await model.newConfiguration() }
+    private func export(_ document: () throws -> EditableProfileConfiguration) {
+        do {
+            let profile = try document()
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.json]
+            panel.nameFieldStringValue = profile.name.replacingOccurrences(of: "/", with: "_") + ".json"
+            if panel.runModal() == .OK, let url = panel.url {
+                try Data(profile.text().utf8).write(to: url, options: .atomic)
+            }
+        } catch { model.notice = error.localizedDescription }
     }
 }
 
-private struct ConfigurationEditor: View {
-    @Environment(\.managementSize) private var windowSize
+@MainActor
+final class NativeProfileImport: ObservableObject, Identifiable {
+    let target: ProfileConfiguration?
+    @Published private(set) var document: EditableProfileConfiguration?
+    @Published var error: String?
+    private static let maxBytes = 2 * 1024 * 1024
+
+    init(target: ProfileConfiguration? = nil) { self.target = target }
+
+    private func load(_ source: () throws -> String) {
+        do {
+            let text = try source().trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{feff}")))
+            guard text.utf8.count <= Self.maxBytes else { throw ProxyError("Размер профиля превышает 2 МиБ.") }
+            let unwrapped = text.replacingOccurrences(of: #"(?is)^(?:\x60{3}|~~~)(?:json)?\s*\n(.*?)\n?(?:\x60{3}|~~~)$"#,
+                                                      with: "$1", options: .regularExpression)
+            document = try EditableProfileConfiguration.parse(unwrapped)
+            error = nil
+        } catch { document = nil; self.error = error.localizedDescription }
+    }
+
+    func read(_ url: URL) {
+        load {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            let data = try handle.read(upToCount: Self.maxBytes + 1) ?? Data()
+            guard data.count <= Self.maxBytes else { throw ProxyError("Размер файла превышает 2 МиБ.") }
+            guard let text = String(data: data, encoding: .utf8) else { throw ProxyError("Сохраните файл в кодировке UTF-8.") }
+            return text
+        }
+    }
+
+    static var clipboardHasProfile: Bool {
+        let board = NSPasteboard.general
+        if let file = NSURL(from: board), file.isFileURL, file.pathExtension?.lowercased() == "json" { return true }
+        let text = board.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return ["{", String(repeating: "\u{60}", count: 3), "~~~"].contains { text.hasPrefix($0) }
+    }
+
+    func paste() {
+        let board = NSPasteboard.general
+        if let url = NSURL(from: board), url.isFileURL { read(url as URL) }
+        else { load { board.string(forType: .string) ?? "" } }
+    }
+}
+
+private struct ProfileFileSheet: View {
     @ObservedObject var model: ProxyModel
+    @ObservedObject var request: NativeProfileImport
     @Environment(\.dismiss) private var dismiss
-    let configuration: ProfileConfiguration
-    @State private var text = ""
-    @State private var error: String?
+
+    private func chooseFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.canChooseDirectories = false
+        if panel.runModal() == .OK, let url = panel.url { request.read(url) }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Профиль: \(configuration.name)").font(.title2.weight(.semibold))
-            Text("Пути к спискам: [списки]/имя.txt.")
-                .font(.caption).foregroundStyle(.secondary)
-            TextEditor(text: $text).font(.system(size: 12, design: .monospaced))
-                .disableAutocorrection(true).border(Color.secondary.opacity(0.3))
-                .accessibilityLabel("JSON конфигурации")
-            if let message = error ?? model.state.error { Text(message).foregroundStyle(.red).textSelection(.enabled) }
-            HStack {
-                Menu("Файл") {
-                    Button("Открыть файл…") {
-                        let panel = NSOpenPanel(); panel.canChooseDirectories = false
-                        if panel.runModal() == .OK, let url = panel.url {
-                            do { text = try String(contentsOf: url, encoding: .utf8); error = nil }
-                            catch { self.error = error.localizedDescription }
+        VStack(alignment: .leading, spacing: 16) {
+            Text(request.target.map { "Заменить «" + $0.name + "»" } ?? "Добавить профиль")
+                .font(.title2.weight(.semibold))
+            if let document = request.document {
+                let name = request.target?.name ?? ProfileConfiguration.availableName(document.name,
+                    among: model.catalog.profiles.map(\.document.name) + model.personalConfigurations.map(\.name))
+                Text(document.name).fontWeight(.medium)
+                if name != document.name { Text("Будет сохранён как «" + name + "».").foregroundStyle(.secondary) }
+                if let target = request.target, model.isConnected, target.key == model.state.selectedProfileID {
+                    Text("После замены V2DPI переподключится с этим профилем.").foregroundStyle(.secondary)
+                }
+                HStack {
+                    Button("Другой файл…", action: chooseFile)
+                    Spacer()
+                    Button(request.target == nil ? "Добавить" : "Заменить") {
+                        var named = document
+                        named.name = name
+                        Task {
+                            do { try await model.importConfiguration(named, replacing: request.target?.key); dismiss() }
+                            catch { request.error = error.localizedDescription }
                         }
-                    }
-                    Button("Сохранить в файл…") {
-                        let panel = NSSavePanel(); panel.nameFieldStringValue = "v2dpi-configuration.json"
-                        if panel.runModal() == .OK, let url = panel.url {
-                            do { try Data(text.utf8).write(to: url, options: .atomic); try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) }
-                            catch { self.error = error.localizedDescription }
-                        }
-                    }
-                }.fixedSize()
-                Spacer()
-                Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Применить") {
-                    Task {
-                        do {
-                            let document = try EditableProfileConfiguration.parse(text)
-                            let updated = try document.updating(configuration)
-                            error = nil
-                            await model.saveConfiguration(updated)
-                            if model.state.error == nil { dismiss() }
-                        } catch { self.error = "Конфигурация не применена: " + error.localizedDescription }
-                    }
-                }.disabled(model.busy)
+                    }.keyboardShortcut(.defaultAction)
+                }
+            } else {
+                VStack(spacing: 10) {
+                    Button("Выбрать файл…", action: chooseFile)
+                    Text("Перетащите JSON сюда или вставьте его из буфера обмена.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, minHeight: 82)
             }
-        }.padding(16).frame(width: min(720, windowSize.width - 16), height: min(500, windowSize.height - 24))
-        .task {
-            do { text = try EditableProfileConfiguration(configuration).text() }
-            catch { self.error = error.localizedDescription }
+            if let error = request.error { Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled) }
+            HStack { Spacer(); Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction) }
+        }
+        .padding(22).frame(width: 440).disabled(model.busy)
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !model.busy, let file = urls.first, file.isFileURL else { return false }
+            request.read(file)
+            return true
         }
     }
 }

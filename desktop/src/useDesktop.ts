@@ -99,7 +99,17 @@ export function useDesktop() {
       ++revision.current
       setPendingAction(action.type)
       setError("")
+      if (action.type === "refreshGroup") {
+        setSnapshot({
+          ...snapshot,
+          refreshingGroup: action.id,
+          refreshedUntil: { ...snapshot.refreshedUntil, [action.id]: 0 },
+        })
+      }
       try {
+        if (mode === "preview" && action.type === "refreshGroup") {
+          await new Promise((resolve) => setTimeout(resolve, 350))
+        }
         const next =
           mode === "native"
             ? await invoke<Snapshot>("action", { payload: action })
@@ -107,6 +117,9 @@ export function useDesktop() {
         setSnapshot(next)
         return true
       } catch (e) {
+        if (action.type === "refreshGroup") {
+          setSnapshot((s) => s && { ...s, refreshingGroup: null })
+        }
         setError(e instanceof Error ? e.message : String(e))
         return false
       } finally {

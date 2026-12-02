@@ -6,7 +6,9 @@
 mod bridge;
 mod profile_files;
 
-use profile_files::{export_profile_file, import_profile_file};
+use profile_files::{
+    copy_text, export_connection_report, export_profile_file, import_profile_file, read_pasted_text,
+};
 
 use bridge::NativeBridge;
 use serde::Serialize;
@@ -70,6 +72,15 @@ async fn profile_document(id: String, state: State<'_, Desktop>) -> Result<Strin
 }
 
 #[tauri::command]
+async fn connection_report(state: State<'_, Desktop>) -> Result<String, String> {
+    let reply = state
+        .native()?
+        .request("connectionReport", json!({}))
+        .await?;
+    serde_json::from_value(reply).map_err(|_| "Не удалось прочитать отчёт.".into())
+}
+
+#[tauri::command]
 async fn action(payload: Value, state: State<'_, Desktop>) -> Result<Value, String> {
     state.native()?.request("action", payload).await
 }
@@ -83,6 +94,18 @@ fn main() {
         .map_or_else(|| "servers".into(), |pair| pair[1].clone());
 
     tauri::Builder::default()
+        .on_window_event(move |window, event| {
+            #[cfg(target_os = "macos")]
+            if native && window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    if window.hide().is_ok() {
+                        api.prevent_close();
+                    }
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (window, event);
+        })
         .manage(Desktop {
             bridge: native.then(NativeBridge::new),
             page: Mutex::new(page),
@@ -105,7 +128,11 @@ fn main() {
             profile_document,
             finder_options,
             import_profile_file,
-            export_profile_file
+            export_profile_file,
+            copy_text,
+            read_pasted_text,
+            connection_report,
+            export_connection_report
         ])
         .run(tauri::generate_context!())
         .expect("Не удалось открыть окно V2DPI");

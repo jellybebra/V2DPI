@@ -230,7 +230,7 @@ impl TrayMenu {
         menu.command(root, "Вставить ссылку", Choice::Paste, ready, false)?;
         if let Some(version) = app.updater.available() {
             let title = if app.updater.downloading {
-                format!("Загрузка {version}…")
+                app.updater.status.clone()
             } else {
                 format!("Обновить до {version}")
             };

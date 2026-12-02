@@ -1,5 +1,8 @@
 import { FileSliders, Server, Settings2 } from "lucide-react"
-import { useEffect } from "react"
+import { useEffect, useState } from "react"
+import { invoke, isTauri } from "@tauri-apps/api/core"
+import { getCurrentWindow } from "@tauri-apps/api/window"
+import { ProfileImport, type ImportRequest } from "./ProfileImport"
 import { useDefaultLayout } from "react-resizable-panels"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "./components/ui/resizable"
 import { Spinner } from "./components/ui/spinner"
@@ -19,20 +22,33 @@ const tabs = [
   ["settings", "Настройки", Settings2],
 ] as const
 export default function App() {
-  const { snapshot, mode, page, setPage, act, pending, reordering, error, clearError, retry } = useDesktop()
+  const { snapshot, mode, page, setPage, act, pending, reordering, error, clearError, retry } =
+    useDesktop()
+  const [importRequest, setImportRequest] = useState<ImportRequest | null>(null)
+  const theme = snapshot?.theme ?? "system"
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
     id: "management-panels",
     panelIds: ["catalog", "connection"],
     onlySaveAfterUserInteractions: true,
   })
-  const finderOptions = useFinderOptions(page === "finder" && !!snapshot, mode === "preview", pending || !!snapshot?.busy, act)
+  const finderOptions = useFinderOptions(
+    page === "finder" && !!snapshot,
+    mode === "preview",
+    pending || !!snapshot?.busy,
+    act
+  )
   useEffect(() => {
     const scheme = matchMedia("(prefers-color-scheme: dark)")
-    const apply = () => document.documentElement.classList.toggle("dark", scheme.matches)
+    if (isTauri()) void getCurrentWindow().setTheme(theme === "system" ? null : theme)
+    const apply = () =>
+      document.documentElement.classList.toggle(
+        "dark",
+        theme === "dark" || (theme === "system" && scheme.matches)
+      )
     apply()
     scheme.addEventListener("change", apply)
     return () => scheme.removeEventListener("change", apply)
-  }, [])
+  }, [theme])
   useEffect(() => {
     function shortcut(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key === "," && !document.querySelector('[role="dialog"]')) {
@@ -44,19 +60,86 @@ export default function App() {
     return () => window.removeEventListener("keydown", shortcut)
   }, [setPage])
   useEffect(() => {
+    function blocked(target: EventTarget | null) {
+      const dialog = document.querySelector('[role="dialog"]')
+      return (
+        pending ||
+        snapshot?.busy ||
+        dialog?.getAttribute("aria-busy") === "true" ||
+        (dialog && !dialog.hasAttribute("data-profile-import")) ||
+        (target instanceof Element && target.closest("input,textarea,[contenteditable=true]"))
+      )
+    }
+    function receive(source: File | string) {
+      const importing = !!document.querySelector("[data-profile-import]")
+      const link = typeof source === "string" && /^(https?:\/\/|vless:\/\/)/i.test(source.trim())
+      if (
+        source instanceof File ||
+        importing ||
+        (page === "profiles" && !link) ||
+        (typeof source === "string" && /^(?:\{|~~~|\x60{3})/.test(source.trim()))
+      ) {
+        setPage("profiles")
+        clearError()
+        setImportRequest((previous) => ({ target: previous?.target, source }))
+        return true
+      }
+      if (link) {
+        setPage("servers")
+        void act({ type: "addServer", name: "", value: source.trim() })
+        return true
+      }
+      return false
+    }
     function paste(event: ClipboardEvent) {
-      const field =
-        event.target instanceof Element && event.target.closest("input,textarea,[contenteditable=true]")
-      if (field || pending || snapshot?.busy || document.querySelector('[role="dialog"]')) return
-      const value = event.clipboardData?.getData("text/plain").trim()
-      if (!value || !/^(https?:\/\/|vless:\/\/)/i.test(value)) return
+      if (blocked(event.target)) return
+      const source = event.clipboardData?.files[0] ?? event.clipboardData?.getData("text/plain")
+      if (source && receive(source)) event.preventDefault()
+    }
+    async function pasteShortcut(event: KeyboardEvent) {
+      if (
+        event.code !== "KeyV" ||
+        event.altKey ||
+        event.shiftKey ||
+        event.repeat ||
+        blocked(event.target)
+      )
+        return
+      // macOS ordinarily treats Control-V as a text navigation command.
+      if (
+        (isTauri() && (event.ctrlKey || event.metaKey)) ||
+        (navigator.platform.includes("Mac") && event.ctrlKey)
+      ) {
+        event.preventDefault()
+        try {
+          const value = isTauri()
+            ? await invoke<string>("read_pasted_text")
+            : await navigator.clipboard.readText()
+          if (value) receive(value)
+        } catch (e) {
+          setPage("profiles")
+          setImportRequest((previous) => ({ target: previous?.target, error: String(e) }))
+        }
+      }
+    }
+    function drop(event: DragEvent) {
+      if (!event.dataTransfer?.types.includes("Files")) return
       event.preventDefault()
-      setPage("servers")
-      void act({ type: "addServer", name: "", value })
+      if (event.type !== "drop" || blocked(null)) return
+      const file = event.dataTransfer.files[0]
+      if (file) receive(file)
     }
     document.addEventListener("paste", paste)
-    return () => document.removeEventListener("paste", paste)
-  }, [act, pending, snapshot?.busy, setPage])
+    document.addEventListener("keydown", pasteShortcut)
+    document.addEventListener("dragover", drop)
+    document.addEventListener("drop", drop)
+    return () => {
+      document.removeEventListener("paste", paste)
+      document.removeEventListener("keydown", pasteShortcut)
+      document.removeEventListener("dragover", drop)
+      document.removeEventListener("drop", drop)
+    }
+  }, [act, pending, snapshot?.busy, page, setPage, clearError])
   useEffect(() => {
     document.title = mode === "preview" ? "V2DPI — Предпросмотр" : "V2DPI"
   }, [mode])
@@ -83,7 +166,11 @@ export default function App() {
   }
   return (
     <main className="management">
-      <ResizablePanelGroup orientation="horizontal" defaultLayout={defaultLayout} onLayoutChanged={onLayoutChanged}>
+      <ResizablePanelGroup
+        orientation="horizontal"
+        defaultLayout={defaultLayout}
+        onLayoutChanged={onLayoutChanged}
+      >
         <ResizablePanel id="catalog" defaultSize="58%" minSize="26.5rem">
           <Tabs
             className="left-panel"
@@ -130,7 +217,15 @@ export default function App() {
                   }}
                 />
               )}
-              {page === "profiles" && <Profiles {...props} />}
+              {page === "profiles" && (
+                <Profiles
+                  {...props}
+                  onImport={(target) => {
+                    clearError()
+                    setImportRequest({ target })
+                  }}
+                />
+              )}
               {page === "settings" && <Settings {...props} />}
               {page === "finder" && (
                 <FinderSettings
@@ -161,6 +256,16 @@ export default function App() {
           <Connection {...props} reordering={reordering} />
         </ResizablePanel>
       </ResizablePanelGroup>
+      {importRequest && (
+        <ProfileImport
+          {...props}
+          request={importRequest}
+          onClose={() => {
+            clearError()
+            setImportRequest(null)
+          }}
+        />
+      )}
     </main>
   )
 }

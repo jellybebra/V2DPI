@@ -163,4 +163,10 @@ body:has([role=dialog]) .page > .error { display: none; }
 .management-dialog .dialog-body:empty { display: none; }
 .management-dialog [data-slot=dialog-footer] { @apply shrink-0 border-t bg-muted/35 px-6 py-3; }
 .compact-dialog { @apply sm:max-w-md; }
-.editor-dialog { @apply sm:max-w-3xl; }
+.management-dialog[data-state] { animation: none; }
+.theme-picker { @apply inline-flex rounded-lg bg-muted p-0.5; }
+.theme-picker label { @apply relative cursor-pointer; }
+.theme-picker input { @apply sr-only; }
+.theme-picker span { @apply block rounded-md px-2.5 py-1 text-sm text-muted-foreground; }
+.theme-picker input:checked + span { @apply bg-background font-medium text-foreground shadow-sm; }
+.theme-picker input:focus-visible + span { @apply outline-2 outline-ring; }

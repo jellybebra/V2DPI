@@ -1,8 +1,20 @@
 import { useState } from "react"
-import { Copy, Ellipsis, FileSliders, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react"
+import {
+  ClipboardCopy,
+  Copy,
+  Download,
+  Ellipsis,
+  FileInput,
+  FileSliders,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from "lucide-react"
+import { invoke } from "@tauri-apps/api/core"
 import { SortableList } from "./SortableList"
-import { availableProfileName } from "./preview"
-import ProfileEditor from "./ProfileEditor"
+import { getPreviewProfileDocument } from "./preview"
+import { copyText, saveTextFile } from "./profileFiles"
 import { Button } from "./components/ui/button"
 import { Input } from "./components/ui/input"
 import { ItemActions } from "./components/ui/item"
@@ -31,15 +43,30 @@ export function Profiles({
   preview,
   error,
   clearError,
-}: ScreenProps & { error: string; clearError: () => void }) {
-  const [editor, setEditor] = useState<string | null>(null)
+  onImport,
+}: ScreenProps & { error: string; clearError: () => void; onImport: (target?: Profile) => void }) {
+  const [shareStatus, setShareStatus] = useState("")
   const [form, setForm] = useState<{ item: Profile; remove: boolean } | null>(null)
   const [name, setName] = useState("")
-  const editing = s.profiles.find((p) => p.id === editor)
+  async function share(item: Profile, copy: boolean) {
+    setShareStatus("")
+    try {
+      const json = preview
+        ? (item.document ?? getPreviewProfileDocument(item.name))
+        : await invoke<string>("profile_document", { id: item.id })
+      if (copy) {
+        await copyText(json)
+        setShareStatus("JSON профиля скопирован")
+      } else {
+        await saveTextFile(json, item.name, "profile")
+      }
+    } catch (e) {
+      setShareStatus(e instanceof Error ? e.message : String(e))
+    }
+  }
   const close = () => {
     clearError()
     setForm(null)
-    setEditor(null)
   }
   return (
     <>
@@ -50,10 +77,7 @@ export function Profiles({
           variant="default"
           label="Добавить профиль"
           disabled={locked}
-          onClick={() => {
-            clearError()
-            setEditor("")
-          }}
+          onClick={() => onImport()}
         >
           <Plus />
         </Tool>
@@ -81,7 +105,9 @@ export function Profiles({
             <SortableList
               items={items}
               label={rec ? "Рекомендуемые" : "Мои профили"}
-              onReorder={rec || locked ? undefined : (ids) => void act({ type: "reorderProfiles", ids })}
+              onReorder={
+                rec || locked ? undefined : (ids) => void act({ type: "reorderProfiles", ids })
+              }
             >
               {(item) => (
                 <>
@@ -100,18 +126,20 @@ export function Profiles({
                         </Tool>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
+                        <DropdownMenuItem onSelect={() => void share(item, false)}>
+                          <Download /> Экспортировать файл…
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onSelect={() => void share(item, true)}>
+                          <ClipboardCopy /> Скопировать JSON
+                        </DropdownMenuItem>
                         {!rec && (
-                          <DropdownMenuItem
-                            onSelect={() => {
-                              clearError()
-                              setEditor(item.id)
-                            }}
-                          >
-                            <Pencil />
-                            Редактировать…
+                          <DropdownMenuItem onSelect={() => onImport(item)}>
+                            <FileInput /> Заменить из файла…
                           </DropdownMenuItem>
                         )}
-                        <DropdownMenuItem onSelect={() => act({ type: "copyProfile", id: item.id })}>
+                        <DropdownMenuItem
+                          onSelect={() => act({ type: "copyProfile", id: item.id })}
+                        >
                           <Copy />
                           Создать копию
                         </DropdownMenuItem>
@@ -148,18 +176,10 @@ export function Profiles({
           </CatalogSection>
         )
       })}
-      {editor !== null && (
-        <ProfileEditor
-          id={editor}
-          key={editor}
-          mode={preview ? "preview" : "native"}
-          name={editing?.name ?? availableProfileName(s.profiles, "Новый профиль")}
-          initialPreviewDocument={editing?.document}
-          error={error}
-          clearError={clearError}
-          onSave={(id, json) => act({ type: "saveProfile", id, json })}
-          onClose={close}
-        />
+      {shareStatus && (
+        <p role="status" className="fine">
+          {shareStatus}
+        </p>
       )}
       <Dialog
         open={!!form}
@@ -181,7 +201,9 @@ export function Profiles({
               }}
             >
               <DialogHeader>
-                <DialogTitle>{form.remove ? "Удалить профиль?" : "Переименовать профиль"}</DialogTitle>
+                <DialogTitle>
+                  {form.remove ? "Удалить профиль?" : "Переименовать профиль"}
+                </DialogTitle>
                 <DialogDescription className={form.remove ? "" : "sr-only"}>
                   {form.item.name}
                 </DialogDescription>
@@ -204,9 +226,7 @@ export function Profiles({
                 <Button type="button" disabled={locked} variant="outline" onClick={close}>
                   Отмена
                 </Button>
-                <Button disabled={locked}>
-                  {form.remove ? "Удалить" : "Сохранить"}
-                </Button>
+                <Button disabled={locked}>{form.remove ? "Удалить" : "Сохранить"}</Button>
               </DialogFooter>
             </form>
           </DialogContent>

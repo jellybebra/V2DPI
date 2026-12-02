@@ -6,7 +6,6 @@ use std::{
 };
 use widgets::Icon;
 
-const EDITOR_ID: &str = "profile-editor";
 const MAX_JSON: u64 = 2 * 1024 * 1024;
 
 impl Desktop {
@@ -30,12 +29,13 @@ impl Desktop {
             self.page = None;
             self.form = None;
             self.prompt = None;
-            self.editor = None;
+            self.profile_import = None;
             self.error = None;
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             ctx.request_repaint_of(ViewportId::ROOT);
             return;
         }
+        self.receive_profile(ctx);
         self.paste_subscription(ctx);
         let surface = ctx.style().visuals.extreme_bg_color;
         let width = (ctx.content_rect().width() * 0.42).round();
@@ -64,7 +64,7 @@ impl Desktop {
                                     self.select_page(Manager::Servers);
                                 }
                                 ui.heading(strong(page.title(), 25.));
-                                if page == Manager::Profiles && self.editor.is_none() {
+                                if page == Manager::Profiles && self.profile_import.is_none() {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         if ui
                                             .add_enabled(
@@ -87,7 +87,7 @@ impl Desktop {
                         }
                         if matches!(page, Manager::Servers | Manager::Profiles)
                             && self.form.is_none()
-                            && self.editor.is_none()
+                            && self.profile_import.is_none()
                         {
                             if let Some(message) = self
                                 .error
@@ -147,12 +147,12 @@ impl Desktop {
                     }
                 });
         }
-        if page == Manager::Profiles && self.editor.is_some() {
+        if page == Manager::Profiles && self.profile_import.is_some() {
             Modal::new(Id::new("profile-sheet"))
                 .frame(sheet_frame(&ctx.style()))
                 .show(ctx, |ui| {
-                    ui.set_width(sheet_width.min(720.) - 32.);
-                    self.editor_page(ui, (ctx.content_rect().height() - 70.).min(480.));
+                    ui.set_width(sheet_width.min(440.) - 32.);
+                    self.profile_import_dialog(ui);
                 });
         }
         self.confirmation(ctx, page);
@@ -429,35 +429,39 @@ impl Desktop {
             self.form = Some(ServerForm::default());
             return;
         }
-        match self.model.new_profile() {
-            Ok((key, json)) => {
-                let name = serde_json::from_str::<serde_json::Value>(&json)
-                    .ok()
-                    .and_then(|v| v["name"].as_str().map(str::to_owned))
-                    .unwrap_or_else(|| "Новый профиль".into());
-                self.editor = Some(Editor {
-                    key,
-                    name,
-                    json,
-                    error: None,
-                });
+        self.profile_import = Some(ProfileImport::default());
+    }
+
+    fn receive_profile(&mut self, ctx: &Context) {
+        if self.page != Some(Manager::Profiles)
+            || self.prompt.is_some()
+            || self.model.busy
+            || Popup::is_any_open(ctx)
+            || self.priority_draft.is_some()
+        {
+            return;
+        }
+        let source = ctx.input_mut(|input| {
+            if let Some(path) = input.raw.dropped_files.first().and_then(|f| f.path.clone()) {
+                input.raw.dropped_files.clear();
+                return Some(read_json(&path));
             }
-            Err(e) => self.error = Some((m, e)),
+            let at = input.events.iter().position(|e| {
+                matches!(e, egui::Event::Paste(text)
+                if self.profile_import.is_some() || text.trim_start().starts_with('{'))
+            })?;
+            match input.events.remove(at) {
+                egui::Event::Paste(text) => Some(Ok(text)),
+                _ => None,
+            }
+        });
+        if let Some(source) = source {
+            self.profile_import
+                .get_or_insert_with(Default::default)
+                .load(source);
         }
     }
-    fn edit_profile(&mut self, key: String, name: String) {
-        match self.model.profile_json(&key) {
-            Ok(json) => {
-                self.editor = Some(Editor {
-                    key,
-                    name,
-                    json,
-                    error: None,
-                })
-            }
-            Err(e) => self.error = Some((Manager::Profiles, e)),
-        }
-    }
+
     fn recommended_profiles(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.label(strong("Рекомендуемые", 16.));
@@ -492,6 +496,14 @@ impl Desktop {
                             |ui| {
                                 let more = icon_button(ui, Icon::More, "Действия с профилем");
                                 Popup::menu(&more).show(|ui| {
+                                    if ui.button("Экспортировать файл…").clicked()
+                                    {
+                                        self.error =
+                                            export_json(entry.name(), &entry.document.to_string())
+                                                .err()
+                                                .map(|e| (Manager::Profiles, e));
+                                        ui.close();
+                                    }
                                     if ui.button("Создать копию").clicked() {
                                         copy = Some(key.clone());
                                         ui.close();
@@ -597,7 +609,7 @@ impl Desktop {
             ui.spacing_mut().item_spacing.y = 0.;
             ui.add_enabled_ui(
                 !(self.model.show_busy() || servers && self.model.downloading())
-                    && (servers || self.editor.is_none()),
+                    && (servers || self.profile_import.is_none()),
                 |ui| {
                     lock_during_switch(ui, self.model.busy);
                     let mut expanded = true;
@@ -616,14 +628,28 @@ impl Desktop {
                                     let name = v2dpi_windows_network::subscription_host(&url);
                                     let state_id = ui.make_persistent_id(("subscription", &url));
                                     expanded = group_header(ui, state_id, &name, |ui| {
-                                        if icon_button(ui, Icon::Refresh, "Обновить подписку")
-                                            .clicked()
+                                        if self.model.refreshing_subscription()
+                                            == Some(url.as_str())
                                         {
-                                            self.error = self
+                                            ui.add_sized([24., 24.], Spinner::new().size(16.))
+                                                .on_hover_text("Обновление подписки…");
+                                        } else {
+                                            let (icon, label) = if self
                                                 .model
-                                                .import_subscription(&url)
-                                                .err()
-                                                .map(|e| (m, e));
+                                                .subscription_checks_until
+                                                .contains_key(&url)
+                                            {
+                                                (Icon::Check, "Подписка обновлена")
+                                            } else {
+                                                (Icon::Refresh, "Обновить подписку")
+                                            };
+                                            if icon_button(ui, icon, label).clicked() {
+                                                self.error = self
+                                                    .model
+                                                    .import_subscription(&url)
+                                                    .err()
+                                                    .map(|e| (m, e));
+                                            }
                                         }
                                         if ui
                                             .add_enabled_ui(
@@ -685,7 +711,7 @@ impl Desktop {
                             },
                             selected,
                         );
-                        let start = r.right() - (2. * 24. + 6.);
+                        let start = r.right() - if servers { 54. } else { 24. };
                         let mut name_right = start - 8.;
                         if servers {
                             let mut status = ui.new_child(
@@ -805,27 +831,15 @@ impl Desktop {
                                 .layout(Layout::left_to_right(Align::Center)),
                         );
                         row.spacing_mut().item_spacing.x = 6.;
-                        if icon_button(
-                            &mut row,
-                            Icon::Edit,
-                            if servers {
-                                "Редактировать сервер"
-                            } else {
-                                "Редактировать профиль"
-                            },
-                        )
-                        .clicked()
+                        if servers
+                            && icon_button(&mut row, Icon::Edit, "Редактировать сервер").clicked()
                         {
                             self.error = None;
-                            if servers {
-                                self.form = Some(ServerForm {
-                                    index: Some(i),
-                                    name: name.clone(),
-                                    link: String::new(),
-                                });
-                            } else {
-                                self.edit_profile(key.clone(), name.clone());
-                            }
+                            self.form = Some(ServerForm {
+                                index: Some(i),
+                                name: name.clone(),
+                                link: String::new(),
+                            });
                         }
                         let more = icon_button(
                             &mut row,
@@ -849,6 +863,22 @@ impl Desktop {
                                     ui.close();
                                 }
                             } else {
+                                if ui.button("Заменить из файла…").clicked() {
+                                    self.profile_import = Some(ProfileImport {
+                                        target: Some((key.clone(), name.clone())),
+                                        ..Default::default()
+                                    });
+                                    ui.close();
+                                }
+                                if ui.button("Экспортировать файл…").clicked() {
+                                    self.error = self
+                                        .model
+                                        .profile_json(&key)
+                                        .and_then(|json| export_json(&name, &json))
+                                        .err()
+                                        .map(|e| (m, e));
+                                    ui.close();
+                                }
                                 if ui.button("Создать копию").clicked() {
                                     self.error =
                                         self.model.duplicate_profile(&key).err().map(|e| (m, e));
@@ -1405,87 +1435,117 @@ impl Desktop {
         });
     }
 
-    fn editor_page(&mut self, ui: &mut Ui, height: f32) {
+    fn profile_import_dialog(&mut self, ui: &mut Ui) {
         let hwnd = self.hwnd();
-        let Some(editor) = &mut self.editor else {
+        let Some(import) = &mut self.profile_import else {
             return;
         };
         let mut close = ui.input(|i| i.key_pressed(Key::Escape));
-        ui.label(strong(&editor.name, 16.));
-        ui.label(
-            RichText::new("Пути к спискам: [списки]/имя.txt.")
-                .small()
-                .weak(),
-        );
-        let available = height - if editor.error.is_some() { 130. } else { 100. };
-        Frame::new()
-            .fill(ui.visuals().extreme_bg_color)
-            .stroke(ui.visuals().widgets.inactive.bg_stroke)
-            .inner_margin(5)
-            .show(ui, |ui| {
-                ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .max_height(available.max(100.) - 10.)
-                    .show(ui, |ui| {
-                        let edit = TextEdit::multiline(&mut editor.json)
-                            .id_salt(EDITOR_ID)
-                            .font(FontId::monospace(12.))
-                            .desired_width(f32::INFINITY)
-                            .frame(false)
-                            .code_editor()
-                            .lock_focus(true);
-                        ui.add(edit);
-                    });
-            });
-        if let Some(e) = &editor.error {
-            ui.label(RichText::new(e).small().color(ui.visuals().error_fg_color));
+        let title = import
+            .target
+            .as_ref()
+            .map(|(_, name)| format!("Заменить «{name}»"))
+            .unwrap_or_else(|| "Добавить профиль".into());
+        ui.label(strong(&title, 16.));
+        let file_button = if import.document.is_some() {
+            "Другой файл…"
+        } else {
+            "Выбрать файл…"
+        };
+        if ui.button(file_button).clicked() {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("JSON", &["json"])
+                .pick_file()
+            {
+                import.load(read_json(&path));
+            }
         }
-        ui.horizontal(|ui| {
-            ui.menu_button("Файл", |ui| {
-                if ui.button("Открыть файл…").clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("JSON", &["json"])
-                        .pick_file()
-                    {
-                        match read_json(&path) {
-                            Ok(json) => {
-                                editor.json = json;
-                                editor.error = None;
-                            }
-                            Err(e) => editor.error = Some(e),
-                        }
-                    }
+        if let Some(doc) = &import.document {
+            let source_name = doc["name"].as_str().unwrap_or_default();
+            let name = import
+                .target
+                .as_ref()
+                .map(|(_, name)| name.clone())
+                .unwrap_or_else(|| self.model.settings.unique_name(source_name, false));
+            ui.label(source_name);
+            if name != source_name {
+                ui.weak(format!("Будет сохранён как «{name}»."));
+            }
+            let key = import.target.as_ref().map_or("", |(key, _)| key.as_str());
+            if !key.is_empty() && self.model.enabled && key == self.model.settings.profile {
+                ui.weak("После замены V2DPI переподключится с этим профилем.");
+            }
+            let submit = if key.is_empty() {
+                "Добавить"
+            } else {
+                "Заменить"
+            };
+            if ui
+                .add_enabled(!self.model.busy, accent_button(ui, submit))
+                .clicked()
+            {
+                let mut document = doc.clone();
+                document["name"] = name.into();
+                match self.model.save_profile(key, &document.to_string(), hwnd) {
+                    Ok(()) => close = true,
+                    Err(error) => import.error = Some(error),
                 }
-                if ui.button("Сохранить в файл…").clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .set_file_name("v2dpi-configuration.json")
-                        .add_filter("JSON", &["json"])
-                        .save_file()
-                    {
-                        editor.error = write_json(&path, &editor.json).err();
-                    }
-                }
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add_enabled(!self.model.busy, accent_button(ui, "Применить"))
-                    .clicked()
-                {
-                    match self.model.save_profile(&editor.key, &editor.json, hwnd) {
-                        Ok(()) => close = true,
-                        Err(e) => editor.error = Some(format!("Конфигурация не применена: {e}")),
-                    }
-                }
-                if ui.button("Отмена").clicked() {
-                    close = true;
-                }
-            });
-        });
-        if close {
-            self.editor = None;
+            }
+        } else {
+            ui.weak("Перетащите JSON сюда или нажмите Ctrl+V.");
+        }
+        if let Some(error) = &import.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        if ui.button("Отмена").clicked() || close {
+            self.profile_import = None;
         }
     }
 }
+
+impl ProfileImport {
+    fn load(&mut self, source: Result<String, String>) {
+        let parsed = source.and_then(|text| {
+            if text.len() as u64 > MAX_JSON {
+                return Err("Размер профиля превышает 2 МиБ".into());
+            }
+            let text = text.trim().trim_start_matches('\u{feff}');
+            let doc: serde_json::Value =
+                serde_json::from_str(text).map_err(|_| "Не удалось прочитать JSON профиля.")?;
+            if !doc["name"].as_str().is_some_and(|s| !s.trim().is_empty())
+                || !doc["routing"].is_object()
+                || !doc["dns"].is_object()
+                || !doc["dpiArguments"].is_array()
+            {
+                return Err("Выберите JSON-файл профиля V2DPI.".into());
+            }
+            Ok(doc)
+        });
+        match parsed {
+            Ok(document) => {
+                self.document = Some(document);
+                self.error = None;
+            }
+            Err(error) => {
+                self.document = None;
+                self.error = Some(error);
+            }
+        }
+    }
+}
+
+fn export_json(name: &str, json: &str) -> Result<(), String> {
+    let name = name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+    if let Some(path) = rfd::FileDialog::new()
+        .set_file_name(format!("{name}.json"))
+        .add_filter("JSON", &["json"])
+        .save_file()
+    {
+        write_json(&path, json)?;
+    }
+    Ok(())
+}
+
 fn read_json(path: &Path) -> Result<String, String> {
     let mut bytes = Vec::new();
     File::open(path)

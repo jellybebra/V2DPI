@@ -1,4 +1,5 @@
 mod desktop;
+mod diagnostics;
 mod finder;
 mod flags;
 mod managers;
@@ -75,7 +76,8 @@ pub fn run(background: bool) -> Result<(), String> {
         options,
         Box::new(move |cc| {
             setup(&cc.egui_ctx);
-            cc.egui_ctx.set_theme(ThemePreference::System);
+            cc.egui_ctx
+                .set_theme(theme_preference(model.settings.theme));
             let RawWindowHandle::Win32(raw) = cc.window_handle()?.as_raw() else {
                 return Err("Требуется рабочий стол Windows".into());
             };
@@ -116,10 +118,10 @@ struct ServerForm {
     name: String,
     link: String,
 }
-struct Editor {
-    key: String,
-    name: String,
-    json: String,
+#[derive(Default)]
+struct ProfileImport {
+    target: Option<(String, String)>,
+    document: Option<serde_json::Value>,
     error: Option<String>,
 }
 enum Prompt {
@@ -133,6 +135,7 @@ struct PriorityServer {
     subscription_host: String,
 }
 struct Desktop {
+    history: diagnostics::History,
     model: Model,
     finder: finder::Finder,
     updater: Updater,
@@ -142,7 +145,7 @@ struct Desktop {
     port: String,
     autostart: bool,
     form: Option<ServerForm>,
-    editor: Option<Editor>,
+    profile_import: Option<ProfileImport>,
     prompt: Option<Prompt>,
     priority_draft: Option<Vec<PriorityServer>>,
     error: Option<(Manager, String)>,
@@ -155,6 +158,7 @@ impl Desktop {
         let port = model.settings.port.to_string();
         let autostart = model.autostart();
         Self {
+            history: diagnostics::History::default(),
             finder: finder::Finder::new(model.settings.finder.clone()),
             model,
             updater: Updater::default(),
@@ -164,7 +168,7 @@ impl Desktop {
             port,
             autostart,
             form: None,
-            editor: None,
+            profile_import: None,
             prompt: None,
             priority_draft: None,
             error: None,
@@ -198,7 +202,7 @@ impl Desktop {
             || Popup::is_any_open(ctx)
             || focus.is_some_and(|id| TextEdit::load_state(ctx, id).is_some())
             || (self.page == Some(Manager::Servers) && self.form.is_some())
-            || (self.page == Some(Manager::Profiles) && self.editor.is_some())
+            || (self.page == Some(Manager::Profiles) && self.profile_import.is_some())
         {
             return;
         }
@@ -245,6 +249,7 @@ impl Desktop {
                 Event::Select(Choice::Toggle) => self.model.toggle(self.hwnd()),
                 Event::Select(Choice::Update) => {
                     if !self.updater.working() {
+                        self.open(ctx, Manager::Settings);
                         self.updater.download();
                     }
                 }
@@ -280,6 +285,7 @@ impl Desktop {
         self.poll_desktop(ctx);
         self.finder.poll();
         self.model.poll();
+        self.history.observe(&self.model);
         if self.updater.poll() {
             self.exit();
             self.page = None;
@@ -316,7 +322,9 @@ impl Desktop {
             self.resumed = true;
             self.model.resume(self.hwnd());
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            if !self.background {
+            if !self.model.settings.hide_on_startup {
+                self.open(ctx, Manager::Servers);
+            } else if !self.background {
                 self.tray.open_menu();
             }
         }
@@ -345,5 +353,13 @@ impl Desktop {
         } else {
             Duration::from_millis(500)
         });
+    }
+}
+
+fn theme_preference(theme: crate::settings::AppTheme) -> ThemePreference {
+    match theme {
+        crate::settings::AppTheme::Light => ThemePreference::Light,
+        crate::settings::AppTheme::Dark => ThemePreference::Dark,
+        crate::settings::AppTheme::System => ThemePreference::System,
     }
 }

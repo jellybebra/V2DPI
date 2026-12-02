@@ -21,7 +21,7 @@ if (!existsSync(helper) || !existsSync(join(resources, 'manifest.json'))) {
 const compiled = join(root, '.build/swift', target);
 mkdirSync(compiled, { recursive: true });
 const sdk = output('xcrun', ['--show-sdk-path']);
-const sources = ['App.swift','ManagementDesktop.swift','Appearance.swift','Finder.swift','AppUpdates.swift','ManagementViews.swift','Authorization.swift','HelperClient.swift','ProxyModel.swift','ProfileManager.swift','ProfileConfiguration.swift','VLESSProfile.swift','ProxyServer.swift','ServerLibrary.swift','ServerManager.swift','ServerProbes.swift','ProcessShutdown.swift'].map(name => join(root, 'swift', name));
+const sources = ['App.swift','ManagementDesktop.swift','Appearance.swift','Finder.swift','ConnectionReport.swift','AppUpdates.swift','ManagementViews.swift','Authorization.swift','HelperClient.swift','ProxyModel.swift','ProfileManager.swift','ProfileConfiguration.swift','VLESSProfile.swift','ProxyServer.swift','ServerLibrary.swift','ServerManager.swift','ServerProbes.swift','ProcessShutdown.swift'].map(name => join(root, 'swift', name));
 if (!sources.length) throw new Error('SwiftUI application sources are missing.');
 run('npm', ['--prefix', 'desktop', 'run', 'build']);
 const desktopBinaries = [];

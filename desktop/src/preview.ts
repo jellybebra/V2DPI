@@ -8,7 +8,11 @@ const cities = [
 let options: FinderOptions = {sourceText:"https://example.com/sub", countries:"", requireUdp:true, continuous:true, speedTest:false, publish:false, worker:"", readToken:"", writeToken:"", r2:false}
 export function previewFinderOptions() { return {...options} }
 export function createPreview(): Snapshot {
+  const theme = localStorage.getItem("preview-theme")
   return {
+    theme: theme === "light" || theme === "dark" ? theme : "system",
+    hideOnStartup: localStorage.getItem("preview-hide-on-startup") !== "false", connectionReport: true,
+    showInDock: navigator.platform.includes("Mac") ? localStorage.getItem("preview-show-in-dock") === "true" : undefined,
     servers: cities.map(([name, id, , latency], i) => ({ id, name, group: i ? "example.com" : null, groupId: i ? "feed":null, latency, address: id + ".example.com:443" })),
     profiles: [
       { id: "split", name: "Всё, кроме РФ", detail: "Российские ресурсы и локальная сеть доступны напрямую", recommended: true },
@@ -51,6 +55,10 @@ export function previewAction(current: Snapshot, action: Action): Snapshot {
   const s = structuredClone(current)
   s.notice = null
   switch (action.type) {
+    case "setTheme": s.theme = action.theme; localStorage.setItem("preview-theme", action.theme); break
+    case "setHideOnStartup": s.hideOnStartup = action.enabled; localStorage.setItem("preview-hide-on-startup", String(action.enabled)); break
+    case "setShowInDock": s.showInDock = action.enabled; localStorage.setItem("preview-show-in-dock", String(action.enabled)); break
+    case "importProfile": return previewAction(current, {type: "saveProfile", id: action.id ?? "", json: action.json})
     case "toggle":
       if (!s.enabled && (!s.selectedProfile || !s.selectedServer)) throw Error("Сначала выберите сервер и профиль")
       s.enabled = !s.enabled
@@ -69,7 +77,10 @@ export function previewAction(current: Snapshot, action: Action): Snapshot {
     }
     case "setPriority": s.priority=action.ids;break
     case "checkGroup": s.notice="Показаны тестовые значения задержки"; break
-    case "refreshGroup": s.notice="Показано тестовое содержимое подписки"; break
+    case "refreshGroup":
+      s.refreshingGroup = null
+      s.refreshedUntil = { ...s.refreshedUntil, [action.id]: Date.now() + 2000 }
+      break
     case "checkUpdate": if(s.update)s.update.status="Предпросмотр использует тестовую версию";break
     case "installUpdate": throw Error("Установка доступна в основном приложении")
     case "copyFound": case "copySubscription": throw Error("В предпросмотре нет рабочей ссылки")
@@ -149,4 +160,19 @@ export function previewAction(current: Snapshot, action: Action): Snapshot {
     case "openNative": throw Error("Системное окно доступно при запуске из меню V2DPI")
   }
   return s
+}
+
+export function getPreviewProfileDocument(name: string) {
+  return JSON.stringify(
+    {
+      name: name || "Новый профиль",
+      fastRetry: false,
+      routing: { rules: [], final: "direct" },
+      dns: { servers: [{ type: "local", tag: "local" }], final: "local" },
+      dpiArguments: [],
+      lists: {},
+    },
+    null,
+    2,
+  )
 }

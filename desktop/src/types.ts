@@ -1,4 +1,5 @@
 export type Page = "servers" | "profiles" | "settings" | "finder"
+export type Theme = "light" | "dark" | "system"
 export interface Server {
   id: string
   name: string
@@ -34,11 +35,17 @@ export interface Finder {
   hasSources?: boolean
 }
 export interface Snapshot {
-  update?: {version:string; status:string; available:boolean; busy:boolean}
+  update?: {version:string; status:string; available:boolean; busy:boolean; received?:number; total?:number}
+  theme?: Theme
+  hideOnStartup?: boolean
+  showInDock?: boolean
+  connectionReport?: boolean
   port?: number
   autostart?: boolean
   priority?: string[]
   groups?: Group[]
+  refreshingGroup?: string | null
+  refreshedUntil?: Record<string, number>
   finder: Finder
   servers: Server[]
   profiles: Profile[]
@@ -51,6 +58,9 @@ export interface Snapshot {
   notice?: string | null
 }
 export type Action =
+  | { type: "setTheme"; theme: Theme }
+  | { type: "setHideOnStartup" | "setShowInDock"; enabled: boolean }
+  | { type: "importProfile"; json: string; id?: string }
   | { type: "toggle" | "check" | "startFinder" | "stopFinder" | "refreshProfiles" | "installUpdate" | "checkUpdate" | "copySubscription" }
   | { type: "copyProfile" | "removeProfile" | "addFound" | "copyFound" | "checkGroup" | "refreshGroup"; id: string }
   | { type: "renameProfile"; id: string; name: string }

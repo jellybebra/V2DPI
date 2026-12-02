@@ -1,8 +1,9 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import {
   Activity,
   ArrowDown,
   ArrowUp,
+  Check,
   CircleAlert,
   Ellipsis,
   ListOrdered,
@@ -39,6 +40,32 @@ import type { ScreenProps, Server } from "./types"
 type Form =
   { type: "add" } | { type: "edit" | "delete"; item: Server; groupId?: string } | { type: "priority" }
 type Props = ScreenProps & { finderOptionsPending: boolean; configure: () => void; error: string; clearError: () => void }
+
+function SubscriptionRefreshButton({ name, loading, until = 0, disabled, refresh }: {
+  name: string
+  loading: boolean
+  until?: number
+  disabled: boolean
+  refresh: () => void
+}) {
+  const [checked, setChecked] = useState(() => until > Date.now())
+  useEffect(() => {
+    const remaining = until - Date.now()
+    setChecked(remaining > 0)
+    if (remaining <= 0) return
+    const timer = window.setTimeout(() => setChecked(false), remaining)
+    return () => window.clearTimeout(timer)
+  }, [until])
+
+  const success = checked && until > Date.now()
+  const label = loading ? "Обновление подписки " + name : success ? "Подписка обновлена · " + name : "Обновить подписку " + name
+  return (
+    <Tool label={label} aria-busy={loading} disabled={disabled || loading} onClick={refresh}>
+      {loading ? <Spinner aria-hidden="true" /> : success ? <Check className="text-green-600 dark:text-green-400" /> : <RefreshCw />}
+    </Tool>
+  )
+}
+
 export function Servers(props: Props) {
   const { state: s, locked, act, configure, error, clearError } = props
   const [form, setForm] = useState<Form | null>(null)
@@ -212,13 +239,13 @@ export function Servers(props: Props) {
               >
                 <Activity />
               </Tool>
-              <Tool
-                label={"Обновить подписку " + g.name}
+              <SubscriptionRefreshButton
+                name={g.name}
+                loading={s.refreshingGroup === g.id}
+                until={s.refreshedUntil?.[g.id]}
                 disabled={locked}
-                onClick={() => act({ type: "refreshGroup", id: g.id })}
-              >
-                <RefreshCw />
-              </Tool>
+                refresh={() => void act({ type: "refreshGroup", id: g.id })}
+              />
             </>
           }
         >

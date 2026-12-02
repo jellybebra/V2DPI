@@ -3,7 +3,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, TryRecvError},
-        Arc,
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -19,6 +19,7 @@ const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(30 * 60);
 
 pub struct Updater {
+    progress: Arc<Mutex<Option<(u64, u64)>>>,
     receiver: Option<Receiver<Event>>,
     stopping: Arc<AtomicBool>,
     next_check: Instant,
@@ -40,6 +41,7 @@ enum Event {
 impl Default for Updater {
     fn default() -> Self {
         Self {
+            progress: Default::default(),
             receiver: None,
             stopping: Arc::default(),
             next_check: Instant::now(),
@@ -52,6 +54,13 @@ impl Default for Updater {
 }
 
 impl Updater {
+    pub fn progress(&self) -> Option<(u64, u64)> {
+        if self.downloading {
+            *self.progress.lock().unwrap()
+        } else {
+            None
+        }
+    }
     pub fn working(&self) -> bool {
         self.receiver.is_some()
     }
@@ -101,7 +110,13 @@ impl Updater {
         self.download_failed = false;
         self.downloading = true;
         self.status = format!("Загрузка версии {version}…");
-        self.start(move |stopping| Event::Staged(prepare(&version, stopping)));
+        let progress = self.progress.clone();
+        *progress.lock().unwrap() = None;
+        self.start(move |stopping| {
+            Event::Staged(prepare(&version, stopping, |received, total| {
+                *progress.lock().unwrap() = Some((received, total));
+            }))
+        });
     }
 
     fn failed(&mut self, error: String) {
@@ -114,6 +129,13 @@ impl Updater {
 
     // True means the user-requested update has launched its waiting installer.
     pub fn poll(&mut self) -> bool {
+        if let Some((received, total)) = self.progress() {
+            self.status = if received == total {
+                "Проверка пакета…".into()
+            } else {
+                format!("Загрузка {} %", received * 100 / total)
+            };
+        }
         let Some(rx) = &self.receiver else {
             if Instant::now() >= self.next_check {
                 self.check();
@@ -167,14 +189,22 @@ impl Updater {
     }
 }
 
-fn prepare(version: &str, stopping: &AtomicBool) -> Result<Prepared, String> {
+fn prepare(
+    version: &str,
+    stopping: &AtomicBool,
+    progress: impl FnMut(u64, u64),
+) -> Result<Prepared, String> {
     let stage = tempfile::Builder::new()
         .prefix("v2dpi-update-")
         .tempdir()
         .map_err(|e| format!("Не удалось создать временную папку. {e}"))?;
-    let sha256 =
-        v2dpi_update::download_update(version, &stage.path().join(setup::MSI), Some(stopping))
-            .map_err(|e| format!("Не удалось загрузить обновление. {e:#}"))?;
+    let sha256 = v2dpi_update::download_update_with_progress(
+        version,
+        &stage.path().join(setup::MSI),
+        Some(stopping),
+        progress,
+    )
+    .map_err(|e| format!("Не удалось загрузить обновление. {e:#}"))?;
     Ok(Prepared {
         version: version.to_owned(),
         sha256,

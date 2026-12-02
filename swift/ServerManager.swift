@@ -53,6 +53,9 @@ struct ServerManager: View {
                 ForEach(groups.keys.compactMap { $0 }.sorted(), id: \.self) { source in
                     let servers = groups[source] ?? []
                     let expanded = !collapsedSources.contains(source)
+                    let refreshing = model.refreshingSubscription == source
+                    let updated = model.subscriptionChecksUntil[source] != nil
+                    let refreshLabel = refreshing ? "Обновление подписки…" : (updated ? "Подписка обновлена" : "Обновить подписку")
                     ServerGroupHeader(title: URL(string: source)?.host ?? "Подписка", expanded: expanded) {
                         if expanded { collapsedSources.insert(source) } else { collapsedSources.remove(source) }
                     } actions: {
@@ -61,14 +64,18 @@ struct ServerManager: View {
                         }.accessibilityLabel("Проверить серверы подписки").help("Проверить серверы подписки")
                             .disabled(servers.contains { probes.results[$0.id] == .checking })
                         Button { perform { try await model.importSubscription(source) } } label: {
-                            Image(systemName: "arrow.clockwise").frame(width: 26, height: 26)
-                        }.accessibilityLabel("Обновить подписку").help("Обновить подписку").disabled(model.working).allowsHitTesting(!model.busy)
+                            Group {
+                                if refreshing { ProgressView().controlSize(.small) }
+                                else if updated { Image(systemName: "checkmark").foregroundStyle(.green) }
+                                else { Image(systemName: "arrow.clockwise") }
+                            }.frame(width: 26, height: 26)
+                        }.accessibilityLabel(refreshLabel).help(refreshLabel).disabled(model.working).allowsHitTesting(!model.busy)
                     }.catalogRow()
                     if expanded { serverRows(servers, source: source) }
                 }
                 FinderGroup(finder: finder, model: model, openSettings: openSearchSettings)
             }.catalogList()
-            if !formOpen, model.operation == .importingSubscription {
+            if !formOpen, let source = model.refreshingSubscription, groups[source] == nil {
                 Text("Загрузка подписки…").font(.caption).foregroundStyle(.secondary)
             } else if !formOpen, let info = model.notice ?? message ?? model.state.error {
                 Text(info).font(.caption).foregroundStyle(.secondary)

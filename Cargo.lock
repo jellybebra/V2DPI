@@ -5265,6 +5265,7 @@ dependencies = [
 name = "v2dpi-desktop"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "rfd",
  "serde",
  "serde_json",

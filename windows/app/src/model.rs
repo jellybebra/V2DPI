@@ -8,6 +8,7 @@ use crate::{
 use probes::Probes;
 pub use probes::{probe_worker, Probe};
 use std::sync::mpsc::{self, Receiver};
+use std::{collections::HashMap, time::SystemTime};
 use std::{env, net::TcpListener, path::PathBuf, sync::mpsc::TryRecvError};
 use v2dpi_update::catalog::{self, Catalog, Entry};
 use v2dpi_windows_network as network;
@@ -27,6 +28,8 @@ pub struct Model {
     candidate: Option<Settings>,
     probes: Probes,
     subscription: Option<subscriptions::Download>,
+    applying_subscription: Option<String>,
+    pub subscription_checks_until: HashMap<String, SystemTime>,
     validating_server: bool,
     exiting: bool,
     stopping: bool,
@@ -90,6 +93,8 @@ impl Model {
             candidate: None,
             probes: Probes::default(),
             subscription: None,
+            applying_subscription: None,
+            subscription_checks_until: HashMap::new(),
             validating_server: false,
             exiting: false,
             stopping: false,
@@ -102,6 +107,17 @@ impl Model {
             .map_err(|e| format!("Не удалось сохранить настройки. {e}"))?;
         self.settings = next;
         Ok(())
+    }
+    pub fn set_appearance(
+        &mut self,
+        theme: settings::AppTheme,
+        hide_on_startup: bool,
+    ) -> Result<(), String> {
+        self.persist(Settings {
+            theme,
+            hide_on_startup,
+            ..self.settings.clone()
+        })
     }
     pub fn switching_server(&self) -> bool {
         self.pending_server.is_some()
@@ -438,11 +454,14 @@ impl Model {
                         self.priority_index = None;
                     }
                     let candidate = self.candidate.take();
+                    let subscription = self.applying_subscription.take();
                     match (result, candidate) {
                         (Ok(()), Some(next)) => {
                             if let Err(err) = self.persist(next) {
                                 self.notice = Some(err);
                                 self.stop();
+                            } else if let Some(url) = subscription {
+                                self.mark_subscription_updated(url);
                             }
                         }
                         (Err(message), _) => self.notice = Some(message),
@@ -454,6 +473,7 @@ impl Model {
                     self.connection = None;
                     self.priority_index = None;
                     self.candidate = None;
+                    self.applying_subscription = None;
                     self.pending_server = None;
                     self.validating_server = false;
                     self.busy = false;

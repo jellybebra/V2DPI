@@ -280,6 +280,7 @@ fn download_asset(
     name: &str,
     dest: &Path,
     stopping: Option<&AtomicBool>,
+    mut progress: impl FnMut(u64, u64),
 ) -> Result<String> {
     let (_, asset) = manifest(Some(v), name, stopping)?.context("Релиз не найден")?;
     let parent = dest
@@ -288,9 +289,16 @@ fn download_asset(
         .unwrap_or(Path::new("."));
     let mut tmp = retry_timeout(|| {
         let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        progress(0, asset.size);
+        let output = DownloadWriter {
+            file: tmp.as_file_mut(),
+            received: 0,
+            total: asset.size,
+            progress: &mut progress,
+        };
         fetch(
             &format!("{}/download/v{v}/{}", release_url(), name),
-            tmp.as_file_mut(),
+            output,
             asset.size,
             false,
             stopping,
@@ -303,6 +311,32 @@ fn download_asset(
     Ok(asset.sha256)
 }
 
+// Report whole percentages, including a fresh zero when retrying a partial file.
+struct DownloadWriter<'a, W, F> {
+    file: W,
+    received: u64,
+    total: u64,
+    progress: &'a mut F,
+}
+
+impl<W: Write, F: FnMut(u64, u64)> Write for DownloadWriter<'_, W, F> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.file.write(buf)?;
+        let previous = self.received;
+        self.received += n as u64;
+        if self.received <= self.total
+            && previous * 100 / self.total != self.received * 100 / self.total
+        {
+            (self.progress)(self.received, self.total);
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
 pub const WINDOWS_INSTALLER: &str = "V2DPI-windows-x64.msi";
 
 fn installed_version() -> Result<Version> {
@@ -310,7 +344,14 @@ fn installed_version() -> Result<Version> {
 }
 
 pub fn download_worker(dest: &Path, stopping: Option<&AtomicBool>) -> Result<()> {
-    download_asset(&installed_version()?, WINDOWS_INSTALLER, dest, stopping).map(|_| ())
+    download_asset(
+        &installed_version()?,
+        WINDOWS_INSTALLER,
+        dest,
+        stopping,
+        |_, _| {},
+    )
+    .map(|_| ())
 }
 
 pub fn available_update(stopping: Option<&AtomicBool>) -> Result<Option<String>> {
@@ -324,12 +365,21 @@ pub fn download_update(
     dest: &Path,
     stopping: Option<&AtomicBool>,
 ) -> Result<String> {
+    download_update_with_progress(version, dest, stopping, |_, _| {})
+}
+
+pub fn download_update_with_progress(
+    version: &str,
+    dest: &Path,
+    stopping: Option<&AtomicBool>,
+    progress: impl FnMut(u64, u64),
+) -> Result<String> {
     let v = stable(version)?;
     ensure!(
         v > installed_version()?,
         "Эта версия уже установлена или устарела"
     );
-    download_asset(&v, asset_name()?, dest, stopping)
+    download_asset(&v, asset_name()?, dest, stopping, progress)
 }
 
 pub fn run_cli() -> Result<()> {
@@ -350,6 +400,10 @@ pub fn run_cli() -> Result<()> {
         }
         [cmd, version, dest] if cmd == "download" => {
             download_update(version.to_str().context("Некорректная версия")?, Path::new(dest), None)?;
+        }
+        [cmd, version, dest, flag] if cmd == "download" && flag == "--progress" => {
+            download_update_with_progress(version.to_str().context("Некорректная версия")?, Path::new(dest), None,
+                |received, total| println!("progress {received} {total}"))?;
         }
         [cmd, dest] if cfg!(windows) && cmd == "download-worker" => {
             download_worker(Path::new(dest), None)?;

@@ -3,6 +3,7 @@ use std::{
     collections::HashMap,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
+    time::{Duration, SystemTime},
 };
 
 type Nodes = Vec<(String, String)>;
@@ -13,7 +14,19 @@ pub(super) struct Download {
 
 impl Model {
     pub fn downloading(&self) -> bool {
-        self.subscription.is_some()
+        self.refreshing_subscription().is_some()
+    }
+
+    pub fn refreshing_subscription(&self) -> Option<&str> {
+        self.subscription
+            .as_ref()
+            .map(|download| download.url.as_str())
+            .or(self.applying_subscription.as_deref())
+    }
+
+    pub(super) fn mark_subscription_updated(&mut self, url: String) {
+        self.subscription_checks_until
+            .insert(url, SystemTime::now() + Duration::from_secs(2));
     }
 
     pub fn import_subscription(&mut self, url: &str) -> Result<(), String> {
@@ -31,11 +44,15 @@ impl Model {
             })
             .map_err(|e| e.to_string())?;
         self.notice = None;
+        self.subscription_checks_until.remove(&url);
         self.subscription = Some(Download { url, response });
         Ok(())
     }
 
     pub(super) fn poll_subscription(&mut self) {
+        let now = SystemTime::now();
+        self.subscription_checks_until
+            .retain(|_, until| *until > now);
         if self.busy {
             return;
         }
@@ -54,6 +71,14 @@ impl Model {
             self.probes.cancel();
             Ok(())
         });
+        if result.is_ok() {
+            if self.busy {
+                // The live connection must accept the new routes before settings are saved.
+                self.applying_subscription = Some(url);
+            } else {
+                self.mark_subscription_updated(url);
+            }
+        }
         self.remember_error(result);
     }
 }

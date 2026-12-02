@@ -71,9 +71,9 @@ final class FakeHelper: @unchecked Sendable {
         unlink(path)
     }
 
-    static func send(_ fd: Int32, running: Bool = false, ok: Bool = true, port: Int = 49946, policy: [String: Any]? = nil, networkKey: String? = nil) {
+    static func send(_ fd: Int32, running: Bool = false, ok: Bool = true, port: Int = 49946, policy: [String: Any]? = nil, networkKey: String? = nil, version: String = "0.1.0") {
         var value: [String: Any] = ["ok": ok, "running": running, "port": port,
-            "version": "0.1.0", "protocolVersion": 27, "error": ok ? NSNull() : "Network changed" as Any]
+            "version": version, "protocolVersion": 27, "error": ok ? NSNull() : "Network changed" as Any]
         if let policy { value["policy"] = policy }
         if let networkKey { value["networkKey"] = networkKey; value["networkInterface"] = "en0" }
         var data = try! JSONSerialization.data(withJSONObject: value)
@@ -500,13 +500,25 @@ struct LifecycleTests {
         var renamed = edited.configurations.first { $0.key == idB }!; renamed.name = "Работа"
         let renamedState = await service.saveConfiguration(renamed)
         precondition(renamedState.error == nil && starts.count == startsBeforeCopies, "Renaming must not reconnect")
+        var replacement = try EditableProfileConfiguration(renamed)
+        replacement.name = "Имя из файла"
+        replacement.fastRetry.toggle()
+        let replaced = await service.importConfiguration(replacement, replacing: idB)
+        precondition(replaced.error == nil && replaced.running && replaced.selectedProfileID == idB)
+        precondition(replaced.configurations.map(\.key) == renamedState.configurations.map(\.key))
+        precondition(replaced.activeConfiguration?.name == "Работа" && replaced.fastRetry == replacement.fastRetry)
+        precondition(starts.count == startsBeforeCopies + 1, "Applying an active replacement must reconnect once")
+        let imported = await service.importConfiguration(replacement)
+        precondition(imported.error == nil && imported.configurations.last?.name == "Имя из файла")
+        precondition(imported.selectedProfileID == idB && starts.count == startsBeforeCopies + 1)
         var duplicateName = copy; duplicateName.name = "работа"
         let rejectedName = await service.saveConfiguration(duplicateName)
         precondition(rejectedName.error != nil && rejectedName.running)
         invalidConfig = true
         let beforeInvalid = fake.commands.count
-        let invalid = await service.saveConfiguration(renamed)
-        precondition(invalid.error != nil && invalid.running && !fake.commands.dropFirst(beforeInvalid).contains("stop"))
+        let invalid = await service.importConfiguration(try EditableProfileConfiguration(renamed), replacing: idB)
+        precondition(invalid.error != nil && invalid.running && invalid.fastRetry == replacement.fastRetry)
+        precondition(!fake.commands.dropFirst(beforeInvalid).contains("stop"))
         invalidConfig = false
         rejectStart = true
         let rollback = await service.selectConfiguration(idA)
@@ -601,6 +613,9 @@ struct LifecycleTests {
         precondition(routing["final"] == .string("dpi"), "Default route must not be reset to direct")
         let again = try EditableProfileConfiguration(restored).text()
         precondition(again == originalText, "Editing a custom configuration must preserve every field")
+        let fingerprint = ConnectionHistory.profileFingerprint(restored)
+        precondition(fingerprint?.count == 12)
+        precondition(fingerprint == ConnectionHistory.profileFingerprint(restored.copied(to: "other", name: "Другое имя")))
         var youtube = document
         youtube.youtubeStartupRetry = true
         let enabled = try EditableProfileConfiguration.parse(youtube.text()).updating(original)
@@ -633,7 +648,7 @@ struct LifecycleTests {
           check)
             if [ ! -f "${0%/*}/version" ]; then echo "Сеть недоступна" >&2; exit 1; fi
             cat "${0%/*}/version" ;;
-          download) exec /bin/sleep 30 ;;
+          download) echo "progress 37 100"; exec /bin/sleep 30 ;;
         esac
         """
         try script.write(to: cli, atomically: true, encoding: .utf8)
@@ -667,12 +682,59 @@ struct LifecycleTests {
         }
         let explicitCalls = try String(contentsOf: calls, encoding: .utf8)
         precondition(explicitCalls == "check\ncheck\ncheck\ndownload\n")
+        for _ in 0..<200 where updates.progress != .receiving(37, 100) { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(updates.progress?.percent == 37)
         updates.stopChecking()
-        updates.finishRequestedRestart()
         for _ in 0..<200 where updates.downloading { try await Task.sleep(for: .milliseconds(25)) }
         let stillInstalled = try StagedAppUpdate.metadata(at: app)
         precondition(!updates.downloading && stillInstalled["CFBundleShortVersionString"] as? String == "0.1.1")
         print("PASS: installed version, automatic and manual update checks, errors, retry and explicit download")
+    }
+
+    static func checkReconnectAfterUpdate() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let settings = root.appendingPathComponent("settings.json")
+        let port = freePort()
+        var saved = ProxySettings(port: port)
+        try JSONEncoder().encode(saved).write(to: settings)
+        let disabled = ProxyService(settingsURL: settings, installHelper: { fatalError("Installed while disabled") },
+                                    clientFactory: { fatalError("Contacted helper while disabled") })
+        let idle = await disabled.resume()
+        precondition(!idle.running && !idle.enabled)
+        let old = try FakeHelper { _, _, fd in FakeHelper.send(fd, version: "0.0.9"); return true }
+        let current = try FakeHelper { command, _, fd in
+            FakeHelper.send(fd, running: command == "start", port: Int(port)); return true
+        }
+        var installs = 0
+        saved.lastEnabled = true
+        try JSONEncoder().encode(saved).write(to: settings)
+        let service = ProxyService(settingsURL: settings, profile: { Data("{}".utf8) }, checkTunnel: {},
+            installHelper: { installs += 1 }, clientFactory: {
+                try HelperClient(path: installs == 0 ? old.path : current.path, expectedUID: getuid())
+            })
+        let resumed = await service.resume()
+        precondition(resumed.enabled && resumed.running && resumed.error == nil && installs == 1)
+        precondition(old.commands == ["status"] && current.commands == ["status", "start"])
+        await service.shutdown()
+        old.finish(); current.finish()
+        print("PASS: upgrade of a version-mismatched helper restores an enabled session and skips a disabled one")
+    }
+
+    static func checkReportPrivacy() {
+        var history = ConnectionHistory()
+        let secret = "vless://private@example.com /Users/private/key"
+        var state = ProxyState()
+        state.error = "DNS failed: " + secret
+        history.transition(from: ProxyState(), to: state)
+        precondition(history.events.count == 1 && history.events[0].contains("DNS") && !history.events[0].contains(secret))
+        history.transition(from: state, to: state)
+        precondition(history.events.count == 1)
+        for _ in 0..<45 { history.record("Выход из сна") }
+        precondition(history.events.count == 40)
+        print("PASS: bounded shareable diagnostics omit raw errors and duplicate polls")
     }
 
     static func checkAppUpdate() throws {
@@ -778,6 +840,7 @@ struct LifecycleTests {
         echo '{"id":2,"command":"action","payload":{"type":"openNative","page":"finder"}}'
         IFS= read -r line && printf '%s' "$line" > action
         IFS= read -r line && printf '%s' "$line" > navigation
+        IFS= read -r line && printf '%s' "$line" > reopen
         """
         try Data(fixture.utf8).write(to: child)
         try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: child.path)
@@ -804,6 +867,9 @@ struct LifecycleTests {
         try window.show(.profiles)
         let event = try await response("navigation")
         precondition(event["event"] as? String == "navigate" && event["page"] as? String == "profiles")
+        try window.show()
+        let reopened = try await response("reopen")
+        precondition(reopened["event"] as? String == "show")
         await withCheckedContinuation { done in model.shutdown { done.resume() } }
         print("PASS: native tray launches one management process, returns live state and routes navigation")
     }
@@ -811,6 +877,8 @@ struct LifecycleTests {
     static func main() async throws {
         try await checkManagementWindowBridge()
         try checkAppUpdate()
+        try await checkReconnectAfterUpdate()
+        checkReportPrivacy()
         try await checkUpdateRequiresClick()
         try await checkConnectionControlAfterFailedResume()
         try checkEditableConfiguration()

@@ -73,13 +73,18 @@ impl NativeBridge {
                     Incoming::Result { id, result } => (id, Ok(result)),
                     Incoming::Error { id, error } => (id, Err(error)),
                     Incoming::Event { event, page } => {
-                        if event == "navigate" && management_page(&page) {
-                            *desktop.page.lock().unwrap() = page.clone();
+                        let navigate = event == "navigate" && management_page(&page);
+                        if navigate || event == "show" {
+                            if navigate {
+                                *desktop.page.lock().unwrap() = page.clone();
+                            }
                             if let Some(window) = app.get_webview_window("main") {
-                                let _ = window.show();
                                 let _ = window.unminimize();
+                                let _ = window.show();
                                 let _ = window.set_focus();
-                                let _ = window.emit("navigate", page);
+                                if navigate {
+                                    let _ = window.emit("navigate", page);
+                                }
                             }
                         }
                         continue;

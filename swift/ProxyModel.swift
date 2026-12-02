@@ -39,6 +39,7 @@ actor ProxyService {
     private let checkTunnel: () throws -> Void
     private let profile: () throws -> Data
     private let clientFactory: () throws -> HelperClient
+    private let installHelper: () throws -> Void
     private let logger = Logger(subsystem: "com.jellybebra.zapret-cudy", category: "lifecycle")
     private var recoveryPending = false
     private var migrateSettings = false
@@ -53,10 +54,12 @@ actor ProxyService {
 
     init(settingsURL: URL? = nil, profile: @escaping () throws -> Data = VLESSProfile.load,
          checkTunnel: @escaping () throws -> Void = ProxyService.checkTunnelConflict,
+         installHelper: @escaping () throws -> Void = HelperInstaller.install,
          clientFactory: @escaping () throws -> HelperClient = { try HelperClient() }) {
         self.profile = profile
         self.checkTunnel = checkTunnel
         self.clientFactory = clientFactory
+        self.installHelper = installHelper
         self.settingsURL = settingsURL ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("com.jellybebra.zapret-cudy", isDirectory: true)
             .appendingPathComponent("settings.json")
@@ -124,16 +127,21 @@ actor ProxyService {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settingsURL.path)
     }
 
-    private func connect(allowInstall: Bool) throws {
+    private func connect(allowInstall: Bool, upgradeOutdated: Bool = false) throws {
         if client != nil { return }
         // An authenticated error status describes the previous worker failure;
         // it does not mean the helper needs reinstalling.
-        if let connection = try? clientFactory(), (try? connection.request("status")) != nil {
+        do {
+            let connection = try clientFactory()
+            _ = try connection.request("status")
             client = connection
             return
+        } catch is OutdatedHelper {
+            guard allowInstall || upgradeOutdated else { throw OutdatedHelper() }
+        } catch {
+            guard allowInstall else { throw error }
         }
-        guard allowInstall else { throw ProxyError("Включите прокси, чтобы установить сетевой помощник") }
-        try HelperInstaller.install()
+        try installHelper()
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         while ContinuousClock.now < deadline {
             if let connection = try? clientFactory(), (try? connection.request("status")) != nil {
@@ -145,9 +153,9 @@ actor ProxyService {
         throw ProxyError("Помощник не запустился после установки")
     }
 
-    private func start(allowInstall: Bool, nodeOverride: Data? = nil) throws {
+    private func start(allowInstall: Bool, upgradeOutdated: Bool = false, nodeOverride: Data? = nil) throws {
         if running { return }
-        try connect(allowInstall: allowInstall)
+        try connect(allowInstall: allowInstall, upgradeOutdated: upgradeOutdated)
         let configuration = selectedConfiguration
         if let config = configuration {
             let policy = try inspectPolicy(selection: config.selection, networkKey: nil)
@@ -321,7 +329,8 @@ actor ProxyService {
             catch { self.error = "Не удалось обновить настройки: " + error.localizedDescription; return state() }
         }
         if settings.lastEnabled {
-            do { try start(allowInstall: false) }
+            // Older releases also preserve lastEnabled, but pass no relaunch flag.
+            do { try start(allowInstall: false, upgradeOutdated: true) }
             catch { self.error = error.localizedDescription }
         }
         return state()
@@ -394,7 +403,7 @@ actor ProxyService {
               settings.defaultConfiguration != nil || (settings.configurations ?? []).contains(where: { $0.key.count == 64 && $0.key.allSatisfy(\.isHexDigit) }) else { return }
         let before = settings
         do {
-            try connect(allowInstall: false)
+            try connect(allowInstall: false, upgradeOutdated: settings.lastEnabled)
             // Only migration consults the former binding, to retain the currently used profile.
             let previousKey = (try? client!.request("network"))?.networkKey
             var old = settings.configurations ?? []
@@ -444,17 +453,38 @@ actor ProxyService {
 
     func useRecommended(_ entry: RecommendedProfile, copying: Bool) -> ProxyState {
         do {
-            try connect(allowInstall: true)
             let key = copying ? UUID().uuidString : entry.key
-            let blank = ProfileConfiguration(key: key, name: entry.document.name, fastRetry: false,
-                selection: StrategySelection(), policy: PolicySnapshot(strategy: "", entries: []))
-            var config = try entry.document.updating(blank)
+            var config = try configuration(from: entry.document, key: key)
             if copying {
                 config.name = ProfileConfiguration.copyName(config.name, among: (settings.configurations ?? []).map(\.name))
             }
             let saved = storeConfiguration(config, refreshPolicy: true)
             if copying || saved.error != nil || saved.selectedProfileID == key { return saved }
             return selectConfiguration(key)
+        } catch { self.error = error.localizedDescription; return state() }
+    }
+
+    private func configuration(from document: EditableProfileConfiguration, key: String) throws -> ProfileConfiguration {
+        let blank = ProfileConfiguration(key: key, name: document.name, fastRetry: false,
+            selection: StrategySelection(), policy: PolicySnapshot(strategy: "", entries: []))
+        let config = try document.updating(blank)
+        try connect(allowInstall: true)
+        return config
+    }
+
+    func importConfiguration(_ document: EditableProfileConfiguration, replacing key: String? = nil) -> ProxyState {
+        do {
+            if let key {
+                guard !key.hasPrefix("recommended:"), let original = settings.configurations?.first(where: { $0.key == key }) else {
+                    throw ProxyError("Свой профиль не найден")
+                }
+                var replacement = document
+                replacement.name = original.name
+                let updated = try replacement.updating(original)
+                try connect(allowInstall: true)
+                return storeConfiguration(updated, refreshPolicy: true)
+            }
+            return try storeConfiguration(configuration(from: document, key: UUID().uuidString), refreshPolicy: true)
         } catch { self.error = error.localizedDescription; return state() }
     }
 
@@ -633,6 +663,7 @@ actor ProxyService {
 
 @MainActor
 final class ProxyModel: ObservableObject {
+    private(set) var history = ConnectionHistory()
     let probes = ServerProbes()
     @Published private(set) var catalog = RecommendedCatalog()
     @Published private(set) var catalogChecking = false
@@ -673,6 +704,8 @@ final class ProxyModel: ObservableObject {
     var busy: Bool { operation != .idle }
     var working: Bool { operation == .working || operation == .importingSubscription }
     @Published var notice: String?
+    @Published private(set) var refreshingSubscription: String?
+    @Published private(set) var subscriptionChecksUntil: [String: Date] = [:]
     @Published private(set) var cascade = ServerCascade()
     @Published private(set) var servers: [ProxyServer] = []
     @Published private(set) var priorityServers: [ProxyServer] = []
@@ -770,15 +803,25 @@ final class ProxyModel: ObservableObject {
         }
         parts.fragment = nil
         guard let url = parts.url else { throw ProxyError("Некорректная ссылка подписки") }
+        let sourceID = url.absoluteString
         operation = .importingSubscription
+        refreshingSubscription = sourceID
+        subscriptionChecksUntil[sourceID] = nil
         notice = nil
-        defer { operation = .idle }
+        defer { refreshingSubscription = nil; operation = .idle }
         let nodes = try await ProxyServer.downloadSubscription(url)
         let connected = state.enabled
-        update(await service.changeServers { try $0.replaceSubscription(url.absoluteString, nodes: nodes, connected: connected) })
+        update(await service.changeServers { try $0.replaceSubscription(sourceID, nodes: nodes, connected: connected) })
         if let message = state.error { throw ProxyError(message) }
         apply(try ServerStore.shared.read())
-        notice = "Подписка обновлена"
+        let expires = Date.now.addingTimeInterval(2)
+        subscriptionChecksUntil[sourceID] = expires
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            if self?.subscriptionChecksUntil[sourceID] == expires {
+                self?.subscriptionChecksUntil[sourceID] = nil
+            }
+        }
     }
 
     func setAutoSwitch(_ enabled: Bool) async throws {
@@ -811,6 +854,14 @@ final class ProxyModel: ObservableObject {
     func saveConfiguration(_ configuration: ProfileConfiguration) async {
         guard !busy else { return }; operation = .working
         update(await service.saveConfiguration(configuration)); operation = .idle
+    }
+
+    func importConfiguration(_ document: EditableProfileConfiguration, replacing key: String? = nil) async throws {
+        guard !busy else { throw ProxyError("Дождитесь завершения операции") }
+        operation = .working
+        defer { operation = .idle }
+        update(await service.importConfiguration(document, replacing: key))
+        if let message = state.error { throw ProxyError(message) }
     }
 
     func newConfiguration() async -> ProfileConfiguration? {
@@ -868,14 +919,19 @@ final class ProxyModel: ObservableObject {
 
     init(service: ProxyService = ProxyService()) {
         self.service = service
+        history.record("Запуск V2DPI")
         Task { await loadCatalog(refresh: false) }
         wakeObserver = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
             .sink { [weak self] _ in
-                Task { @MainActor [weak self] in await self?.service.networkDidWake() }
+                Task { @MainActor [weak self] in
+                    self?.history.record("Выход из сна")
+                    await self?.service.networkDidWake()
+                }
             }
         monitor = Task { [weak self] in
             guard let self else { return }
             self.update(await service.state())
+            if self.state.enabled { self.history.record("Восстановление соединения при запуске") }
             self.operation = .working
             self.update(await service.resume())
             self.operation = .idle
@@ -891,6 +947,7 @@ final class ProxyModel: ObservableObject {
     }
 
     private func update(_ newState: ProxyState) {
+        history.transition(from: state, to: newState)
         state = newState
         probes.setFastRetry(newState.fastRetry)
     }
@@ -914,6 +971,7 @@ final class ProxyModel: ObservableObject {
         get { state.running }
         set {
             guard !busy else { return }
+            history.record(newValue ? "Запрошено подключение" : "Запрошено отключение")
             operation = .working
             notice = nil
             Task {

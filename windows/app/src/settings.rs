@@ -42,6 +42,8 @@ pub struct Profile {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub theme: AppTheme,
+    pub hide_on_startup: bool,
     pub servers: Vec<Server>,
     pub selected: Option<usize>,
     pub cascade: Cascade,
@@ -50,6 +52,15 @@ pub struct Settings {
     pub profiles: Vec<Profile>,
     pub port: u16,
     pub enabled: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppTheme {
+    Light,
+    Dark,
+    #[default]
+    System,
 }
 
 // Older Windows settings stored only the selected filename. These snapshots are
@@ -81,6 +92,8 @@ fn legacy_profile(key: &str) -> Option<&'static str> {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            theme: AppTheme::System,
+            hide_on_startup: true,
             servers: Vec::new(),
             selected: None,
             cascade: Cascade::default(),
@@ -282,7 +295,7 @@ impl Settings {
         });
     }
 
-    fn unique_name(&self, base: &str, copy: bool) -> String {
+    pub(crate) fn unique_name(&self, base: &str, copy: bool) -> String {
         let used = |name: &str| {
             self.profiles
                 .iter()

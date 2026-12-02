@@ -23,6 +23,16 @@ struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum Action {
+    SetTheme {
+        theme: crate::settings::AppTheme,
+    },
+    SetHideOnStartup {
+        enabled: bool,
+    },
+    ImportProfile {
+        json: String,
+        id: Option<String>,
+    },
     Toggle,
     Check,
     SelectServer {
@@ -265,6 +275,7 @@ impl Desktop {
             };
             session.ready = true;
             let response = match req.command.as_str() {
+                "connectionReport" => Ok(Value::String(self.history.report(&self.model))),
                 "snapshot" => Ok(self.desktop_snapshot()),
                 "finderOptions" => {
                     serde_json::to_value(&self.model.settings.finder).map_err(|e| e.to_string())
@@ -334,16 +345,33 @@ impl Desktop {
             .filter(|_| settings.cascade.enabled)
             .and_then(|rank| settings.priority_indices().get(rank).copied())
             .or(settings.selected);
+        let progress = self.updater.progress();
+        let refreshed_until: std::collections::HashMap<_, _> = self
+            .model
+            .subscription_checks_until
+            .iter()
+            .filter_map(|(url, until)| {
+                let millis = until
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()?
+                    .as_millis() as u64;
+                Some((server_id(url), millis))
+            })
+            .collect();
         json!({
+            "theme": settings.theme, "hideOnStartup": settings.hide_on_startup, "connectionReport": true,
             "finder": self.finder.snapshot(&self.model),
             "port": settings.port, "autostart": self.model.autostart(),
             "selectedServer": selected.and_then(|i| servers.get(i)).map(|s| &s["id"]),
             "selectedProfile": (!settings.profile.is_empty()).then_some(&settings.profile),
             "servers": servers, "profiles": profiles,
+            "refreshingGroup": self.model.refreshing_subscription().map(server_id),
+            "refreshedUntil": refreshed_until,
             "enabled": self.model.enabled, "busy": self.model.busy || self.model.downloading(),
             "checking": self.model.checking, "auto": settings.cascade.enabled,
             "priority": settings.priority_indices().into_iter().map(|i| &servers[i]["id"]).collect::<Vec<_>>(),
             "update": {"version": crate::update::VERSION, "status": self.updater.status,
+                       "received": progress.map(|p| p.0), "total": progress.map(|p| p.1),
                        "available": self.updater.available().is_some(), "busy": self.updater.working()},
             "notice": self.model.notice.as_ref().or(self.model.catalog_status.as_ref()),
         })
@@ -404,6 +432,36 @@ impl Desktop {
             _ if self.model.busy => return Err("Дождитесь завершения переключения".into()),
             SetPort { port } => self.model.set_port(port, hwnd)?,
             SetAutostart { enabled } => self.model.set_autostart(enabled)?,
+            SetTheme { theme } => {
+                self.model
+                    .set_appearance(theme, self.model.settings.hide_on_startup)?;
+                ctx.set_theme(super::theme_preference(theme));
+            }
+            SetHideOnStartup { enabled } => self
+                .model
+                .set_appearance(self.model.settings.theme, enabled)?,
+            ImportProfile { id, json } => {
+                if json.len() > MAX_PROFILE_BYTES {
+                    return Err("Размер профиля превышает 2 МиБ".into());
+                }
+                if let Some(id) = id {
+                    let original = self
+                        .model
+                        .settings
+                        .profiles
+                        .iter()
+                        .find(|p| p.key == id && !self.model.is_recommended(&id))
+                        .ok_or("Свой профиль не найден")?;
+                    let mut doc: Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+                    let object = doc
+                        .as_object_mut()
+                        .ok_or("Выберите JSON-файл профиля V2DPI.")?;
+                    object.insert("name".into(), Value::String(original.name.clone()));
+                    self.model.save_profile(&id, &doc.to_string(), hwnd)?;
+                } else {
+                    self.model.save_profile("", &json, hwnd)?;
+                }
+            }
             AddFound { id } => {
                 let found = self.finder.result(&id)?;
                 self.model.save_server(None, &found.name, &found.uri)?;
