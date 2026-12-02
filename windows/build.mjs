@@ -20,7 +20,7 @@ mkdirSync(dist, { recursive: true });
 const sing = 'sing-box-1.14.3-windows-amd64';
 const flowseal = '2401b7a13837139b0265632464ba563dddbf80d8';
 const flowsealFolder = 'zapret-discord-youtube-' + flowseal;
-const profileNames = ['youtube-3ggl-direct', 'discord-vless', 'githubassets-vless', 'all-except-ru-vless', 'all-vless'];
+const profileNames = ['youtube-3ggl-direct', 'discord-vless', 'all-except-ru-vless', 'all-vless'];
 const target = 'x86_64-pc-windows-msvc';
 const digest = (path, algorithm) => createHash(algorithm).update(readFileSync(path)).digest('hex');
 

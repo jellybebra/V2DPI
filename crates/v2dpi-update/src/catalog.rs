@@ -58,7 +58,6 @@ pub fn bundled() -> Catalog {
         profiles: vec![
             entry!("youtube-3ggl-direct"),
             entry!("discord-vless"),
-            entry!("githubassets-vless"),
             entry!("all-except-ru-vless"),
             entry!("all-vless"),
         ],

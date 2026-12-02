@@ -20,6 +20,20 @@ struct ProxySettings: Codable, Sendable {
     var lastEnabled = false
     var fastRetry: Bool?
     var selection: StrategySelection?
+
+    mutating func migrateMergedRecommendation() -> Bool {
+        let retired = "recommended:githubassets-vless"
+        let replacement = "recommended:youtube-3ggl-direct"
+        guard let snapshot = configurations?.first(where: { $0.key == retired }) else { return false }
+        configurations?.removeAll { $0.key == retired }
+        if selectedProfileID == retired {
+            // Keep the installed rules until the normal catalog update validates and applies them.
+            configurations?.removeAll { $0.key == replacement }
+            configurations?.append(snapshot.copied(to: replacement, name: snapshot.name))
+            selectedProfileID = replacement
+        }
+        return true
+    }
 }
 
 struct ProxyState: Sendable {
@@ -69,7 +83,7 @@ actor ProxyService {
                 try Self.validatePort(settings.port)
                 let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: self.settingsURL)) as? [String: Any]
                 let configs = (raw?["configurations"] as? [[String: Any]] ?? []) + [raw?["defaultConfiguration"] as? [String: Any]].compactMap { $0 }
-                migrateSettings = configs.contains { $0["savedAt"] != nil || $0["server"] != nil || $0["port"] != nil }
+                migrateSettings = settings.migrateMergedRecommendation() || configs.contains { $0["savedAt"] != nil || $0["server"] != nil || $0["port"] != nil }
             } catch {
                 settings = ProxySettings()
                 self.error = "Не удалось прочитать настройки. Укажите порт заново"

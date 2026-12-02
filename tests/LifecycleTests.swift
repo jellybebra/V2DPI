@@ -346,6 +346,18 @@ struct LifecycleTests {
         precondition(blocked.error == "Выберите профиль" && fake.commands.isEmpty)
         let copy = await service.useRecommended(entry, copying: true)
         precondition(copy.error == nil && copy.selectedProfileID == nil && copy.configurations.count == 1)
+        let personalSnapshot = copy.configurations[0]
+        let retired = personalSnapshot.copied(to: "recommended:githubassets-vless", name: "Old")
+        let base = personalSnapshot.copied(to: "recommended:youtube-3ggl-direct", name: "Base")
+        for selectedID in [retired.key, base.key, personalSnapshot.key] {
+            var settings = ProxySettings(selectedProfileID: selectedID, configurations: [personalSnapshot, retired, base])
+            precondition(settings.migrateMergedRecommendation())
+            precondition(!settings.migrateMergedRecommendation())
+            precondition(settings.selectedProfileID == (selectedID == retired.key ? base.key : selectedID))
+            precondition(settings.configurations?.count == 2)
+            precondition(settings.configurations?.first(where: { $0.key == base.key })?.name == (selectedID == retired.key ? retired.name : base.name))
+            precondition(settings.configurations?.contains(where: { $0.key == personalSnapshot.key }) == true)
+        }
         let restored = await ProxyService(settingsURL: url).resume()
         precondition(restored.error == nil && restored.selectedProfileID == nil)
         let selected = await service.useRecommended(entry, copying: false)

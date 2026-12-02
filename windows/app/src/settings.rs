@@ -261,6 +261,18 @@ impl Settings {
     }
 
     fn migrate_catalog(&mut self) {
+        const RETIRED: &str = "recommended:githubassets-vless";
+        const REPLACEMENT: &str = "recommended:youtube-3ggl-direct";
+        if let Some(i) = self.profiles.iter().position(|p| p.key == RETIRED) {
+            let mut snapshot = self.profiles.remove(i);
+            if self.profile == RETIRED {
+                // Preserve the applied rules until the regular catalog update succeeds.
+                self.profiles.retain(|p| p.key != REPLACEMENT);
+                snapshot.key = REPLACEMENT.into();
+                self.profiles.push(snapshot);
+                self.profile = REPLACEMENT.into();
+            }
+        }
         if self.profiles.is_empty() {
             if let Some(json) = legacy_profile(&self.profile) {
                 let value: Value = serde_json::from_str(json).expect("legacy profile");
@@ -559,6 +571,35 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_recommendation_preserves_the_selected_snapshot_and_personal_copies() {
+        let retired = "recommended:githubassets-vless";
+        let base = "recommended:youtube-3ggl-direct";
+        for selected in [retired, base, "personal"] {
+            let mut state = Settings {
+                profile: selected.into(),
+                profiles: [retired, base, "personal"]
+                    .into_iter()
+                    .map(|key| Profile {
+                        key: key.into(),
+                        name: key.into(),
+                        json: "{}".into(),
+                    })
+                    .collect(),
+                ..Settings::default()
+            };
+            state.migrate_catalog();
+            state.migrate_catalog();
+            assert_eq!(
+                state.profile,
+                if selected == retired { base } else { selected }
+            );
+            assert_eq!(state.current_profile().unwrap().name, selected);
+            assert_eq!(state.profiles.len(), 2);
+            assert!(state.profiles.iter().any(|p| p.key == "personal"));
+        }
+    }
 
     #[test]
     fn priority_order_survives_reload_and_disabled_mode_restores_manual_choice() {
