@@ -694,9 +694,69 @@ struct LifecycleTests {
         print("PASS: verified update exchanges bundles and preserves a concurrent newer installation")
     }
 
+    static func freePort() -> UInt16 {
+        // Pick a free task port, without binding a proxy or changing network settings.
+        let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                precondition(Darwin.bind(socket, $0, length) == 0)
+                precondition(getsockname(socket, $0, &length) == 0)
+            }
+        }
+        Darwin.close(socket)
+        return UInt16(bigEndian: address.sin_port)
+    }
+
+    @MainActor
+    static func checkConnectionControlAfterFailedResume() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("settings.json")
+        let config = ProfileConfiguration(key: "test", name: "Test", fastRetry: false,
+            selection: StrategySelection(), policy: PolicySnapshot(strategy: "general-exp", entries: []))
+        let port = freePort()
+        try JSONEncoder().encode(ProxySettings(port: port, selectedProfileID: config.key,
+            configurations: [config], lastEnabled: true)).write(to: url)
+        var running = false
+        let fake = try FakeHelper { command, _, fd in
+            if command == "start" { running = true }
+            if command == "stop" { running = false }
+            FakeHelper.send(fd, running: running, port: Int(port),
+                policy: command == "policy" ? ["strategy": "general-exp", "entries": []] : nil)
+            return true
+        }
+        var firstConnection = true
+        let service = ProxyService(settingsURL: url, profile: { Data("{}".utf8) }, checkTunnel: {}, clientFactory: {
+            if firstConnection { firstConnection = false; throw ProxyError("Helper unavailable") }
+            return try HelperClient(path: fake.path, expectedUID: getuid())
+        })
+        let model = ProxyModel(service: service)
+        func waitFor(_ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+            while !condition() {
+                precondition(ContinuousClock.now < deadline, "Connection control timed out")
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        try await waitFor { !model.busy && model.state.error != nil }
+        precondition(model.state.enabled && !model.isConnected && fake.commands.isEmpty)
+        model.isConnected.toggle()
+        try await waitFor { !model.busy }
+        precondition(model.isConnected && model.state.error == nil && fake.commands.filter { $0 == "start" }.count == 1)
+        await withCheckedContinuation { done in model.shutdown { done.resume() } }
+        fake.finish()
+        print("PASS: failed auto-connect leaves the control off and one click retries the connection")
+    }
+
     static func main() async throws {
         try checkAppUpdate()
         try await checkUpdateRequiresClick()
+        try await checkConnectionControlAfterFailedResume()
         try checkEditableConfiguration()
         try checkLegacyCaptureSnapshot()
         try await checkCompleteConfigurationSwitching()
@@ -769,20 +829,7 @@ struct LifecycleTests {
             let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: root) }
-            // Pick a free task port, without binding a proxy or changing network settings.
-            let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-            var address = sockaddr_in()
-            address.sin_family = sa_family_t(AF_INET)
-            address.sin_addr.s_addr = inet_addr("127.0.0.1")
-            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-            withUnsafeMutablePointer(to: &address) { pointer in
-                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    precondition(Darwin.bind(socket, $0, length) == 0)
-                    precondition(getsockname(socket, $0, &length) == 0)
-                }
-            }
-            let port = UInt16(bigEndian: address.sin_port)
-            Darwin.close(socket)
+            let port = freePort()
             let settings = root.appendingPathComponent("settings.json")
             try JSONEncoder().encode(ProxySettings(port: port, lastEnabled: true)).write(to: settings)
             var running = false

@@ -132,7 +132,7 @@ actor ProxyService {
             client = connection
             return
         }
-        guard allowInstall else { throw ProxyError("Для установки сетевого помощника нажмите «Подключить»") }
+        guard allowInstall else { throw ProxyError("Включите прокси, чтобы установить сетевой помощник") }
         try HelperInstaller.install()
         let deadline = ContinuousClock.now.advanced(by: .seconds(10))
         while ContinuousClock.now < deadline {
@@ -860,14 +860,16 @@ final class ProxyModel: ObservableObject {
         update(await service.setPort(port)); operation = .idle
     }
 
-    func toggle() {
-        guard !busy else { return }
-        operation = .working
-        notice = nil
-        let enable = !state.enabled
-        Task {
-            update(await service.setEnabled(enable))
-            operation = .idle
+    var isConnected: Bool {
+        get { state.running }
+        set {
+            guard !busy else { return }
+            operation = .working
+            notice = nil
+            Task {
+                update(await service.setEnabled(newValue))
+                operation = .idle
+            }
         }
     }
 

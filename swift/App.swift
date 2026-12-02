@@ -191,9 +191,9 @@ struct ProxyPanel: View {
                     ProgressView().controlSize(.small).scaleEffect(0.75)
                         .frame(width: 16, height: 16).accessibilityLabel("Изменение состояния")
                 }
-                Toggle("Включить", isOn: Binding(get: { model.state.enabled }, set: { _ in model.toggle() }))
+                Toggle("Включить", isOn: $model.isConnected)
                     .labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(model.working).allowsHitTesting(!model.busy)
-                    .accessibilityLabel(model.state.enabled ? "Выключить прокси" : "Включить прокси")
+                    .accessibilityLabel(model.isConnected ? "Выключить прокси" : "Включить прокси")
             }
             if !model.state.configurations.isEmpty || !model.catalog.profiles.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -434,26 +434,26 @@ private struct ManagementView: View {
     private var connectionPanel: some View {
         VStack(spacing: 0) {
             Spacer()
-            Button { model.toggle() } label: {
+            Button { model.isConnected.toggle() } label: {
                 VStack(spacing: 10) {
                     if model.working {
                         ProgressView().controlSize(.regular).frame(height: 32)
                     } else {
                         Image(systemName: "power").font(.system(size: 32, weight: .medium))
-                            .foregroundStyle(model.state.enabled ? palette.accent : palette.ink)
+                            .foregroundStyle(model.isConnected ? palette.accent : palette.ink)
                     }
-                    Text(model.working ? "Подождите…" : model.state.enabled ? "Отключить" : "Подключить")
+                    Text(model.working ? "Подождите…" : model.isConnected ? "Отключить" : "Подключить")
                         .font(.system(size: 13, weight: .medium))
                 }
                 .frame(width: 132, height: 132)
                 .background(palette.surface, in: Circle())
-                .overlay(Circle().strokeBorder(model.state.enabled ? palette.accent : palette.ink.opacity(0.20),
-                                               lineWidth: model.state.enabled ? 2 : 1))
+                .overlay(Circle().strokeBorder(model.isConnected ? palette.accent : palette.ink.opacity(0.20),
+                                               lineWidth: model.isConnected ? 2 : 1))
                 .padding(6).background(palette.selection, in: Circle())
                 .contentShape(Circle())
             }
             .buttonStyle(.plain).disabled(model.working).allowsHitTesting(!model.busy)
-            .accessibilityLabel(model.state.enabled ? "Отключить" : "Подключить")
+            .accessibilityLabel(model.isConnected ? "Отключить" : "Подключить")
             Spacer()
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
