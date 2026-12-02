@@ -151,7 +151,7 @@ jobs:
       - name: Collect installers and updater archives
         run: |
           mkdir publish
-          cp release/zapret-local-release-windows-x64/{V2DPI-windows-x64.zip,V2DPI-network-x64.msi} publish/
+          cp release/zapret-local-release-windows-x64/{V2DPI-windows-x64.zip,V2DPI-windows-x64.msi} publish/
           for arch in aarch64 x86_64; do
             package="release/zapret-local-release-${arch}-apple-darwin"
             (cd "$package" && sha256sum --check SHA256SUMS.txt)

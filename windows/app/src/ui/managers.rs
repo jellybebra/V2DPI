@@ -75,6 +75,7 @@ impl Desktop {
                                                     Icon::Add,
                                                     "Добавить профиль",
                                                     false,
+                                                    None,
                                                 ),
                                             )
                                             .clicked()
@@ -371,9 +372,8 @@ impl Desktop {
                 if ui
                     .add_enabled(
                         !(self.model.show_busy() || self.model.downloading()),
-                        toolbar_button(Icon::Add, "Добавить сервер", compact),
+                        toolbar_button(Icon::Add, "Добавить сервер", compact, None),
                     )
-                    .on_hover_text("Добавить сервер")
                     .clicked()
                 {
                     self.add_item(Manager::Servers);
@@ -381,7 +381,7 @@ impl Desktop {
                 if ui
                     .add_enabled(
                         !self.model.busy && !self.model.checking && count > 0,
-                        toolbar_button(Icon::Pulse, "Проверить", compact),
+                        toolbar_button(Icon::Pulse, "Проверить", compact, None),
                     )
                     .clicked()
                 {
@@ -390,9 +390,13 @@ impl Desktop {
                 if ui
                     .add_enabled(
                         count >= 2 && !self.model.show_busy(),
-                        toolbar_button(Icon::Priority, "Приоритет", compact),
+                        toolbar_button(
+                            Icon::Priority,
+                            "Приоритет",
+                            compact,
+                            Some("Приоритет автопереключения"),
+                        ),
                     )
-                    .on_hover_text("Приоритет автопереключения")
                     .clicked()
                 {
                     let settings = &self.model.settings;

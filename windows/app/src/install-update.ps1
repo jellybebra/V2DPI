@@ -1,95 +1,87 @@
 $ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$install = $env:V2DPI_UPDATE_INSTALL
-$stage = $env:V2DPI_UPDATE_STAGE
-$next = [IO.Path]::Combine($stage, 'V2DPI')
-$previous = [IO.Path]::Combine($stage, 'previous')
-$executable = [IO.Path]::Combine($install, 'V2DPI.exe')
-function Test-Package([string]$root) {
-    # Compare real files to the release inventory; preserve user files and edits.
-    $reparse = [IO.FileAttributes]::ReparsePoint
-    $entry = Get-Item -LiteralPath $root -Force
-    if (-not $entry.PSIsContainer -or ($entry.Attributes -band $reparse)) { throw "Нужна отдельная папка V2DPI." }
-    $manifest = Join-Path $root 'update-files.json'
-    if ((Get-Item -LiteralPath $manifest -Force).Attributes -band $reparse) { throw "Недопустимый файл состава сборки." }
-    $inventory = [IO.File]::ReadAllText($manifest) | ConvertFrom-Json
-    if ($inventory.schema -ne 1) { throw "Неизвестный формат пакета." }
-    $files = @{}
-    $directories = @{}
-    foreach ($property in $inventory.files.psobject.Properties) {
-        $path = $property.Name
-        $files[$path] = $property.Value
-        for ($i = $path.LastIndexOf('/'); $i -gt 0; $i = $path.LastIndexOf('/')) {
-            $path = $path.Substring(0,$i)
-            $directories[$path] = $true
-        }
-    }
-    if (!$files.ContainsKey('V2DPI.exe') -or !$files.ContainsKey('v2dpi-update.exe')) { throw "Неполный пакет V2DPI." }
-    $pending = [Collections.Generic.Stack[string]]::new()
-    # PowerShell expands 8.3 aliases in FullName (runner TEMP may use RUNNER~1).
-    # Construct each relative path from its directory entries, independent of that spelling.
-    $pending.Push('')
-    while ($pending.Count) {
-        $prefix = $pending.Pop()
-        $dir = [IO.Path]::Combine($root, $prefix)
-        foreach ($item in (Get-ChildItem -LiteralPath $dir -Force)) {
-            $rel = if ($prefix) { $prefix + '/' + $item.Name } else { $item.Name }
-            if ($item.Attributes -band $reparse) { throw "Пакет содержит ссылку: $rel" }
-            if ($item.PSIsContainer) {
-                if (!$directories.ContainsKey($rel)) { throw "В папке приложения есть дополнительные данные: $rel" }
-                $pending.Push($rel)
-            } elseif ($rel -ne 'update-files.json') {
-                if (!$files.ContainsKey($rel)) { throw "В папке приложения есть дополнительный файл: $rel" }
-                $hash = [Security.Cryptography.SHA256]::Create()
-                $stream = [IO.File]::OpenRead($item.FullName)
-                try { $digest = [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-','') }
-                finally { $stream.Dispose(); $hash.Dispose() }
-                if ($digest -ne $files[$rel]) {
-                    throw "Файл приложения изменён: $rel"
-                }
-                $files.Remove($rel)
-            }
-        }
-    }
-    if ($files.Count) { throw "В папке приложения отсутствуют файлы сборки." }
+$msi = $env:V2DPI_MSI
+$expected = $env:V2DPI_MSI_HASH
+$version = [version]$env:V2DPI_NEXT_VERSION
+$parentId = $env:V2DPI_UPDATE_PARENT
+$legacy = $env:V2DPI_LEGACY_EXE
+$background = $env:V2DPI_BACKGROUND -eq '1'
+$install = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'V2DPI Network'
+$app = Join-Path $install 'V2DPI.exe'
+$marker = Join-Path $install 'version.txt'
+function Test-Installed {
+    [IO.File]::Exists($app) -and [IO.File]::Exists($marker) -and ([version][IO.File]::ReadAllText($marker) -ge $version)
 }
-function Start-App {
-    $info = [Diagnostics.ProcessStartInfo]::new()
-    $info.FileName = $executable
+function Open-App([string]$path) {
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = $path
     $info.WorkingDirectory = $install
+    if ($background) { $info.Arguments = '--background' }
     $info.UseShellExecute = $false
     [void][Diagnostics.Process]::Start($info)
 }
-$swapped = $false
 $stopped = $false
+$reboot = $false
+$failed = $false
 try {
-    $parentProcess = Get-Process -Id ([int]$env:V2DPI_UPDATE_PARENT) -ErrorAction SilentlyContinue
-    if ($parentProcess -and !$parentProcess.WaitForExit(120000)) { throw "V2DPI продолжает работу. Повторите обновление после отключения." }
-    $stopped = $true
-    foreach ($key in @('V2DPI_UPDATE_PARENT','V2DPI_UPDATE_STAGE','V2DPI_UPDATE_INSTALL')) {
-        [Environment]::SetEnvironmentVariable($key, $null, 'Process')
+    if ($parentId) {
+        $parent = Get-Process -Id ([int]$parentId) -ErrorAction SilentlyContinue
+        if ($parent -and !$parent.WaitForExit(120000)) { throw 'V2DPI продолжает работу. Повторите обновление после отключения.' }
+        $stopped = $true
     }
-    Test-Package $next
-    Test-Package $install
-    # Rename and inspect the original at its backup path before removing any old file.
-    [IO.Directory]::Move($install,$previous)
-    Test-Package $previous
-    [IO.Directory]::Move($next,$install)
-    $swapped = $true
-    Start-App
+    if (!(Test-Installed)) {
+        # Keep the verified package open without write or delete sharing through installation.
+        $stream = [IO.File]::Open($msi, 'Open', 'Read', 'Read')
+        try {
+            $hash = [Security.Cryptography.SHA256]::Create()
+            try { $actual = [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-','') }
+            finally { $hash.Dispose() }
+            if ($actual -ne $expected) { throw 'Контрольная сумма установщика V2DPI не совпадает.' }
+            $info = New-Object Diagnostics.ProcessStartInfo
+            $info.FileName = Join-Path ([Environment]::SystemDirectory) 'msiexec.exe'
+            $info.WorkingDirectory = [Environment]::SystemDirectory
+            $info.Arguments = '/i "' + $msi + '" /qb /norestart'
+            $info.UseShellExecute = $false
+            $process = [Diagnostics.Process]::Start($info)
+            $process.WaitForExit()
+            switch ($process.ExitCode) {
+                0 {}
+                1602 { throw 'Установка V2DPI отменена.' }
+                3010 { $reboot = $true; throw 'Для завершения установки V2DPI перезагрузите Windows.' }
+                default { throw "Windows Installer завершился с кодом $($process.ExitCode)." }
+            }
+        } finally { $stream.Dispose() }
+        if (!(Test-Installed)) { throw 'Windows Installer не установил запрошенную версию V2DPI.' }
+    }
+    if ($legacy) {
+        $run = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run', $true)
+        if ($run) {
+            try {
+                if ($run.GetValue('V2DPI') -eq ('"' + $legacy + '" --background')) {
+                    $run.SetValue('V2DPI', ('"' + $app + '" --background'))
+                }
+            } finally { $run.Dispose() }
+        }
+    }
+    Open-App $app
 } catch {
+    $failed = $true
     $reason = $_.Exception.Message
-    try {
-        if ($swapped) { [IO.Directory]::Move($install,$next) }
-        if ([IO.Directory]::Exists($previous)) { [IO.Directory]::Move($previous,$install) }
-        if ($stopped -and [IO.File]::Exists($executable)) { Start-App }
-    } catch {
-        $reason += [Environment]::NewLine + "Резервная копия: $previous"
-    }
-    # Keep a backup if rollback was interrupted.
-    if (![IO.Directory]::Exists($previous)) { [IO.Directory]::Delete($stage,$true) }
     Add-Type -AssemblyName System.Windows.Forms
-    [void][Windows.Forms.MessageBox]::Show($reason,'Обновление V2DPI')
-    exit 1
+    [void][Windows.Forms.MessageBox]::Show($reason, 'V2DPI')
+    if (!$reboot) {
+        if ($stopped -and [IO.File]::Exists($app)) { Open-App $app }
+        elseif ($legacy) {
+            # Legacy MSIs installed the complete old GUI under its worker filename.
+            # The old ZIP updater has already removed the portable copy at this point.
+            $oldApp = Join-Path $install 'V2DPI-worker.exe'
+            if ([IO.File]::Exists($oldApp)) { Open-App $oldApp }
+        }
+    }
+} finally {
+    # Only the updater owns its temporary MSI. Keep the legacy copy for retries.
+    if ($parentId) {
+        [IO.File]::Delete($msi)
+        [IO.Directory]::Delete([IO.Path]::GetDirectoryName($msi))
+    }
 }
-[IO.Directory]::Delete($stage,$true)
+if ($failed) { exit 1 }

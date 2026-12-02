@@ -428,26 +428,6 @@ impl Desktop {
                     .selectable(true)
                     .wrap(),
             );
-            if *msg == crate::machine::install_notice() {
-                if ui
-                    .add_enabled(
-                        !self.updater.working(),
-                        Button::new("Скачать сетевой компонент…"),
-                    )
-                    .clicked()
-                {
-                    if let Some(dest) = rfd::FileDialog::new()
-                        .set_file_name(v2dpi_update::WORKER_INSTALLER)
-                        .add_filter("Windows Installer", &["msi"])
-                        .save_file()
-                    {
-                        self.updater.save_worker(dest);
-                    }
-                }
-                if let Some(status) = &self.updater.worker_status {
-                    ui.small(status);
-                }
-            }
         }
         ui.add_space(10.);
         separator(ui);

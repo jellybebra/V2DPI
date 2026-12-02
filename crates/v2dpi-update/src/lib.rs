@@ -43,7 +43,7 @@ fn stable(raw: &str) -> Result<Version> {
 }
 fn asset_name() -> Result<&'static str> {
     match (env::consts::OS, env::consts::ARCH) {
-        ("windows", "x86_64") => Ok("V2DPI-windows-x64.zip"),
+        ("windows", "x86_64") => Ok(WINDOWS_INSTALLER),
         ("macos", "aarch64") => Ok("V2DPI-macos-aarch64.zip"),
         ("macos", "x86_64") => Ok("V2DPI-macos-x86_64.zip"),
         _ => bail!("Нет обновлений для этой платформы"),
@@ -155,6 +155,10 @@ fn fetch(
     let out = child.wait_with_output()?;
     if !out.status.success() {
         let status = String::from_utf8_lossy(&out.stderr);
+        if out.status.code() == Some(28) {
+            return Err(io::Error::new(io::ErrorKind::TimedOut,
+                "Истекло время ожидания загрузки с GitHub. Проверьте соединение и повторите попытку.").into());
+        }
         if no_release_ok && status == "404" {
             return Ok(false);
         }
@@ -165,9 +169,25 @@ fn fetch(
     }
     Ok(true)
 }
+// A timeout after a release redirect can leave a partial response. Each attempt
+// gets a fresh buffer or temporary file, and fetch checks cancellation on entry.
+fn retry_timeout<T>(mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
+    match attempt() {
+        Err(err)
+            if err
+                .downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::TimedOut) =>
+        {
+            attempt()
+        }
+        result => result,
+    }
+}
 fn metadata(url: &str, optional: bool, stopping: Option<&AtomicBool>) -> Result<Option<Vec<u8>>> {
-    let mut bytes = Vec::new();
-    Ok(fetch(url, &mut bytes, META_LIMIT, optional, stopping)?.then_some(bytes))
+    retry_timeout(|| {
+        let mut bytes = Vec::new();
+        Ok(fetch(url, &mut bytes, META_LIMIT, optional, stopping)?.then_some(bytes))
+    })
 }
 fn verify_signature(data: &[u8], sig: &[u8], key: &str) -> Result<()> {
     let key = STANDARD.decode(key.trim())?;
@@ -260,34 +280,37 @@ fn download_asset(
     name: &str,
     dest: &Path,
     stopping: Option<&AtomicBool>,
-) -> Result<()> {
+) -> Result<String> {
     let (_, asset) = manifest(Some(v), name, stopping)?.context("Релиз не найден")?;
     let parent = dest
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    fetch(
-        &format!("{}/download/v{v}/{}", release_url(), name),
-        tmp.as_file_mut(),
-        asset.size,
-        false,
-        stopping,
-    )?;
+    let mut tmp = retry_timeout(|| {
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        fetch(
+            &format!("{}/download/v{v}/{}", release_url(), name),
+            tmp.as_file_mut(),
+            asset.size,
+            false,
+            stopping,
+        )?;
+        Ok(tmp)
+    })?;
     verify_file(tmp.as_file_mut(), &asset, stopping)?;
     tmp.as_file().sync_all()?;
     tmp.persist_noclobber(dest)?;
-    Ok(())
+    Ok(asset.sha256)
 }
 
-pub const WORKER_INSTALLER: &str = "V2DPI-network-x64.msi";
+pub const WINDOWS_INSTALLER: &str = "V2DPI-windows-x64.msi";
 
 fn installed_version() -> Result<Version> {
     stable(option_env!("V2DPI_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")))
 }
 
 pub fn download_worker(dest: &Path, stopping: Option<&AtomicBool>) -> Result<()> {
-    download_asset(&installed_version()?, WORKER_INSTALLER, dest, stopping)
+    download_asset(&installed_version()?, WINDOWS_INSTALLER, dest, stopping).map(|_| ())
 }
 
 pub fn available_update(stopping: Option<&AtomicBool>) -> Result<Option<String>> {
@@ -296,7 +319,11 @@ pub fn available_update(stopping: Option<&AtomicBool>) -> Result<Option<String>>
         .and_then(|(v, _)| (v > installed).then(|| v.to_string())))
 }
 
-pub fn download_update(version: &str, dest: &Path, stopping: Option<&AtomicBool>) -> Result<()> {
+pub fn download_update(
+    version: &str,
+    dest: &Path,
+    stopping: Option<&AtomicBool>,
+) -> Result<String> {
     let v = stable(version)?;
     ensure!(
         v > installed_version()?,
@@ -371,10 +398,28 @@ mod tests {
     #[test]
     fn cancelled_worker_download_leaves_destination_untouched() {
         let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join(WORKER_INSTALLER);
+        let dest = dir.path().join(WINDOWS_INSTALLER);
         fs::write(&dest, b"existing file").unwrap();
         assert!(download_worker(&dest, Some(&AtomicBool::new(true))).is_err());
         assert_eq!(fs::read(dest).unwrap(), b"existing file");
+    }
+
+    #[test]
+    fn retries_one_timeout_but_leaves_other_failures_alone() {
+        let mut requested = 0;
+        assert!(retry_timeout(|| {
+            requested += 1;
+            Err::<(), _>(io::Error::from(io::ErrorKind::TimedOut).into())
+        })
+        .is_err());
+        assert_eq!(requested, 2);
+        let mut requested = 0;
+        assert!(retry_timeout(|| {
+            requested += 1;
+            Err::<(), _>(anyhow::anyhow!("cancelled"))
+        })
+        .is_err());
+        assert_eq!(requested, 1);
     }
 
     #[test]

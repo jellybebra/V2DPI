@@ -406,7 +406,12 @@ pub fn group_header(ui: &mut Ui, id: Id, title: &str, actions: impl FnOnce(&mut 
         });
     expanded
 }
-pub fn toolbar_button(icon: Icon, label: &str, compact: bool) -> impl Widget + '_ {
+pub fn toolbar_button<'a>(
+    icon: Icon,
+    label: &'a str,
+    compact: bool,
+    help: Option<&'a str>,
+) -> impl Widget + 'a {
     move |ui: &mut Ui| {
         let symbol = icon.text(15.);
         let button = if compact {
@@ -422,7 +427,10 @@ pub fn toolbar_button(icon: Icon, label: &str, compact: bool) -> impl Widget + '
             })
             .inner;
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
-        response.on_hover_text(label)
+        match help.or(compact.then_some(label)) {
+            Some(text) => response.on_hover_text(text),
+            None => response,
+        }
     }
 }
 pub fn icon_button(ui: &mut Ui, icon: Icon, help: &str) -> Response {

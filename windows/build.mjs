@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rename } from 'node:fs/promises';
 import { setTimeout } from 'node:timers/promises';
 import { bundleXray } from './xray.mjs';
-import { buildWorkerMsi } from './build-worker-msi.mjs';
+import { buildMsi } from './build-msi.mjs';
 import { payloads } from '../scripts/common.mjs';
 
 if (process.platform !== 'win32') throw new Error('Build the Windows package on Windows.');
@@ -105,27 +105,36 @@ try {
     { cwd: root, encoding: 'utf8' }));
   copyFileSync(join(target_directory, target, 'release', 'V2DPI.exe'), join(bundle, 'V2DPI.exe'));
   copyFileSync(join(target_directory, target, 'release', 'v2dpi-update.exe'), join(bundle, 'v2dpi-update.exe'));
-  // The installer checks this inventory before replacing a portable folder.
-  const files = {};
-  function inventory(relative) {
-    for (const entry of readdirSync(join(bundle, relative), { withFileTypes: true })) {
-      const name = relative ? relative + '/' + entry.name : entry.name;
-      if (entry.isDirectory()) inventory(name);
-      else if (entry.isFile()) files[name] = digest(join(bundle, name), 'sha256');
-      else throw new Error('Unexpected bundle entry: ' + name);
-    }
-  }
-  inventory('');
-  writeFileSync(join(bundle, 'update-files.json'), JSON.stringify({ schema: 1, files }));
   execFileSync('go', ['test', '-run', '^TestXrayPriorityPool$', '-timeout', '4m', '.'], {
     cwd: join(root, 'dns'), env: { ...process.env, V2DPI_TEST_XRAY: join(network, 'xray.exe') }, stdio: 'inherit',
   });
   execFileSync('cargo', ['test', '--locked', '--target', target, '-p', 'v2dpi-windows-network', 'packaged_',
     '--', '--ignored'], { cwd: root, env: { ...process.env, V2DPI_PACKAGE_DIR: bundle }, stdio: 'inherit' });
   const version = process.env.V2DPI_VERSION || JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
-  const installer = buildWorkerMsi(bundle, stage, version);
+  writeFileSync(join(bundle, 'version.txt'), version);
+  const installedFiles = {};
+  for (const name of readdirSync(bundle, { recursive: true })) {
+    const path = join(bundle, name);
+    if (statSync(path).isFile()) installedFiles[name] = digest(path, 'sha256');
+  }
+  writeFileSync(join(build, 'installed-files.json'), JSON.stringify(installedFiles));
+  const installer = buildMsi(bundle, stage, version);
+
+  // The 0.1.10 and 0.1.12 updaters require this directory and schema.
+  const legacy = join(stage, 'migration', 'V2DPI');
+  mkdirSync(legacy, { recursive: true });
+  const msiName = 'V2DPI-windows-x64.msi';
+  const msiHash = digest(installer, 'sha256');
+  execFileSync('cargo', ['build', '--locked', '--release', '--target', target, '-p', 'v2dpi-windows-app', '--bin', 'v2dpi-migrate'],
+    { cwd: root, stdio: 'inherit', env: { ...process.env, V2DPI_MSI_SHA256: msiHash, V2DPI_VERSION: version } });
+  copyFileSync(join(target_directory, target, 'release', 'v2dpi-migrate.exe'), join(legacy, 'V2DPI.exe'));
+  copyFileSync(join(bundle, 'v2dpi-update.exe'), join(legacy, 'v2dpi-update.exe'));
+  copyFileSync(installer, join(legacy, msiName));
+  const files = Object.fromEntries(['V2DPI.exe', 'v2dpi-update.exe', msiName].map(name =>
+    [name, digest(join(legacy, name), 'sha256')]));
+  writeFileSync(join(legacy, 'update-files.json'), JSON.stringify({ schema: 1, files }));
   const filename = 'V2DPI-windows-x64.zip';
-  execFileSync('tar.exe', ['-acf', join(stage, filename), '-C', stage, 'V2DPI'], { stdio: 'inherit' });
+  execFileSync('tar.exe', ['-acf', join(stage, filename), '-C', dirname(legacy), 'V2DPI'], { stdio: 'inherit' });
   // Windows may still be scanning the newly closed ZIP. Keep the last good
   // archive until the replacement succeeds.
   for (let attempt = 0; ; attempt++) {
@@ -137,7 +146,7 @@ try {
       await setTimeout(500);
     }
   }
-  copyFileSync(installer, join(dist, 'V2DPI-network-x64.msi'));
+  copyFileSync(installer, join(dist, msiName));
   console.log(join(dist, filename));
 } finally {
   rmSync(stage, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
