@@ -306,6 +306,15 @@
       },
       {
         "domain": [
+          "daily-cloudcode-pa.googleapis.com",
+          "cloudcode-pa.googleapis.com",
+          "www.googleapis.com",
+          "play.googleapis.com"
+        ],
+        "outbound": "vless"
+      },
+      {
+        "domain": [
           "usher.ttvnw.net",
           "gql.twitch.tv"
         ],
