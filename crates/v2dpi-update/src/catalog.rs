@@ -1,5 +1,5 @@
 //! Independently published, signed routing profiles. The bundled copy works offline.
-use super::{fetch, release_url, verify_signature, PUBLIC_KEY};
+use super::{fetch_bytes, release_url, verify_signature, PUBLIC_KEY};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -122,8 +122,7 @@ pub fn local(directory: &Path) -> Catalog {
 
 fn download() -> Result<Option<Vec<u8>>> {
     let url = format!("{}/download/profiles-v1/catalog.json", release_url());
-    let mut data = Vec::new();
-    Ok(fetch(&url, &mut data, LIMIT, true, None)?.then_some(data))
+    fetch_bytes(&url, LIMIT, true, None)
 }
 
 pub fn check(directory: &Path) -> Result<bool> {

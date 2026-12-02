@@ -8,7 +8,7 @@ use semver::Version;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
-    env, fs,
+    env, fmt, fs,
     io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -70,6 +70,73 @@ fn system_curl() -> io::Result<PathBuf> {
     Ok("/usr/bin/curl".into())
 }
 
+#[derive(Debug)]
+struct CurlFailure {
+    code: Option<i32>,
+    http: Option<u16>,
+    host: Option<String>,
+}
+
+impl CurlFailure {
+    fn from_report(code: Option<i32>, report: &[u8]) -> Self {
+        let report = String::from_utf8_lossy(report);
+        let mut lines = report.lines();
+        let http = lines
+            .next()
+            .and_then(|line| line.parse().ok())
+            .filter(|n| (100..=599).contains(n));
+        // Older system curl versions can report the status but lack urle.host.
+        let host = lines
+            .next()
+            .filter(|name| {
+                !name.is_empty()
+                    && name.len() <= 253
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+            })
+            .map(str::to_owned);
+        Self { code, http, host }
+    }
+
+    fn transient(&self) -> bool {
+        // DNS, connection, TLS handshake, timeout, or interrupted transfer.
+        matches!(
+            self.code,
+            Some(5..=7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 92)
+        )
+    }
+}
+
+impl fmt::Display for CurlFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let host = self.host.as_deref().unwrap_or("GitHub");
+        match (self.code, self.http) {
+            (Some(22), Some(status)) => write!(
+                f,
+                "Сервер {host} вернул HTTP {status} при загрузке обновления."
+            ),
+            (Some(35), _) => write!(
+                f,
+                "Не удалось установить защищённое соединение с {host} (TLS, код curl 35)."
+            ),
+            (Some(28), _) => write!(f, "Истекло время ожидания загрузки с {host}."),
+            (Some(5..=7), _) => write!(f, "Не удалось подключиться к {host}."),
+            (Some(60), _) => write!(
+                f,
+                "Не удалось проверить TLS-сертификат при загрузке с {host}."
+            ),
+            (Some(code), _) => write!(
+                f,
+                "Не удалось завершить загрузку с {host} (код curl {code})."
+            ),
+            (None, _) => write!(f, "Загрузка с {host} прервана."),
+        }
+    }
+}
+
+impl std::error::Error for CurlFailure {}
+
 // Stream into a bounded sink, even on OS curl versions that cannot enforce a
 // limit on chunked responses. The reported HTTP status distinguishes no release
 // yet from network failures and expired download redirects.
@@ -108,7 +175,7 @@ fn fetch(
             "--user-agent",
             "V2DPI-updater",
             "--write-out",
-            "%{stderr}%{http_code}",
+            "%{stderr}%{http_code}\n%{urle.host}",
             "--url",
             url,
         ])
@@ -154,39 +221,40 @@ fn fetch(
     }
     let out = child.wait_with_output()?;
     if !out.status.success() {
-        let status = String::from_utf8_lossy(&out.stderr);
-        if out.status.code() == Some(28) {
-            return Err(io::Error::new(io::ErrorKind::TimedOut,
-                "Истекло время ожидания загрузки с GitHub. Проверьте соединение и повторите попытку.").into());
-        }
-        if no_release_ok && status == "404" {
+        let failure = CurlFailure::from_report(out.status.code(), &out.stderr);
+        if no_release_ok && failure.code == Some(22) && failure.http == Some(404) {
             return Ok(false);
         }
-        bail!(
-            "GitHub не отдал файл обновления (HTTP {status}, curl {})",
-            out.status
-        );
+        return Err(failure.into());
     }
     Ok(true)
 }
-// A timeout after a release redirect can leave a partial response. Each attempt
-// gets a fresh buffer or temporary file, and fetch checks cancellation on entry.
-fn retry_timeout<T>(mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
-    match attempt() {
-        Err(err)
-            if err
-                .downcast_ref::<io::Error>()
-                .is_some_and(|e| e.kind() == io::ErrorKind::TimedOut) =>
-        {
-            attempt()
+
+// Each attempt opens a new connection and starts with an empty buffer or file.
+fn retry_transfer<T>(mut attempt: impl FnMut() -> Result<T>) -> Result<T> {
+    for delay_ms in [250, 750] {
+        match attempt() {
+            Err(error)
+                if error
+                    .downcast_ref::<CurlFailure>()
+                    .is_some_and(CurlFailure::transient) =>
+            {
+                thread::sleep(Duration::from_millis(delay_ms));
+            }
+            result => return result,
         }
-        result => result,
     }
+    attempt()
 }
-fn metadata(url: &str, optional: bool, stopping: Option<&AtomicBool>) -> Result<Option<Vec<u8>>> {
-    retry_timeout(|| {
+fn fetch_bytes(
+    url: &str,
+    limit: u64,
+    optional: bool,
+    stopping: Option<&AtomicBool>,
+) -> Result<Option<Vec<u8>>> {
+    retry_transfer(|| {
         let mut bytes = Vec::new();
-        Ok(fetch(url, &mut bytes, META_LIMIT, optional, stopping)?.then_some(bytes))
+        Ok(fetch(url, &mut bytes, limit, optional, stopping)?.then_some(bytes))
     })
 }
 fn verify_signature(data: &[u8], sig: &[u8], key: &str) -> Result<()> {
@@ -209,8 +277,9 @@ fn manifest(
     let path = request
         .map(|v| format!("download/v{v}"))
         .unwrap_or_else(|| "latest/download".into());
-    let Some(raw) = metadata(
+    let Some(raw) = fetch_bytes(
         &format!("{base}/{path}/update.json"),
+        META_LIMIT,
         request.is_none(),
         stopping,
     )?
@@ -224,8 +293,9 @@ fn manifest(
         request.is_none_or(|expected| expected == &v),
         "Версия релиза не совпадает"
     );
-    let sig = metadata(
+    let sig = fetch_bytes(
         &format!("{base}/download/v{v}/update.json.sig"),
+        META_LIMIT,
         false,
         stopping,
     )?
@@ -287,7 +357,7 @@ fn download_asset(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let mut tmp = retry_timeout(|| {
+    let mut tmp = retry_transfer(|| {
         let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
         progress(0, asset.size);
         let output = DownloadWriter {
@@ -468,21 +538,49 @@ mod tests {
     }
 
     #[test]
-    fn retries_one_timeout_but_leaves_other_failures_alone() {
-        let mut requested = 0;
-        assert!(retry_timeout(|| {
-            requested += 1;
-            Err::<(), _>(io::Error::from(io::ErrorKind::TimedOut).into())
-        })
-        .is_err());
-        assert_eq!(requested, 2);
-        let mut requested = 0;
-        assert!(retry_timeout(|| {
-            requested += 1;
-            Err::<(), _>(anyhow::anyhow!("cancelled"))
-        })
-        .is_err());
-        assert_eq!(requested, 1);
+    fn retries_interrupted_connections_but_preserves_permanent_failures() {
+        let mut attempts = 0;
+        let recovered = retry_transfer(|| {
+            attempts += 1;
+            match attempts {
+                1 => Err(CurlFailure::from_report(Some(35), b"000\nexample.com").into()),
+                2 => Err(CurlFailure::from_report(Some(18), b"200\nexample.com").into()),
+                _ => Ok("complete"),
+            }
+        });
+        assert_eq!(recovered.unwrap(), "complete");
+        assert_eq!(attempts, 3);
+
+        for (code, report, expected) in [
+            (35, "000\nexample.com", 3),
+            (28, "000\nexample.com", 3),
+            (60, "000\nexample.com", 1),
+            (22, "404\nexample.com", 1),
+        ] {
+            let mut attempts = 0;
+            let error = retry_transfer(|| {
+                attempts += 1;
+                Err::<(), _>(CurlFailure::from_report(Some(code), report.as_bytes()).into())
+            })
+            .unwrap_err();
+            assert_eq!(attempts, expected);
+            assert!(error.to_string().contains("example.com"));
+            assert_eq!(error.to_string().contains("HTTP"), code == 22);
+        }
+        let older_curl = CurlFailure::from_report(
+            Some(22),
+            b"404\ncurl: unknown --write-out variable: 'urle.host'",
+        );
+        assert_eq!(older_curl.http, Some(404));
+        assert!(older_curl.host.is_none());
+
+        let mut attempts = 0;
+        let cancelled = retry_transfer(|| -> Result<()> {
+            attempts += 1;
+            bail!("Загрузка отменена");
+        });
+        assert!(cancelled.is_err());
+        assert_eq!(attempts, 1);
     }
 
     #[test]
