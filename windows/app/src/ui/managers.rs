@@ -22,12 +22,11 @@ impl Desktop {
     }
 
     fn manager_frame(&mut self, ctx: &Context) {
-        self.poll();
+        self.poll(ctx);
         if self.page.is_none()
             || ctx.input(|i| i.viewport().close_requested())
             || ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::W))
         {
-            chrome::reset(ctx);
             self.page = None;
             self.form = None;
             self.prompt = None;
@@ -37,7 +36,6 @@ impl Desktop {
             ctx.request_repaint_of(ViewportId::ROOT);
             return;
         }
-        chrome::apply(ctx, self.tray.hwnd, self.model.settings.theme);
         self.paste_subscription(ctx);
         let surface = ctx.style().visuals.extreme_bg_color;
         let width = (ctx.content_rect().width() * 0.42).round();
@@ -1242,96 +1240,6 @@ impl Desktop {
 
     fn settings_page(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 12.;
-        ui.label(strong("Оформление", 15.));
-        ui.horizontal(|ui| {
-            ui.label("Тема");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let ink = ui.visuals().text_color();
-                let surface = ui.visuals().extreme_bg_color;
-                Frame::new()
-                    .fill(ui.visuals().selection.bg_fill)
-                    .corner_radius(7.)
-                    .inner_margin(3)
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.;
-                        ui.spacing_mut().button_padding = vec2(9., 3.);
-                        for (choice, name) in [
-                            (AppTheme::Dark, "Тёмная"),
-                            (AppTheme::Light, "Светлая"),
-                            (AppTheme::System, "Системная"),
-                        ] {
-                            let selected = self.model.settings.theme == choice;
-                            let text = RichText::new(name).size(12.).color(if selected {
-                                surface
-                            } else {
-                                ink
-                            });
-                            let button = Button::selectable(selected, text)
-                                .fill(if selected { ink } else { Color32::TRANSPARENT })
-                                .stroke(Stroke::NONE)
-                                .corner_radius(5.)
-                                .min_size(vec2(0., 25.));
-                            let response = ui.add_enabled(!self.model.show_busy(), button);
-                            if response.has_focus() {
-                                ui.painter().rect_stroke(
-                                    response.rect,
-                                    5.,
-                                    (1.5, accent(ui)),
-                                    StrokeKind::Inside,
-                                );
-                            }
-                            if response.clicked() && !self.model.busy {
-                                match self.model.set_theme(choice) {
-                                    Ok(()) => ui.ctx().set_theme(choice.preference()),
-                                    Err(e) => self.error = Some((Manager::Settings, e)),
-                                }
-                            }
-                        }
-                    });
-            });
-        });
-        ui.horizontal(|ui| {
-            ui.label("Палитра");
-            let dark = ui.visuals().dark_mode;
-            let stored = if dark {
-                &self.model.settings.dark_preset
-            } else {
-                &self.model.settings.light_preset
-            };
-            let current = preset(stored, dark);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_enabled_ui(!self.model.show_busy(), |ui| {
-                    lock_during_switch(ui, self.model.busy);
-                    let button = palette_row(ui, current, dark, false, true);
-                    Popup::menu(&button).width(232.).show(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.;
-                        ScrollArea::vertical().max_height(320.).show(ui, |ui| {
-                            let available = presets().iter().filter(|p| p.colors(dark).is_some());
-                            for choice in available
-                                .clone()
-                                .filter(|p| p.id != "codex")
-                                .chain(available.filter(|p| p.id == "codex"))
-                            {
-                                if palette_row(ui, choice, dark, choice.id == current.id, false)
-                                    .clicked()
-                                {
-                                    match self.model.set_palette(dark, &choice.id) {
-                                        Ok(()) => apply_palettes(
-                                            ui.ctx(),
-                                            &self.model.settings.light_preset,
-                                            &self.model.settings.dark_preset,
-                                        ),
-                                        Err(e) => self.error = Some((Manager::Settings, e)),
-                                    }
-                                    ui.close();
-                                }
-                            }
-                        });
-                    });
-                });
-            });
-        });
-        separator(ui);
         ui.horizontal(|ui| {
             ui.label("Автозапуск");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1618,7 +1526,7 @@ fn write_json(path: &Path, json: &str) -> Result<(), String> {
     result.map_err(|e| e.to_string())
 }
 
-fn is_subscription(link: &str) -> bool {
+pub(super) fn is_subscription(link: &str) -> bool {
     link.trim()
         .split_once("://")
         .is_some_and(|(s, _)| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"))

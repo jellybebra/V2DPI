@@ -50,7 +50,11 @@ function Get-LegacyAsset($tag, $name, $sha256) {
 [void][IO.Directory]::CreateDirectory($stage)
 try {
     Invoke-Msi '/i' $msi
-    try { Test-Installation } finally { Invoke-Msi '/x' $msi }
+    try {
+        Test-Installation
+        & node (Join-Path $PSScriptRoot 'test-management-window.mjs') (Join-Path $runtime 'v2dpi-desktop.exe') $stage (Join-Path $dist 'screenshots')
+        if ($LASTEXITCODE -ne 0) { throw 'Installed management window smoke test failed.' }
+    } finally { Invoke-Msi '/x' $msi }
 
     [void][IO.Directory]::CreateDirectory($data)
     $sentinel = Join-Path $data 'migration-test.txt'

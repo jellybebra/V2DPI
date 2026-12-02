@@ -19,14 +19,14 @@ struct ZapretLocalApp: App {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var model: ProxyModel?
     private let updates = AppUpdates()
     private var statusItem: NSStatusItem?
-    private let panel = NSPopover()
 
     private var pasteMonitor: Any?
     private var managerWindow: NSWindow?
+    private var desktop: ManagementDesktop?
     private let finder = FinderModel()
     private let navigation = ManagementNavigation()
 
@@ -34,8 +34,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showManagement(_ destination: ManagementPage? = nil) {
         guard let model else { return }
-        panel.performClose(nil)
         model.refreshServers()
+        finder.load()
+        if desktop == nil {
+            desktop = ManagementDesktop(model: model, finder: finder, updates: updates, openNative: { [weak self] page in
+                self?.showNativeManagement(page)
+            })
+        }
+        let page = destination ?? .servers
+        do {
+            try desktop?.show(page)
+        } catch {
+            model.notice = "Не удалось открыть интерфейс V2DPI: " + error.localizedDescription
+            showNativeManagement(page)
+        }
+    }
+
+    private func showNativeManagement(_ destination: ManagementPage?) {
+        guard let model else { return }
         finder.load()
         if let destination { navigation.page = destination }
         if managerWindow == nil {
@@ -44,7 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                   backing: .buffered, defer: false)
             window.title = "V2DPI"
             let minimum = NSSize(width: 760, height: 480)
-            let content = NSHostingView(rootView: ThemedContent(window: window) { [navigation, finder, updates] in
+            let content = NSHostingView(rootView: ThemedContent { [navigation, finder, updates] in
                 ManagementView(navigation: navigation, model: model, finder: finder, updates: updates)
             }.frame(minWidth: minimum.width, minHeight: minimum.height))
             content.sizingOptions = [.minSize]
@@ -83,12 +99,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.handlePaste(event) == true ? nil : event
         }
         updates.start()
-        panel.behavior = .transient
-        panel.animates = false
-        panel.contentViewController = NSHostingController(rootView:
-            ProxyPanel(model: model, updates: updates, openManagement: { [weak self] in self?.showManagement() })
-                .environment(\.usesSystemMenuStyle, true)
-        )
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem = item
         guard let button = item.button else { return }
@@ -100,8 +110,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         button.image = image
         button.toolTip = "V2DPI"
         button.setAccessibilityLabel("V2DPI")
-        button.target = self
-        button.action = #selector(togglePanel(_:))
+        let menu = NSMenu(title: "V2DPI")
+        menu.autoenablesItems = false
+        menu.delegate = self
+        item.menu = menu
     }
 
     private func handlePaste(_ event: NSEvent) -> Bool {
@@ -111,8 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               key == "v" || (event.keyCode == 9 && !key.utf8.allSatisfy { $0 < 128 }),
               let window = NSApp.keyWindow, event.window == nil || event.window === window,
               let model else { return false }
-        let inPanel = panel.isShown && panel.contentViewController?.view.window === window
-        guard window === managerWindow || inPanel || (window.sheetParent != nil && window.sheetParent === managerWindow)
+        guard window === managerWindow || (window.sheetParent != nil && window.sheetParent === managerWindow)
             else { return false }
         if let editor = window.firstResponder as? NSTextView, editor.isEditable {
             if modifiers == .command { return false }
@@ -122,11 +133,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard window.sheetParent == nil, window.attachedSheet == nil else { return false }
         guard !event.isARepeat else { return true }
 
-        if inPanel { showManagement(.servers) } else { navigation.page = .servers }
+        navigation.page = .servers
+        importClipboard(model)
+        return true
+    }
+
+    private func importClipboard(_ model: ProxyModel) {
         let clipboard = NSPasteboard.general
         guard let source = clipboard.string(forType: .URL) ?? clipboard.string(forType: .string) else {
             model.notice = "Скопируйте ссылку на подписку"
-            return true
+            return
         }
         Task {
             do {
@@ -135,23 +151,103 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 model.notice = error.localizedDescription
             }
         }
-        return true
     }
 
-    @objc private func togglePanel(_ button: NSStatusBarButton) {
-        if panel.isShown {
-            let window = panel.contentViewController?.view.window
-            let visibleHere = window?.isVisible == true && window?.isOnActiveSpace == true
-            panel.close()
-            if visibleHere { return }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard let model else { return }
+        model.refreshServers()
+        menu.removeAllItems()
+        @discardableResult
+        func command(_ title: String, _ action: Selector?, in parent: NSMenu,
+                     enabled: Bool = true, key: String = "") -> NSMenuItem {
+            let isMainMenu = parent === menu
+            let label = menuLabel(title, font: parent.font, width: isMainMenu ? 300 : 400,
+                                  keepEnding: !isMainMenu)
+            let item = parent.addItem(withTitle: label, action: action, keyEquivalent: key)
+            if label != title {
+                item.toolTip = title
+                item.setAccessibilityLabel(title)
+            }
+            item.target = self
+            item.isEnabled = enabled
+            return item
         }
-        NSApp.activate()
-        panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        panel.contentViewController?.view.window?.makeKey()
+        func submenu(_ title: String, enabled: Bool) -> NSMenu {
+            let item = command(title, nil, in: menu, enabled: enabled)
+            let sub = NSMenu(title: item.title)
+            sub.autoenablesItems = false
+            item.submenu = sub
+            return sub
+        }
+        command(["V2DPI", updates.installedVersion].compactMap { $0 }.joined(separator: " "),
+                nil, in: menu, enabled: false)
+        command(model.isConnected ? "Выключить прокси" : "Включить прокси",
+                #selector(toggleProxy), in: menu, enabled: !model.busy)
+        menu.addItem(.separator())
+        let profiles = model.catalog.profiles.map { ($0.key, $0.document.name) }
+            + model.personalConfigurations.map { ($0.key, $0.name) }
+        let profileName = profiles.first { $0.0 == model.state.selectedProfileID }?.1 ?? "Выбрать профиль"
+        let profileMenu = submenu("Профиль: " + profileName, enabled: !model.busy && !profiles.isEmpty)
+        for (key, name) in profiles {
+            let item = command(name, #selector(chooseProfile(_:)), in: profileMenu)
+            item.representedObject = key
+            item.state = key == model.state.selectedProfileID ? .on : .off
+        }
+        let selected = model.cascade.enabled ? "Автовыбор" : model.selectedServer?.name ?? "Нет серверов"
+        let serverMenu = submenu("Сервер: " + selected, enabled: !model.busy && !model.servers.isEmpty)
+        let automatic = command("Автовыбор", #selector(chooseAutomatic), in: serverMenu, enabled: model.servers.count >= 2)
+        automatic.state = model.cascade.enabled ? .on : .off
+        automatic.toolTip = model.reserveStatus
+        serverMenu.addItem(.separator())
+        for server in model.servers {
+            let title = serverTitle(server, probe: model.probes.results[server.id])
+            let item = command(title, #selector(chooseServer(_:)), in: serverMenu)
+            item.representedObject = server.id
+            item.state = !model.cascade.enabled && model.selectedServer?.id == server.id ? .on : .off
+        }
+        if let message = model.state.error ?? model.notice, !message.isEmpty {
+            command(message, nil, in: menu, enabled: false)
+        }
+        menu.addItem(.separator())
+        command("Открыть V2DPI", #selector(openFromMenu), in: menu)
+        command("Вставить ссылку", #selector(pasteFromMenu), in: menu, enabled: !model.busy, key: "v")
+        if let version = updates.availableVersion {
+            command(updates.downloading ? "Загрузка и проверка " + version + "…" : "Обновить до " + version,
+                    #selector(updateFromMenu), in: menu, enabled: !updates.downloading)
+        }
+        menu.addItem(.separator())
+        command("Выйти", #selector(NSApplication.terminate(_:)), in: menu, key: "q").target = NSApp
+    }
+
+    @objc private func toggleProxy() { model?.isConnected.toggle() }
+    @objc private func openFromMenu() { showManagement() }
+    @objc private func updateFromMenu() { updates.activate() }
+    @objc private func pasteFromMenu() {
+        guard let model, !model.busy else { return }
+        showManagement(.servers)
+        importClipboard(model)
+    }
+    @objc private func chooseProfile(_ item: NSMenuItem) {
+        guard let model, !model.busy, let key = item.representedObject as? String else { return }
+        if let entry = model.catalog.profiles.first(where: { $0.key == key }) { model.useRecommended(entry) }
+        else { model.selectConfiguration(key) }
+    }
+    @objc private func chooseServer(_ item: NSMenuItem) {
+        guard let model, !model.busy, let id = item.representedObject as? String,
+              let server = model.servers.first(where: { $0.id == id }) else { return }
+        model.choose(server)
+    }
+    @objc private func chooseAutomatic() {
+        guard let model, !model.busy, !model.cascade.enabled, model.servers.count >= 2 else { return }
+        Task {
+            do { try await model.setAutoSwitch(true) }
+            catch { model.notice = error.localizedDescription }
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
+        desktop?.close()
         finder.stop()
         guard let model else { return .terminateNow }
         updates.stopChecking()
@@ -166,74 +262,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showManagement()
         return true
     }
-}
-
-struct ProxyPanel: View {
-    @ObservedObject var model: ProxyModel
-    @ObservedObject private var updates: AppUpdates
-    var openManagement: () -> Void
-
-    init(model: ProxyModel, updates: AppUpdates, openManagement: @escaping () -> Void) {
-        self.model = model
-        self.updates = updates
-        self.openManagement = openManagement
-    }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("V2DPI").font(.system(size: 14, weight: .semibold))
-                if let version = updates.installedVersion {
-                    Text(version).font(.caption).foregroundStyle(.secondary)
-                        .accessibilityLabel("Версия \(version)")
-                }
-                Spacer()
-                if model.working {
-                    ProgressView().controlSize(.small).scaleEffect(0.75)
-                        .frame(width: 16, height: 16).accessibilityLabel("Изменение состояния")
-                }
-                Toggle("Включить", isOn: $model.isConnected)
-                    .labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(model.working).allowsHitTesting(!model.busy)
-                    .accessibilityLabel(model.isConnected ? "Выключить прокси" : "Включить прокси")
-            }
-            if !model.state.configurations.isEmpty || !model.catalog.profiles.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Профиль").font(.caption).foregroundStyle(.secondary)
-                    ProfileMenu(model: model)
-                }
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Сервер").font(.caption).foregroundStyle(.secondary)
-                ServerMenu(model: model)
-            }
-            if let message = model.state.error ?? model.notice {
-                Text(message).font(.system(size: 11)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-            }
-            Divider()
-            VStack(spacing: 0) {
-                Button(action: openManagement) {
-                    Text("Открыть V2DPI").frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if let version = updates.availableVersion {
-                    Button(action: updates.activate) {
-                        HStack(spacing: 6) {
-                            if updates.downloading { ProgressView().controlSize(.small) }
-                            Text(updates.downloading ? "Загрузка и проверка \(version)…" : "Обновить до \(version)")
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }.disabled(updates.downloading)
-                }
-                Button { NSApp.terminate(nil) } label: {
-                    Text("Выйти").frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            .buttonStyle(MenuRowStyle())
-            .padding(.horizontal, -6)
-            .padding(.vertical, -4)
-        }
-        .padding(12).frame(width: 300)
-        .onAppear { model.refreshServers() }
-    }
-
 }
 
 private struct ServerMenu: View {
@@ -263,7 +291,7 @@ private struct ServerMenu: View {
             )) {
                 Text("Автовыбор").tag(String?.none).disabled(model.servers.count < 2)
                 ForEach(model.servers) { server in
-                    Text(serverTitle(server)).tag(Optional(server.id))
+                    Text(serverTitle(server, probe: probes.results[server.id])).tag(Optional(server.id))
                 }
             }.pickerStyle(.inline).labelsHidden()
         }
@@ -271,43 +299,35 @@ private struct ServerMenu: View {
         .help(model.cascade.enabled ? model.reserveStatus : name)
     }
 
-    private func serverTitle(_ server: ProxyServer) -> String {
-        switch probes.results[server.id] {
-        case .success(let ms): return "\(server.name) · \(ms) мс"
-        case .failure: return "\(server.name) · Ошибка"
-        case .checking: return "\(server.name) · Проверка…"
-        case nil: return server.name
-        }
-    }
-
 }
 
-private struct MenuRowStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
-    @State private var hovered = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        let highlighted = enabled && (configuration.isPressed || hovered)
-        return configuration.label
-            .foregroundStyle(highlighted ? Color(nsColor: .selectedMenuItemTextColor) : .primary)
-            .font(.system(size: 13))
-            .padding(.horizontal, 6).padding(.vertical, 6)
-            .contentShape(Rectangle())
-            .background {
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(highlighted ? Color(nsColor: .selectedContentBackgroundColor) : .clear)
-            }
-            .onHover { hovered = $0 }
+private func menuLabel(_ title: String, font: NSFont, width: CGFloat, keepEnding: Bool) -> String {
+    func fits(_ text: String) -> Bool {
+        (text as NSString).size(withAttributes: [.font: font]).width <= width
     }
+    guard !fits(title) else { return title }
+    let characters = Array(title)
+    func shortened(keeping count: Int) -> String {
+        let tail = keepEnding ? count / 2 : 0
+        return String(characters.prefix(count - tail)) + "…" + String(characters.suffix(tail))
+    }
+    var low = 0
+    var high = characters.count - 1
+    while low < high {
+        let middle = (low + high + 1) / 2
+        if fits(shortened(keeping: middle)) { low = middle }
+        else { high = middle - 1 }
+    }
+    return shortened(keeping: low)
 }
 
-private enum ManagementPage: String, CaseIterable {
-    case servers = "Серверы"
-    case profiles = "Профили"
-    case search = "Параметры поиска"
-    case settings = "Настройки"
-
-
+private func serverTitle(_ server: ProxyServer, probe: ServerProbeResult?) -> String {
+    switch probe {
+    case .success(let ms): return "\(server.name) · \(ms) мс"
+    case .failure: return "\(server.name) · Ошибка"
+    case .checking: return "\(server.name) · Проверка…"
+    case nil: return server.name
+    }
 }
 
 private final class ManagementNavigation: ObservableObject {
@@ -334,13 +354,8 @@ private struct ProfileMenu: View {
     }
 }
 
-private extension EnvironmentValues {
-    @Entry var usesSystemMenuStyle = false
-}
-
 private struct SelectionMenu<Options: View>: View {
     @Environment(\.interfacePalette) private var palette
-    @Environment(\.usesSystemMenuStyle) private var usesSystemStyle
     let title: String
     let name: String
     let switching: Bool
@@ -348,13 +363,7 @@ private struct SelectionMenu<Options: View>: View {
     @ViewBuilder var options: () -> Options
 
     var body: some View {
-        Group {
-            if usesSystemStyle {
-                systemMenu
-            } else {
-                labeledMenu
-            }
-        }
+        labeledMenu
         .task(id: switching) {
             showProgress = false
             guard switching else { return }
@@ -368,23 +377,6 @@ private struct SelectionMenu<Options: View>: View {
         ProgressView().controlSize(.mini).frame(width: 12, height: 12)
     }
 
-    @ViewBuilder private var systemMenu: some View {
-        #if compiler(>=6.2)
-        if #available(macOS 26, *) {
-            Menu { options() } label: {
-                HStack(spacing: 4) {
-                    Text(name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                    if switching && showProgress { selectionSpinner }
-                }
-            }.menuStyle(.button).buttonSizing(.flexible)
-        } else {
-            labeledMenu
-        }
-        #else
-        labeledMenu
-        #endif
-    }
-
     private var labeledMenu: some View {
         Menu {
             options()
@@ -396,10 +388,10 @@ private struct SelectionMenu<Options: View>: View {
                     else { Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)) }
                 }.frame(width: 12, height: 12).accessibilityHidden(true)
             }
-            .foregroundStyle(usesSystemStyle ? Color.primary : palette.ink)
+            .foregroundStyle(palette.ink)
             .padding(.horizontal, 8).frame(height: 28)
-            .background(usesSystemStyle ? Color(nsColor: .controlColor) : palette.selection, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(usesSystemStyle ? Color(nsColor: .separatorColor) : palette.ink.opacity(0.26)))
+            .background(palette.selection, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(palette.ink.opacity(0.26)))
             .accessibilityElement(children: .combine)
         }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
     }
@@ -527,30 +519,20 @@ private struct GeneralSettingsView: View {
     @FocusState private var editingPort: Bool
     @State private var error: String?
     @Environment(\.interfacePalette) private var palette
-    @Environment(\.colorScheme) private var scheme
-    @AppStorage("lightPreset") private var lightPreset = "codex"
-    @AppStorage("darkPreset") private var darkPreset = "codex"
-    @AppStorage(AppTheme.key) private var theme = AppTheme.system
     @State private var loginStatus: SMAppService.Status = .notRegistered
 
     private func setAutostart(_ enabled: Bool) {
         error = nil
-        let service = SMAppService.mainApp
-        do {
-            if enabled {
-                if service.status != .enabled && service.status != .requiresApproval { try service.register() }
-            } else if service.status == .enabled || service.status == .requiresApproval {
-                try service.unregister()
-            }
-        } catch { self.error = "Не удалось изменить автозапуск: " + error.localizedDescription }
-        loginStatus = service.status
+        Task {
+            do { try await AppLogin.setEnabled(enabled) }
+            catch { self.error = "Не удалось изменить автозапуск: " + error.localizedDescription }
+            loginStatus = SMAppService.mainApp.status
+        }
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                appearanceSection
-                Divider()
                 applicationSection
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -559,38 +541,6 @@ private struct GeneralSettingsView: View {
         .onAppear { port = String(model.state.port); loginStatus = SMAppService.mainApp.status }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             loginStatus = SMAppService.mainApp.status
-        }
-    }
-
-    private var appearanceSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Оформление").font(.headline)
-            HStack {
-                Text("Тема")
-                Spacer()
-                HStack(spacing: 2) {
-                    ForEach(AppTheme.allCases, id: \.self) { choice in
-                        let selected = theme == choice
-                        Button {
-                            theme = choice
-                        } label: {
-                            Text(choice.title).font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(selected ? palette.surface : palette.ink)
-                                .padding(.horizontal, 9).frame(height: 25)
-                                .background(selected ? palette.ink : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 5))
-                                .contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
-                    }
-                }.padding(3).fixedSize()
-                    .background(palette.selection, in: RoundedRectangle(cornerRadius: 7))
-                    .accessibilityElement(children: .contain).accessibilityLabel("Тема")
-            }
-            HStack {
-                Text("Палитра")
-                Spacer()
-                PalettePicker(selection: scheme == .dark ? $darkPreset : $lightPreset)
-            }
         }
     }
 

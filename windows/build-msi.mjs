@@ -28,7 +28,7 @@ export function buildMsi(bundle, stage, version) {
     '<Shortcut Id="StartV2DPI" Directory="ProgramMenuFolder" Name="V2DPI" Advertise="yes" WorkingDirectory="WorkerDir" Icon="V2DPI.exe" />');
   const directories = ['network', 'profiles', 'licenses', 'sources'].map((name) =>
     `<Directory Id="${id(name)}" Name="${name}">${folder(name)}</Directory>`).join('\n');
-  const files = ['v2dpi-update.exe', 'version.txt', 'LICENSE.txt', 'THIRD_PARTY_NOTICES.txt'].map((name) => file(name, name)).join('\n');
+  const files = ['v2dpi-desktop.exe', 'v2dpi-update.exe', 'version.txt', 'LICENSE.txt', 'THIRD_PARTY_NOTICES.txt'].map((name) => file(name, name)).join('\n');
   const source = join(stage, 'network.wxs');
   const output = join(stage, 'V2DPI-windows-x64.msi');
   writeFileSync(source, `<?xml version="1.0" encoding="UTF-8"?>

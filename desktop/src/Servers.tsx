@@ -1,0 +1,353 @@
+import { useState } from "react"
+import {
+  Activity,
+  ArrowDown,
+  ArrowUp,
+  CircleAlert,
+  Ellipsis,
+  ListOrdered,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Server as ServerIcon,
+  Trash2,
+} from "lucide-react"
+import { Button } from "./components/ui/button"
+import { Input } from "./components/ui/input"
+import { Item, ItemActions, ItemContent, ItemGroup, ItemMedia, ItemTitle } from "./components/ui/item"
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "./components/ui/field"
+import { Spinner } from "./components/ui/spinner"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "./components/ui/dialog"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "./components/ui/dropdown-menu"
+import { CatalogSection, GroupBar, RowName, Tool } from "./Controls"
+import { SortableList } from "./SortableList"
+import { FinderResults } from "./Finder"
+import type { ScreenProps, Server } from "./types"
+
+type Form =
+  { type: "add" } | { type: "edit" | "delete"; item: Server; groupId?: string } | { type: "priority" }
+type Props = ScreenProps & { finderOptionsPending: boolean; configure: () => void; error: string; clearError: () => void }
+export function Servers(props: Props) {
+  const { state: s, locked, act, configure, error, clearError } = props
+  const [form, setForm] = useState<Form | null>(null)
+  const [name, setName] = useState(""),
+    [link, setLink] = useState("")
+  const [draft, setDraft] = useState<string[]>([])
+  const [collapsed, setCollapsed] = useState(new Set<string>())
+  const groups =
+    s.groups ??
+    [...new Set(s.servers.map((x) => x.groupId ?? x.group).filter((g): g is string => !!g))].map(
+      (id) => {
+        const rows = s.servers.filter((x) => (x.groupId ?? x.group) === id)
+        return { id, name: rows[0].group ?? id, rows }
+      }
+    )
+  const manual = s.servers.filter((x) => !x.group && !x.groupId)
+  const byId = new Map(s.servers.map((x) => [x.id, x]))
+  function open(next: Form) {
+    clearError()
+    setName(next.type === "edit" ? next.item.name : "")
+    setLink("")
+    if (next.type === "priority") setDraft(s.priority ?? s.servers.map((x) => x.id))
+    setForm(next)
+  }
+  async function submit() {
+    let ok = false
+    switch (form?.type) {
+      case "priority":
+        ok = await act({ type: "setPriority", ids: draft })
+        break
+      case "delete":
+        ok = await act({ type: "removeServer", id: form.item.id, groupId: form.groupId })
+        break
+      case "add":
+        ok = await act({ type: "addServer", name: name.trim(), value: link.trim() })
+        break
+      case "edit":
+        ok = await act({ type: "editServer", id: form.item.id, name: name.trim(), value: link.trim() })
+        break
+    }
+    if (ok) setForm(null)
+  }
+  function move(i: number, dir: number) {
+    const copy = [...draft]
+    ;[copy[i], copy[i + dir]] = [copy[i + dir], copy[i]]
+    setDraft(copy)
+  }
+  function row(item: Server, groupId?: string, alias = item.name) {
+    const rank = s.priority?.indexOf(item.id) ?? -1
+    return (
+      <>
+        <RowName
+          name={alias}
+          detail={item.address}
+          icon={<ServerIcon />}
+          selected={s.selectedServer === item.id}
+          disabled={locked || s.auto}
+          select={() => act({ type: "selectServer", id: item.id })}
+        />
+        {s.auto && rank >= 0 && <small>{rank === 0 ? "Основной" : "Резерв " + rank}</small>}
+        {item.probe === "checking" ? (
+          <Spinner aria-label="Проверка" />
+        ) : item.probe === "failed" ? (
+          <CircleAlert size={14} className="shrink-0 text-muted-foreground" aria-label="Проверка не удалась" />
+        ) : (
+          item.latency != null && <small>{item.latency} мс</small>
+        )}
+        <ItemActions>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Tool label={"Действия с сервером " + item.name} disabled={locked}>
+                <Ellipsis />
+              </Tool>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {(!groupId || item.groupId === groupId || (!item.groupId && item.group === groupId)) && (
+                <DropdownMenuItem onSelect={() => open({ type: "edit", item })}>
+                  <Pencil />
+                  Редактировать…
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem
+                onSelect={() => open({ type: "delete", item, groupId })}
+              >
+                <Trash2 />
+                Удалить…
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </ItemActions>
+      </>
+    )
+  }
+  const inUse = form?.type === "edit" && s.enabled && (s.auto || s.selectedServer === form.item.id)
+  return (
+    <>
+      <header className="page-heading">
+        <h1>Серверы</h1>
+        <div className="toolbar">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="outline"
+                size="icon-sm"
+                aria-label="Инструменты серверов"
+                title="Инструменты серверов"
+              >
+                <Ellipsis />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                disabled={locked || s.servers.length < 2}
+                onSelect={() => open({ type: "priority" })}
+              >
+                <ListOrdered />
+                Приоритет
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={locked || s.checking || !s.servers.length}
+                onSelect={() => act({ type: "check" })}
+              >
+                <Activity />
+                Проверить серверы
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Button
+            size="sm"
+            disabled={locked}
+            aria-label="Добавить сервер"
+            onClick={() => open({ type: "add" })}
+          >
+            <Plus />
+            Добавить
+          </Button>
+        </div>
+      </header>
+      {manual.length > 0 && (
+        <CatalogSection title="Мои серверы">
+          <SortableList
+            items={manual}
+            label="Ручные серверы"
+            onReorder={
+              locked ? undefined : (ids) => void act({ type: "reorderServers", groupId: "", ids })
+            }
+          >
+            {(x) => row(x)}
+          </SortableList>
+        </CatalogSection>
+      )}
+      {groups.map((g) => (
+        <GroupBar
+          key={g.id}
+          title={g.name}
+          open={!collapsed.has(g.id)}
+          onOpenChange={(open) =>
+            setCollapsed((previous) => {
+              const next = new Set(previous)
+              if (open) next.delete(g.id)
+              else next.add(g.id)
+              return next
+            })
+          }
+          actions={
+            <>
+              <Tool
+                label={"Проверить серверы подписки " + g.name}
+                disabled={locked || s.checking}
+                onClick={() => act({ type: "checkGroup", id: g.id })}
+              >
+                <Activity />
+              </Tool>
+              <Tool
+                label={"Обновить подписку " + g.name}
+                disabled={locked}
+                onClick={() => act({ type: "refreshGroup", id: g.id })}
+              >
+                <RefreshCw />
+              </Tool>
+            </>
+          }
+        >
+          <SortableList
+            label={g.name}
+            items={g.rows}
+            onReorder={
+              locked ? undefined : (ids) => void act({ type: "reorderServers", groupId: g.id, ids })
+            }
+          >
+            {(r) => {
+              const x = byId.get(r.id)
+              return x && row(x, g.id, r.name)
+            }}
+          </SortableList>
+        </GroupBar>
+      ))}
+      <FinderResults {...props} configure={configure} />
+      <Dialog
+        open={!!form}
+        onOpenChange={(v) => {
+          if (!v && !locked) {
+            setForm(null)
+            clearError()
+          }
+        }}
+      >
+        {form && (
+          <DialogContent className={form.type === "delete" ? "management-dialog compact-dialog" : "management-dialog"}>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                void submit()
+              }}
+            >
+              <DialogHeader>
+                <DialogTitle>
+                  {
+                    {
+                      add: "Добавить сервер или подписку",
+                      edit: "Изменить сервер",
+                      delete: "Удалить сервер?",
+                      priority: "Приоритет автопереключения",
+                    }[form.type]
+                  }
+                </DialogTitle>
+                <DialogDescription className={form.type === "delete" || form.type === "priority" ? "" : "sr-only"}>
+                  {form.type === "delete"
+                    ? form.item.name
+                    : form.type === "priority"
+                      ? "Сначала подключаемся к первому доступному серверу в списке."
+                      : "Параметры сервера"}
+                </DialogDescription>
+              </DialogHeader>
+              <div className="dialog-body">
+                {(form.type === "add" || form.type === "edit") && (
+                  <FieldGroup>
+                    <Field>
+                      <FieldLabel htmlFor="server-name">Название сервера</FieldLabel>
+                      <Input id="server-name" value={name} onChange={(e) => setName(e.target.value)} />
+                    </Field>
+                    {!inUse && (
+                      <Field>
+                        <FieldLabel htmlFor="server-link">
+                          {form.type === "add" ? "Ссылка VLESS или подписки" : "Новая ссылка VLESS"}
+                        </FieldLabel>
+                        <Input
+                          id="server-link"
+                          type="password"
+                          autoComplete="off"
+                          required={form.type === "add"}
+                          value={link}
+                          placeholder="vless://…"
+                          onChange={(e) => setLink(e.target.value)}
+                        />
+                        {form.type === "edit" && (
+                          <FieldDescription>
+                            Оставьте ссылку пустой, чтобы изменить только название.
+                          </FieldDescription>
+                        )}
+                      </Field>
+                    )}
+                  </FieldGroup>
+                )}
+                {form.type === "priority" && (
+                  <ItemGroup
+                    className="divide-y rounded-md border"
+                    aria-label="Приоритет автопереключения"
+                  >
+                    {draft.map((id, i) => (
+                      <Item role="listitem" size="sm" key={id} className="flex-nowrap">
+                        <ItemMedia>{i + 1}</ItemMedia>
+                        <ItemContent className="min-w-0">
+                          <ItemTitle className="block truncate">{byId.get(id)?.name}</ItemTitle>
+                        </ItemContent>
+                        <ItemActions>
+                          <Tool label="Выше" disabled={!i} onClick={() => move(i, -1)}>
+                            <ArrowUp />
+                          </Tool>
+                          <Tool label="Ниже" disabled={i === draft.length - 1} onClick={() => move(i, 1)}>
+                            <ArrowDown />
+                          </Tool>
+                        </ItemActions>
+                      </Item>
+                    ))}
+                  </ItemGroup>
+                )}
+                {error && <FieldError>{error}</FieldError>}
+              </div>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={locked}
+                  onClick={() => {
+                    setForm(null)
+                    clearError()
+                  }}
+                >
+                  Отмена
+                </Button>
+                <Button disabled={locked}>
+                  {form.type === "delete" ? "Удалить" : "Сохранить"}
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        )}
+      </Dialog>
+    </>
+  )
+}

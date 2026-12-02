@@ -136,6 +136,19 @@ final class FinderModel: ObservableObject {
         do { options = try FinderStore.load(); loaded = true } catch { message = error.localizedDescription }
     }
 
+    func loadedOptions() throws -> FinderOptions {
+        load()
+        guard loaded else { throw ProxyError(message) }
+        return options
+    }
+
+    func replaceOptions(_ value: FinderOptions) throws {
+        _ = try loadedOptions()
+        try FinderStore.save(value)
+        options = value
+        message = "Настройки сохранены"
+    }
+
     func save() {
         guard loaded else { return }
         do { try FinderStore.save(options); message = "Настройки сохранены" }
@@ -209,12 +222,9 @@ struct FinderGroup: View {
                         if finder.running { ProgressView().controlSize(.mini) }
                         Text(finder.report.phase.isEmpty ? "Нет результатов поиска" : finder.report.phase)
                     }
-                    if !finder.report.phase.isEmpty { Text(progress) }
                     if !finder.report.lastFailure.isEmpty { Text(finder.report.lastFailure) }
                     if finder.report.sourcesFailed > 0 { Text("Недоступных или пустых источников: \(finder.report.sourcesFailed)") }
                 }.font(.callout).foregroundStyle(.secondary).padding(.vertical, 9).catalogRow(nested: true)
-            } else if finder.report.tested > 0 {
-                Text(progress).font(.caption).foregroundStyle(.secondary).padding(.vertical, 4).catalogRow(nested: true)
             }
             ForEach(finder.report.servers) { server in
                 VStack(spacing: 0) {
@@ -276,7 +286,6 @@ struct FinderGroup: View {
         return model.servers.contains { $0.identity == id }
     }
 
-    private var progress: String { "Проверено \(finder.report.tested) из \(finder.report.candidates)" }
 
 }
 

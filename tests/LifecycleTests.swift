@@ -485,6 +485,14 @@ struct LifecycleTests {
         precondition(copied.error == nil && copied.selectedProfileID == idB && copied.configurations.contains { $0.name == "Other (2)" })
         let copiedAgain = await service.createConfiguration(copying: idB)
         precondition(copiedAgain.configurations.contains { $0.name == "Other (3)" } && starts.count == startsBeforeCopies)
+        let order = copiedAgain.configurations.map(\.key)
+        let personal = order.filter { $0 != idB }
+        let sorted = await service.reorderConfigurations(Array(personal.reversed()), catalogKeys: [idB])
+        precondition(sorted.error == nil && sorted.selectedProfileID == idB)
+        precondition(sorted.configurations.map(\.key).firstIndex(of: idB) == order.firstIndex(of: idB))
+        precondition(sorted.configurations.map(\.key).filter { $0 != idB } == Array(personal.reversed()))
+        let stale = await service.reorderConfigurations([idB], catalogKeys: [idB])
+        precondition(stale.error != nil && stale.configurations.map(\.key) == sorted.configurations.map(\.key))
         let copy = copiedAgain.configurations.first { $0.name == "Other (2)" }!
         var editedCopy = copy; editedCopy.selection.custom!.lists["test.txt"] = "changed.example.com\n"
         let edited = await service.saveConfiguration(editedCopy)
@@ -753,7 +761,55 @@ struct LifecycleTests {
         print("PASS: failed auto-connect leaves the control off and one click retries the connection")
     }
 
+    @MainActor
+    static func checkManagementWindowBridge() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let child = root.appendingPathComponent("v2dpi-desktop")
+        let fixture = """
+        #!/bin/sh
+        set -eu
+        cd "$(dirname "$0")"
+        test "$1" = "--native-bridge" && test "$3" = "settings"
+        echo '{"id":1,"command":"snapshot"}'
+        IFS= read -r line && printf '%s' "$line" > snapshot
+        echo '{"id":2,"command":"action","payload":{"type":"openNative","page":"finder"}}'
+        IFS= read -r line && printf '%s' "$line" > action
+        IFS= read -r line && printf '%s' "$line" > navigation
+        """
+        try Data(fixture.utf8).write(to: child)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: child.path)
+        let model = ProxyModel(service: ProxyService(settingsURL: root.appendingPathComponent("settings.json")))
+        var opened: ManagementPage?
+        let window = ManagementDesktop(model: model, finder: FinderModel(), updates: AppUpdates(), executable: child) { opened = $0 }
+        defer { window.close() }
+        func response(_ name: String) async throws -> [String: Any] {
+            let path = root.appendingPathComponent(name)
+            let expiry = ContinuousClock.now.advanced(by: .seconds(5))
+            while ContinuousClock.now < expiry {
+                if let data = try? Data(contentsOf: path),
+                   let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] { return object }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            throw ProxyError("Management bridge timed out: " + name)
+        }
+        try window.show(.settings)
+        let first = try await response("snapshot")
+        let snapshot = first["result"] as? [String: Any]
+        precondition(first["id"] as? Int == 1 && snapshot?["servers"] is [Any] && snapshot?["selectedServer"] is NSNull)
+        let second = try await response("action")
+        precondition(second["id"] as? Int == 2 && opened == .search)
+        try window.show(.profiles)
+        let event = try await response("navigation")
+        precondition(event["event"] as? String == "navigate" && event["page"] as? String == "profiles")
+        await withCheckedContinuation { done in model.shutdown { done.resume() } }
+        print("PASS: native tray launches one management process, returns live state and routes navigation")
+    }
+
     static func main() async throws {
+        try await checkManagementWindowBridge()
         try checkAppUpdate()
         try await checkUpdateRequiresClick()
         try await checkConnectionControlAfterFailedResume()

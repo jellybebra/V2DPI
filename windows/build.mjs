@@ -99,10 +99,15 @@ try {
     '',
   ].join('\n'));
 
+  const version = process.env.V2DPI_VERSION || JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
+  execFileSync('cmd.exe', ['/d', '/c', 'npm run build'], { cwd: join(root, 'desktop'), stdio: 'inherit' });
+  execFileSync('cargo', ['build', '--locked', '--release', '--target', target, '-p', 'v2dpi-desktop', '--features', 'custom-protocol'],
+    { cwd: root, stdio: 'inherit', env: { ...process.env, TAURI_CONFIG: JSON.stringify({ version }) } });
   execFileSync('cargo', ['build', '--locked', '--release', '--target', target, '-p', 'v2dpi-windows-app', '-p', 'v2dpi-update'],
     { cwd: root, stdio: 'inherit' });
   const { target_directory } = JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1'],
     { cwd: root, encoding: 'utf8' }));
+  copyFileSync(join(target_directory, target, 'release', 'v2dpi-desktop.exe'), join(bundle, 'v2dpi-desktop.exe'));
   copyFileSync(join(target_directory, target, 'release', 'V2DPI.exe'), join(bundle, 'V2DPI.exe'));
   copyFileSync(join(target_directory, target, 'release', 'v2dpi-update.exe'), join(bundle, 'v2dpi-update.exe'));
   execFileSync('go', ['test', '-run', '^TestXrayPriorityPool$', '-timeout', '4m', '.'], {
@@ -110,7 +115,6 @@ try {
   });
   execFileSync('cargo', ['test', '--locked', '--target', target, '-p', 'v2dpi-windows-network', 'packaged_',
     '--', '--ignored'], { cwd: root, env: { ...process.env, V2DPI_PACKAGE_DIR: bundle }, stdio: 'inherit' });
-  const version = process.env.V2DPI_VERSION || JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
   writeFileSync(join(bundle, 'version.txt'), version);
   const installedFiles = {};
   for (const name of readdirSync(bundle, { recursive: true })) {

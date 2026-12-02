@@ -1,0 +1,112 @@
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
+mod bridge;
+mod profile_files;
+
+use profile_files::{export_profile_file, import_profile_file};
+
+use bridge::NativeBridge;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::sync::Mutex;
+use tauri::{Manager, State};
+
+struct Desktop {
+    bridge: Option<NativeBridge>,
+    page: Mutex<String>,
+}
+
+#[derive(Serialize)]
+struct Startup {
+    mode: &'static str,
+    page: String,
+}
+
+fn management_page(value: &str) -> bool {
+    matches!(value, "servers" | "profiles" | "settings" | "finder")
+}
+
+#[tauri::command]
+fn startup(state: State<'_, Desktop>) -> Startup {
+    Startup {
+        mode: if state.bridge.is_some() {
+            "native"
+        } else {
+            "preview"
+        },
+        page: state.page.lock().unwrap().clone(),
+    }
+}
+
+impl Desktop {
+    fn native(&self) -> Result<&NativeBridge, String> {
+        self.bridge
+            .as_ref()
+            .ok_or_else(|| "Окно предпросмотра работает с тестовыми данными.".into())
+    }
+}
+
+#[tauri::command]
+async fn snapshot(state: State<'_, Desktop>) -> Result<Value, String> {
+    state.native()?.request("snapshot", json!({})).await
+}
+
+#[tauri::command]
+async fn finder_options(state: State<'_, Desktop>) -> Result<Value, String> {
+    state.native()?.request("finderOptions", json!({})).await
+}
+
+#[tauri::command]
+async fn profile_document(id: String, state: State<'_, Desktop>) -> Result<String, String> {
+    let reply = state
+        .native()?
+        .request("profileDocument", json!({ "id": id }))
+        .await?;
+    serde_json::from_value(reply)
+        .map_err(|_| "Приложение вернуло некорректный документ профиля.".into())
+}
+
+#[tauri::command]
+async fn action(payload: Value, state: State<'_, Desktop>) -> Result<Value, String> {
+    state.native()?.request("action", payload).await
+}
+
+fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let native = args.iter().any(|arg| arg == "--native-bridge");
+    let page = args
+        .windows(2)
+        .find(|pair| pair[0] == "--page" && management_page(&pair[1]))
+        .map_or_else(|| "servers".into(), |pair| pair[1].clone());
+
+    tauri::Builder::default()
+        .manage(Desktop {
+            bridge: native.then(NativeBridge::new),
+            page: Mutex::new(page),
+        })
+        .setup(move |app| {
+            if native {
+                #[cfg(target_os = "macos")]
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                NativeBridge::listen(app.handle().clone());
+            }
+            if let Some(window) = app.get_webview_window("main") {
+                window.set_focus()?;
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            startup,
+            snapshot,
+            action,
+            profile_document,
+            finder_options,
+            import_profile_file,
+            export_profile_file
+        ])
+        .run(tauri::generate_context!())
+        .expect("Не удалось открыть окно V2DPI");
+}

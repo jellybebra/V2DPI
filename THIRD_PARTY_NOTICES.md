@@ -6,9 +6,11 @@ The Cudy configuration generator also uses this revision's `macos/Payload/bin/tl
 
 Upstream: https://github.com/Flowseal/zapret-mac-discord-youtube
 
-The macOS interface uses SwiftUI and AppKit. Its dependency licenses are under `Contents/Resources/engine/licenses` in the application bundle.
+The shared management window uses Tauri, React, Radix UI, shadcn/ui components, Lucide icons and the Inter font. The package lockfiles identify the Rust and npm dependencies. Distribution notices include the [shadcn/ui license](desktop/src/components/ui/LICENSE.md) and the font’s SIL Open Font License.
 
-The Windows interface uses eframe and egui. The Windows ZIP includes Xray, sing-box, the DNS selector, and winws with WinDivert and the Cygwin runtime. The `licenses` folder contains component notices and upstream source references. The `sources` folder includes the patched winws source and the corresponding Cygwin source archive. The committed `Cargo.lock` identifies Rust dependencies for both platforms.
+The macOS menu bar and platform-specific controls use SwiftUI and AppKit. Dependency licenses are under `Contents/Resources/engine/licenses` in the application bundle.
+
+The Windows tray menu uses Win32. The host and fallback management window use eframe and egui. The Windows ZIP includes Xray, sing-box, the DNS selector, and winws with WinDivert and the Cygwin runtime. The `licenses` folder contains component notices and upstream source references. The `sources` folder includes the patched winws source and the corresponding Cygwin source archive. The committed `Cargo.lock` identifies Rust dependencies for both platforms.
 
 ## Flowseal / zapret
 

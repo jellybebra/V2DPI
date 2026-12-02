@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/v2dpi-finder", "crates/v2dpi-profile", "crates/zapret-core", "crates/zapret-helper", "windows/app", "windows/network", "crates/v2dpi-update"]
+members = ["desktop/src-tauri", "crates/v2dpi-finder", "crates/v2dpi-profile", "crates/zapret-core", "crates/zapret-helper", "windows/app", "windows/network", "crates/v2dpi-update"]
 default-members = ["crates/v2dpi-finder", "crates/v2dpi-profile", "crates/zapret-core", "crates/zapret-helper"]
 resolver = "2"
 

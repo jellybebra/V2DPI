@@ -1,0 +1,512 @@
+use super::{Context, Desktop, Manager, Probe};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::time::{Duration, Instant};
+use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+
+// A JSON string can encode one control byte as six ASCII bytes.
+const MAX_PROFILE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_FRAME_BYTES: u64 = (MAX_PROFILE_BYTES * 6 + 4096) as u64;
+
+#[derive(Deserialize)]
+struct Request {
+    id: u64,
+    command: String,
+    #[serde(default)]
+    payload: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum Action {
+    Toggle,
+    Check,
+    SelectServer {
+        id: String,
+    },
+    RemoveServer {
+        id: String,
+        #[serde(rename = "groupId")]
+        group_id: Option<String>,
+    },
+    AddServer {
+        name: String,
+        value: String,
+    },
+    SelectProfile {
+        id: String,
+    },
+    CopyProfile {
+        id: String,
+    },
+    RenameProfile {
+        id: String,
+        name: String,
+    },
+    RemoveProfile {
+        id: String,
+    },
+    SaveProfile {
+        id: String,
+        json: String,
+    },
+    RefreshProfiles,
+    SetAuto {
+        enabled: bool,
+    },
+    CheckUpdate,
+    InstallUpdate,
+    ReorderServers {
+        #[serde(rename = "groupId")]
+        group_id: String,
+        ids: Vec<String>,
+    },
+    ReorderProfiles {
+        ids: Vec<String>,
+    },
+    SetPriority {
+        ids: Vec<String>,
+    },
+    EditServer {
+        id: String,
+        name: String,
+        value: String,
+    },
+    RefreshGroup {
+        id: String,
+    },
+    CheckGroup {
+        id: String,
+    },
+    CopyFound {
+        id: String,
+    },
+    CopySubscription,
+    SaveFinderOptions {
+        options: v2dpi_finder::Settings,
+    },
+    SetPort {
+        port: u16,
+    },
+    SetAutostart {
+        enabled: bool,
+    },
+    AddFound {
+        id: String,
+    },
+    OpenNative {
+        page: Manager,
+    },
+    StartFinder,
+    StopFinder,
+}
+
+// Only the tray process owns the session, DPAPI settings, and background jobs.
+// Keep both sides of the pipe off its Win32 message loop.
+enum Input {
+    Request(Request),
+    Invalid,
+}
+
+pub(super) struct Management {
+    child: Child,
+    incoming: Receiver<Input>,
+    outgoing: SyncSender<Value>,
+    initial_page: Manager,
+    ready: bool,
+    launched: Instant,
+}
+
+impl Drop for Management {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Management {
+    fn spawn(page: Manager) -> std::io::Result<Self> {
+        let exe = std::env::current_exe()?.with_file_name("v2dpi-desktop.exe");
+        let mut child = Command::new(exe)
+            .args(["--native-bridge", "--page", page.identifier()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let stdin = child.stdin.take().expect("piped stdin");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let (requests, incoming) = mpsc::sync_channel(16);
+        let (outgoing, replies) = mpsc::sync_channel(32);
+        let session = Self {
+            child,
+            incoming,
+            outgoing,
+            initial_page: page,
+            ready: false,
+            launched: Instant::now(),
+        };
+        std::thread::Builder::new()
+            .name("V2DPI management requests".into())
+            .spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                let mut line = Vec::new();
+                loop {
+                    line.clear();
+                    let read = (&mut reader)
+                        .take(MAX_FRAME_BYTES)
+                        .read_until(b'\n', &mut line);
+                    if matches!(read, Err(_) | Ok(0)) {
+                        break;
+                    }
+                    if line.last() != Some(&b'\n') {
+                        let _ = requests.send(Input::Invalid);
+                        break;
+                    }
+                    let Ok(request) = serde_json::from_slice(&line) else {
+                        let _ = requests.send(Input::Invalid);
+                        break;
+                    };
+                    if requests.send(Input::Request(request)).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        std::thread::Builder::new()
+            .name("V2DPI management responses".into())
+            .spawn(move || {
+                let mut writer = std::io::BufWriter::new(stdin);
+                for reply in replies {
+                    if serde_json::to_writer(&mut writer, &reply).is_err()
+                        || writer
+                            .write_all(b"\n")
+                            .and_then(|_| writer.flush())
+                            .is_err()
+                    {
+                        break;
+                    }
+                }
+            })?;
+        Ok(session)
+    }
+}
+
+pub(super) fn server_id(uri: &str) -> String {
+    format!("{:x}", Sha256::digest(uri.as_bytes()))
+}
+
+impl Manager {
+    fn identifier(self) -> &'static str {
+        match self {
+            Self::Servers => "servers",
+            Self::Profiles => "profiles",
+            Self::Finder => "finder",
+            Self::Settings => "settings",
+        }
+    }
+}
+
+impl Desktop {
+    pub(super) fn show_desktop(&mut self, page: Manager) -> Result<(), String> {
+        if let Some(window) = &mut self.management {
+            if matches!(window.child.try_wait(), Ok(None)) {
+                unsafe {
+                    AllowSetForegroundWindow(window.child.id());
+                }
+                if window
+                    .outgoing
+                    .try_send(json!({"event": "navigate", "page": page.identifier()}))
+                    .is_ok()
+                {
+                    return Ok(());
+                }
+            }
+        }
+        self.management = None;
+        self.management = Some(Management::spawn(page).map_err(|e| e.to_string())?);
+        Ok(())
+    }
+
+    pub(super) fn poll_desktop(&mut self, ctx: &Context) {
+        let Some(mut session) = self.management.take() else {
+            return;
+        };
+        if !session.ready && session.launched.elapsed() > Duration::from_secs(45) {
+            self.model.notice = Some(
+                "Окно управления не ответило. Проверьте установку Microsoft Edge WebView2.".into(),
+            );
+            self.open_native(ctx, session.initial_page);
+            return;
+        }
+        loop {
+            let req = match session.incoming.try_recv() {
+                Ok(Input::Request(req)) => req,
+                Ok(Input::Invalid) => {
+                    self.model.notice =
+                        Some("Окно управления отправило некорректный запрос".into());
+                    self.open_native(ctx, session.initial_page);
+                    return;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    match session.child.try_wait() {
+                        Ok(None) => break,
+                        Ok(Some(status)) if status.success() => (),
+                        _ if !self.exiting => {
+                            self.model.notice = Some("Окно управления неожиданно закрылось. Проверьте установку Microsoft Edge WebView2.".into());
+                            self.open_native(ctx, session.initial_page);
+                        }
+                        _ => (),
+                    }
+                    return;
+                }
+                Err(TryRecvError::Empty) => break,
+            };
+            session.ready = true;
+            let response = match req.command.as_str() {
+                "snapshot" => Ok(self.desktop_snapshot()),
+                "finderOptions" => {
+                    serde_json::to_value(&self.model.settings.finder).map_err(|e| e.to_string())
+                }
+                "profileDocument" => self.profile_document(&req.payload).map(Value::String),
+                "action" => serde_json::from_value(req.payload)
+                    .map_err(|_| "Некорректная команда".to_string())
+                    .and_then(|action| self.desktop_action(ctx, action))
+                    .map(|()| self.desktop_snapshot()),
+                _ => Err("Неизвестная команда".to_string()),
+            };
+            let reply = match response {
+                Ok(result) => json!({"id": req.id, "result": result}),
+                Err(message) => json!({"id": req.id, "error": message}),
+            };
+            if session.outgoing.try_send(reply).is_err() {
+                return;
+            }
+        }
+        self.management = Some(session);
+    }
+
+    fn profile_document(&self, payload: &Value) -> Result<String, String> {
+        let id = payload["id"].as_str().ok_or("Укажите профиль")?;
+        if id.is_empty() {
+            return self.model.new_profile().map(|(_, json)| json);
+        }
+        if let Some(entry) = self.model.catalog.profiles.iter().find(|e| e.key() == id) {
+            return serde_json::to_string_pretty(&entry.document).map_err(|e| e.to_string());
+        }
+        self.model.profile_json(id)
+    }
+
+    fn desktop_snapshot(&self) -> Value {
+        let settings = &self.model.settings;
+        let servers: Vec<_> = settings
+            .servers
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let (latency, probe) = match self.model.probe(i) {
+                    Probe::Success(ms) => (Some(ms), None),
+                    Probe::Failure(_) => (None, Some("failed")),
+                    Probe::Checking => (None, Some("checking")),
+                    Probe::None => (None, None),
+                };
+                json!({"id": server_id(&s.uri), "name": s.name,
+                   "address": v2dpi_windows_network::server_endpoint(&s.uri).unwrap_or_default(),
+                   "group": s.subscription.as_deref().map(v2dpi_windows_network::subscription_host),
+                   "groupId": s.subscription.as_deref().map(server_id),
+                   "latency": latency, "probe": probe})
+            })
+            .collect();
+        let profiles: Vec<_> = self
+            .model
+            .profile_choices()
+            .into_iter()
+            .map(|(key, name)| {
+                let recommended = self.model.is_recommended(&key);
+                json!({"id": key, "name": name, "recommended": recommended,
+                   "detail": if recommended { "Из каталога" } else { "Свой профиль" }})
+            })
+            .collect();
+        let selected = self
+            .model
+            .priority_index
+            .filter(|_| settings.cascade.enabled)
+            .and_then(|rank| settings.priority_indices().get(rank).copied())
+            .or(settings.selected);
+        json!({
+            "finder": self.finder.snapshot(&self.model),
+            "port": settings.port, "autostart": self.model.autostart(),
+            "selectedServer": selected.and_then(|i| servers.get(i)).map(|s| &s["id"]),
+            "selectedProfile": (!settings.profile.is_empty()).then_some(&settings.profile),
+            "servers": servers, "profiles": profiles,
+            "enabled": self.model.enabled, "busy": self.model.busy || self.model.downloading(),
+            "checking": self.model.checking, "auto": settings.cascade.enabled,
+            "priority": settings.priority_indices().into_iter().map(|i| &servers[i]["id"]).collect::<Vec<_>>(),
+            "update": {"version": crate::update::VERSION, "status": self.updater.status,
+                       "available": self.updater.available().is_some(), "busy": self.updater.working()},
+            "notice": self.model.notice.as_ref().or(self.model.catalog_status.as_ref()),
+        })
+    }
+
+    fn copy(text: &str) -> Result<(), String> {
+        arboard::Clipboard::new()
+            .and_then(|mut library| library.set_text(text))
+            .map_err(|e| format!("Не удалось скопировать ссылку: {e}"))
+    }
+
+    fn subscription(&self, id: &str) -> Result<String, String> {
+        self.model
+            .settings
+            .servers
+            .iter()
+            .filter_map(|s| s.subscription.as_deref())
+            .find(|url| server_id(url) == id)
+            .map(str::to_owned)
+            .ok_or_else(|| "Подписка уже удалена".into())
+    }
+
+    fn server_order(&self, ids: &[String]) -> Result<Vec<String>, String> {
+        let mut index: std::collections::HashMap<_, _> = self
+            .model
+            .settings
+            .servers
+            .iter()
+            .map(|s| (server_id(&s.uri), &s.uri))
+            .collect();
+        ids.iter()
+            .map(|id| {
+                index
+                    .remove(id)
+                    .cloned()
+                    .ok_or_else(|| "Список серверов изменился".into())
+            })
+            .collect()
+    }
+
+    fn server_index(&self, id: &str) -> Result<usize, String> {
+        self.model
+            .settings
+            .servers
+            .iter()
+            .position(|s| server_id(&s.uri) == id)
+            .ok_or_else(|| "Сервер уже удалён".into())
+    }
+
+    fn desktop_action(&mut self, ctx: &Context, action: Action) -> Result<(), String> {
+        use Action::*;
+        let hwnd = self.hwnd();
+        match action {
+            OpenNative { page } => self.open_native(ctx, page),
+            StartFinder => self.finder.start(&mut self.model)?,
+            StopFinder => self.finder.stop(),
+            RefreshProfiles => self.model.refresh_catalog(),
+            _ if self.model.busy => return Err("Дождитесь завершения переключения".into()),
+            SetPort { port } => self.model.set_port(port, hwnd)?,
+            SetAutostart { enabled } => self.model.set_autostart(enabled)?,
+            AddFound { id } => {
+                let found = self.finder.result(&id)?;
+                self.model.save_server(None, &found.name, &found.uri)?;
+            }
+            CopyFound { id } => {
+                Self::copy(&self.finder.result(&id)?.uri)?;
+            }
+            CopySubscription => {
+                Self::copy(&super::finder::Finder::subscription_link(
+                    &self.model.settings.finder,
+                )?)?;
+            }
+            SaveFinderOptions { options } => self.finder.save_options(&mut self.model, options)?,
+            Toggle => self.model.toggle(hwnd),
+            Check => self.model.check_servers(None),
+            SelectServer { id } => self.model.choose_server(self.server_index(&id)?, hwnd),
+            SelectProfile { id } => {
+                if !self
+                    .model
+                    .profile_choices()
+                    .iter()
+                    .any(|(key, _)| key == &id)
+                {
+                    return Err("Профиль уже удалён".into());
+                }
+                self.model.choose_profile(&id, hwnd);
+            }
+            CopyProfile { id } if self.model.is_recommended(&id) => {
+                self.model.copy_recommended(&id)?
+            }
+            CopyProfile { id } => self.model.duplicate_profile(&id)?,
+            RenameProfile { ref id, .. }
+            | RemoveProfile { ref id }
+            | SaveProfile { ref id, .. }
+                if self.model.is_recommended(id) =>
+            {
+                return Err("Для редактирования создайте копию профиля".into());
+            }
+            SaveProfile { id, json } => {
+                if json.len() > MAX_PROFILE_BYTES {
+                    return Err("Размер профиля превышает 2 МиБ".into());
+                }
+                if !id.is_empty() && !self.model.settings.profiles.iter().any(|p| p.key == id) {
+                    return Err("Профиль уже удалён".into());
+                }
+                self.model.save_profile(&id, &json, hwnd)?;
+            }
+            RenameProfile { id, name } => self.model.rename_profile(&id, &name)?,
+            RemoveProfile { id } => self.model.remove_profile(&id)?,
+            RemoveServer { id, group_id } => {
+                let i = self.server_index(&id)?;
+                if let Some(expected) = group_id {
+                    if self.model.settings.servers[i]
+                        .subscription
+                        .as_deref()
+                        .map(server_id)
+                        .as_ref()
+                        != Some(&expected)
+                    {
+                        return Err("Подписка сервера изменилась".into());
+                    }
+                }
+                self.model.remove_server(i)?;
+            }
+            AddServer { name, value } => {
+                if super::managers::is_subscription(&value) {
+                    self.model.import_subscription(&value)?;
+                } else {
+                    self.model.save_server(None, &name, &value)?;
+                }
+            }
+            SetAuto { enabled } => {
+                if enabled && self.model.settings.servers.len() < 2 {
+                    return Err("Для автопереключения нужны хотя бы два сервера".into());
+                }
+                self.model.set_auto_switch(enabled)?;
+            }
+            EditServer { id, name, value } => {
+                let i = self.server_index(&id)?;
+                self.model.save_server(Some(i), &name, &value)?;
+            }
+            ReorderProfiles { ids } => self.model.reorder_profiles(&ids)?,
+            ReorderServers { group_id, ids } => {
+                let group = if group_id.is_empty() {
+                    None
+                } else {
+                    Some(self.subscription(&group_id)?)
+                };
+                self.model
+                    .reorder_servers(group.as_deref(), &self.server_order(&ids)?)?;
+            }
+            SetPriority { ids } => self.model.set_priority(&self.server_order(&ids)?)?,
+            RefreshGroup { ref id } | CheckGroup { ref id } => {
+                let url = self.subscription(id)?;
+                if matches!(action, RefreshGroup { .. }) {
+                    self.model.import_subscription(&url)?;
+                } else {
+                    self.model.check_servers(Some(&url));
+                }
+            }
+            CheckUpdate => self.updater.check(),
+            InstallUpdate => self.updater.download(),
+        }
+        Ok(())
+    }
+}

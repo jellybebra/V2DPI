@@ -1,0 +1,77 @@
+import { Power } from "lucide-react"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./components/ui/select"
+import type { ScreenProps } from "./types"
+
+import { Button } from "./components/ui/button"
+import { Spinner } from "./components/ui/spinner"
+import { Field, FieldGroup, FieldLabel } from "./components/ui/field"
+import { useId } from "react"
+
+interface PickerProps {
+  title: string
+  placeholder: string
+  selected: string
+  disabled: boolean
+  choices: { id: string; name: string }[]
+  choose: (value: string) => void
+}
+function Picker({ title, placeholder, selected, disabled, choices, choose }: PickerProps) {
+  const id = useId()
+  return (
+    <Field>
+      <FieldLabel htmlFor={id}>{title}</FieldLabel>
+      <Select disabled={disabled} value={selected} onValueChange={choose}>
+        <SelectTrigger id={id} className="w-full" data-has-options={choices.length > 0 || undefined}>
+          <SelectValue placeholder={placeholder} />
+        </SelectTrigger>
+        <SelectContent position="popper" align="start">
+          {choices.map((x) => (
+            <SelectItem key={x.id} value={x.id}>
+              {x.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </Field>
+  )
+}
+export function Connection({ state: s, locked, act, reordering }: ScreenProps & { reordering: boolean }) {
+  const label = s.busy ? "Подождите…" : s.enabled ? "Отключить" : "Подключить"
+  const servers = s.servers.length >= 2 ? [{ id: "#auto", name: "Автовыбор" }, ...s.servers] : s.servers
+  return (
+    <aside aria-label="Подключение" className="connection-panel" data-reordering={reordering && !s.busy || undefined}>
+      <div className="power-area">
+        <Button
+          variant={s.enabled ? "default" : "outline"}
+          className="size-36 flex-col gap-3 rounded-full ring-[6px] ring-muted focus-visible:ring-ring/50"
+          aria-pressed={s.enabled}
+          disabled={locked}
+          onClick={() => act({ type: "toggle" })}
+        >
+          {s.busy ? <Spinner className="size-9" /> : <Power className="size-9" strokeWidth={1.75} />}
+          {label}
+        </Button>
+      </div>
+      <FieldGroup>
+        <Picker
+          title="Сервер"
+          placeholder={s.servers.length ? "Выбрать сервер" : "Нет серверов"}
+          selected={s.auto ? "#auto" : (s.selectedServer ?? "")}
+          disabled={locked || !s.servers.length}
+          choices={servers}
+          choose={(id) =>
+            act(id === "#auto" ? { type: "setAuto", enabled: true } : { type: "selectServer", id })
+          }
+        />
+        <Picker
+          title="Профиль"
+          placeholder="Выбрать профиль"
+          selected={s.selectedProfile ?? ""}
+          disabled={locked || !s.profiles.length}
+          choices={s.profiles}
+          choose={(id) => act({ type: "selectProfile", id })}
+        />
+      </FieldGroup>
+    </aside>
+  )
+}

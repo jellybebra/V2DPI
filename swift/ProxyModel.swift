@@ -484,6 +484,21 @@ actor ProxyService {
         return state()
     }
 
+    func reorderConfigurations(_ ids: [String], catalogKeys: Set<String>) -> ProxyState {
+        let old = settings.configurations
+        error = nil
+        do {
+            settings.configurations = try reorderedSubset(old ?? [], ids: ids) {
+                !catalogKeys.contains($0.key)
+            }
+            try save()
+        } catch {
+            settings.configurations = old
+            self.error = error.localizedDescription
+        }
+        return state()
+    }
+
     func moveConfiguration(_ key: String, to index: Int) -> ProxyState {
         guard var configs = settings.configurations, let from = configs.firstIndex(where: { $0.key == key }),
               configs.indices.contains(index), from != index else { return state() }
@@ -495,6 +510,15 @@ actor ProxyService {
         do { try save() }
         catch { settings.configurations = previous; self.error = error.localizedDescription }
         return state()
+    }
+
+    func renameConfiguration(_ key: String, to name: String) -> ProxyState {
+        guard var profile = settings.configurations?.first(where: { $0.key == key }) else {
+            error = "Профиль не найден"
+            return state()
+        }
+        profile.name = name
+        return storeConfiguration(profile, refreshPolicy: false)
     }
 
     func removeConfiguration(_ key: String) -> ProxyState {
@@ -703,6 +727,18 @@ final class ProxyModel: ObservableObject {
         try await changeServers { try $0.remove(id, source: source, enabled: enabled) }
     }
 
+    func reorderServers(_ ids: [String], source: String?) async throws {
+        try await changeServers { library in
+            let ordered = try reorderedSubset(library.servers, ids: ids) { server in
+                server.subscription == source || source.flatMap { server.otherSubscriptionNames?[$0] } != nil
+            }
+            if ordered != library.servers {
+                try library.setPriority(library.priorityServers.map(\.id))
+                library.servers = ordered
+            }
+        }
+    }
+
     func moveServer(_ id: String, to index: Int) async throws {
         try await changeServers { library in
             guard let from = library.servers.firstIndex(where: { $0.id == id }),
@@ -742,7 +778,7 @@ final class ProxyModel: ObservableObject {
         update(await service.changeServers { try $0.replaceSubscription(url.absoluteString, nodes: nodes, connected: connected) })
         if let message = state.error { throw ProxyError(message) }
         apply(try ServerStore.shared.read())
-        notice = "Подписка обновлена. Серверов: \(nodes.count)"
+        notice = "Подписка обновлена"
     }
 
     func setAutoSwitch(_ enabled: Bool) async throws {
@@ -801,9 +837,23 @@ final class ProxyModel: ObservableObject {
         }
     }
 
+    func reorderConfigurations(_ ids: [String]) async {
+        guard !busy else { return }
+        operation = .working
+        update(await service.reorderConfigurations(ids, catalogKeys: Set(catalog.profiles.map(\.key))))
+        operation = .idle
+    }
+
     func moveConfiguration(_ key: String, to index: Int) async {
         guard !busy else { return }; operation = .working
         update(await service.moveConfiguration(key, to: index))
+        operation = .idle
+    }
+
+    func renameConfiguration(_ key: String, to name: String) async {
+        guard !busy else { return }
+        operation = .working
+        update(await service.renameConfiguration(key, to: name))
         operation = .idle
     }
 
@@ -879,4 +929,19 @@ final class ProxyModel: ObservableObject {
         monitor?.cancel()
         Task { await probes.shutdown(); await service.shutdown(); completion() }
     }
+}
+
+// Lists can interleave subscription aliases or catalog and personal profiles.
+// Reorder only the displayed slots; a stale list must not remove a newly added item.
+private func reorderedSubset<T: Identifiable>(_ items: [T], ids: [String], matching: (T) -> Bool) throws -> [T] where T.ID == String {
+    let slots = items.indices.filter { matching(items[$0]) }
+    let members = Dictionary(slots.map { (items[$0].id, items[$0]) }, uniquingKeysWith: { first, _ in first })
+    guard ids.count == slots.count, Set(ids) == Set(members.keys), members.count == slots.count else {
+        throw ProxyError("Список изменился. Повторите перемещение")
+    }
+    var ordered = items
+    for (index, id) in zip(slots, ids) {
+        if let item = members[id] { ordered[index] = item }
+    }
+    return ordered
 }

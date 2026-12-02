@@ -34,6 +34,36 @@ pub struct Model {
     app_dir: PathBuf,
 }
 
+// Replace the displayed rows in one save, retaining every intervening hidden row.
+fn reorder_matching<T: Clone>(
+    rows: &mut [T],
+    keys: &[String],
+    key: impl Fn(&T) -> Option<&str>,
+) -> Result<(), String> {
+    let mut available = std::collections::HashMap::new();
+    let mut slots = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        if let Some(key) = key(row) {
+            available.insert(key, i);
+            slots.push(i);
+        }
+    }
+    if keys.len() != slots.len() {
+        return Err("Список изменился".into());
+    }
+    let ordered = keys
+        .iter()
+        .map(|key| {
+            let i = available.remove(key.as_str()).ok_or("Список изменился")?;
+            Ok(rows[i].clone())
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    for (slot, item) in slots.into_iter().zip(ordered) {
+        rows[slot] = item;
+    }
+    Ok(())
+}
+
 impl Model {
     pub fn load() -> Result<Self, String> {
         let settings =
@@ -103,25 +133,6 @@ impl Model {
             self.notice = Some(message);
         }
     }
-    pub fn set_palette(&mut self, dark: bool, id: &str) -> Result<(), String> {
-        self.ready()?;
-        let mut next = self.settings.clone();
-        let preset = if dark {
-            &mut next.dark_preset
-        } else {
-            &mut next.light_preset
-        };
-        *preset = id.to_owned();
-        self.persist(next)
-    }
-
-    pub fn set_theme(&mut self, theme: settings::AppTheme) -> Result<(), String> {
-        self.ready()?;
-        let mut next = self.settings.clone();
-        next.theme = theme;
-        self.persist(next)
-    }
-
     pub fn save_finder(&mut self, options: &v2dpi_finder::Settings) -> Result<(), String> {
         self.ready()?;
         options.validate().map_err(|e| e.to_string())?;
@@ -165,22 +176,52 @@ impl Model {
     }
 
     pub fn move_server(&mut self, from: usize, to: usize) -> Result<(), String> {
-        self.ready()?;
         if from == to {
             return Ok(());
         }
+        self.update_server_order(|servers| {
+            if from >= servers.len() || to >= servers.len() {
+                return Err("Список серверов изменился".into());
+            }
+            let server = servers.remove(from);
+            servers.insert(to, server);
+            Ok(())
+        })
+    }
+
+    pub fn reorder_servers(&mut self, group: Option<&str>, uris: &[String]) -> Result<(), String> {
+        self.update_server_order(|servers| {
+            reorder_matching(servers, uris, |s| {
+                (s.subscription.as_deref() == group).then_some(s.uri.as_str())
+            })
+        })
+    }
+
+    fn update_server_order(
+        &mut self,
+        update: impl FnOnce(&mut Vec<Server>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.ready()?;
         let mut next = self.settings.clone();
-        if from >= next.servers.len() || to >= next.servers.len() {
-            return Err("Список серверов изменился".into());
-        }
         for (rank, i) in next.priority_indices().into_iter().enumerate() {
             next.servers[i].priority = Some(rank);
         }
-        let selected = next.selected.map(|i| next.servers[i].uri.clone());
-        let server = next.servers.remove(from);
-        next.servers.insert(to, server);
+        let selected = next
+            .selected
+            .and_then(|i| next.servers.get(i))
+            .map(|s| s.uri.clone());
+        update(&mut next.servers)?;
         next.selected = selected.and_then(|uri| next.servers.iter().position(|s| s.uri == uri));
         self.save_catalog(next)
+    }
+
+    pub fn reorder_profiles(&mut self, keys: &[String]) -> Result<(), String> {
+        self.ready()?;
+        let mut next = self.settings.clone();
+        reorder_matching(&mut next.profiles, keys, |p| {
+            (!self.is_recommended(&p.key)).then_some(p.key.as_str())
+        })?;
+        self.persist(next)
     }
 
     pub fn set_priority(&mut self, order: &[String]) -> Result<(), String> {
@@ -683,5 +724,28 @@ impl Model {
         settings::set_autostart(enabled)?;
         self.autostart = enabled;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::reorder_matching;
+
+    #[test]
+    fn reordering_one_group_preserves_hidden_rows_and_rejects_stale_requests() {
+        let mut rows = vec!["a".to_string(), "hidden".to_string(), "b".to_string()];
+        fn key(s: &String) -> Option<&str> {
+            (s != "hidden").then_some(s.as_str())
+        }
+        reorder_matching(&mut rows, &["b".into(), "a".into()], key).unwrap();
+        assert_eq!(rows, ["b", "hidden", "a"]);
+        for stale in [
+            vec!["b".into()],
+            vec!["a".into(), "a".into()],
+            vec!["b".into(), "hidden".into()],
+        ] {
+            assert!(reorder_matching(&mut rows, &stale, key).is_err());
+            assert_eq!(rows, ["b", "hidden", "a"]);
+        }
     }
 }

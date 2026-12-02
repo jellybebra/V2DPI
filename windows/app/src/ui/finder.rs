@@ -55,6 +55,20 @@ impl Search {
     }
 }
 
+fn result_detail(server: &v2dpi_finder::Server) -> String {
+    let mut detail = format!(
+        "{} · {} · {} мс",
+        server.country, server.exit_ip, server.latency_ms
+    );
+    if let Some(speed) = server.download_mbps {
+        detail.push_str(&format!(" · ↓ {speed:.1} Мбит/с"));
+    }
+    if let Some(speed) = server.upload_mbps {
+        detail.push_str(&format!(" · ↑ {speed:.1} Мбит/с"));
+    }
+    detail
+}
+
 pub(super) struct Finder {
     options: Settings,
     report: Report,
@@ -92,7 +106,68 @@ impl Finder {
             }
         }
     }
-    fn start(&mut self, model: &mut Model) -> Result<(), String> {
+    pub(super) fn snapshot(&self, model: &Model) -> serde_json::Value {
+        let mut saved = std::collections::HashSet::new();
+        if !self.report.servers.is_empty() {
+            saved.extend(
+                model
+                    .settings
+                    .servers
+                    .iter()
+                    .filter_map(|s| v2dpi_windows_network::server_identity(&s.uri).ok()),
+            );
+        }
+        let results: Vec<_> = self.report.servers.iter().map(|s| serde_json::json!({
+            "id": super::desktop::server_id(&s.uri), "name": s.name, "detail": result_detail(s),
+            "saved": v2dpi_windows_network::server_identity(&s.uri).is_ok_and(|key| saved.contains(&key))
+        })).collect();
+        serde_json::json!({
+            "running": self.job.is_some(), "phase": self.report.phase,
+            "hasSources": model.settings.finder.sources.active().next().is_some(),
+            "tested": self.report.tested, "candidates": self.report.candidates,
+            "found": self.report.servers.len(), "results": results,
+            "message": ([&self.report.error, &self.message, &self.report.publication]
+                .into_iter().find(|msg| !msg.is_empty()))
+        })
+    }
+
+    pub(super) fn result(&self, id: &str) -> Result<&v2dpi_finder::Server, String> {
+        self.report
+            .servers
+            .iter()
+            .find(|s| super::desktop::server_id(&s.uri) == id)
+            .ok_or_else(|| "Результаты поиска изменились".into())
+    }
+
+    pub(super) fn save_options(
+        &mut self,
+        model: &mut Model,
+        options: Settings,
+    ) -> Result<(), String> {
+        if self.job.is_some() {
+            return Err("Остановите поиск, чтобы изменить настройки".into());
+        }
+        model.save_finder(&options)?;
+        self.options = options;
+        Ok(())
+    }
+
+    pub(super) fn subscription_link(options: &Settings) -> Result<String, String> {
+        if !options.publish {
+            return Err("Публикация подписки отключена".into());
+        }
+        options.validate().map_err(|e| e.to_string())?;
+        Ok(format!(
+            "{}/s/{}",
+            options.worker.trim().trim_end_matches('/'),
+            options.read_token
+        ))
+    }
+
+    pub(super) fn start(&mut self, model: &mut Model) -> Result<(), String> {
+        if self.job.is_some() {
+            return Err("Поиск уже выполняется".into());
+        }
         self.options.validate_search().map_err(|e| e.to_string())?;
         model.save_finder(&self.options)?;
         self.job = Some(Search::start(&self.options)?);
@@ -300,7 +375,6 @@ impl Finder {
     }
     fn results(&mut self, ui: &mut Ui, model: &mut Model) {
         let r = &self.report;
-        let progress = format!("Проверено {} из {}", r.tested, r.candidates);
         if r.servers.is_empty() {
             ui.add_space(6.);
             ui.vertical(|ui| {
@@ -312,9 +386,6 @@ impl Finder {
                 } else {
                     &r.phase
                 });
-                if !r.phase.is_empty() {
-                    ui.weak(&progress);
-                }
                 if !r.last_failure.is_empty() {
                     ui.small(&r.last_failure);
                 }
@@ -327,7 +398,9 @@ impl Finder {
             });
             return;
         }
-        ui.weak(progress);
+        if !r.phase.is_empty() {
+            ui.weak(&r.phase);
+        }
         for server in &r.servers {
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 176.).max(80.);
@@ -338,17 +411,7 @@ impl Finder {
                         vec2(width, ui.text_style_height(&TextStyle::Body)),
                         true,
                     );
-                    let mut detail = format!(
-                        "{} · {} · {} мс",
-                        server.country, server.exit_ip, server.latency_ms
-                    );
-                    if let Some(speed) = server.download_mbps {
-                        detail.push_str(&format!(" · ↓ {speed:.1} Мбит/с"));
-                    }
-                    if let Some(speed) = server.upload_mbps {
-                        detail.push_str(&format!(" · ↑ {speed:.1} Мбит/с"));
-                    }
-                    ui.weak(detail);
+                    ui.weak(result_detail(server));
                 });
                 let key = v2dpi_windows_network::server_identity(&server.uri).ok();
                 let added = key.is_some()

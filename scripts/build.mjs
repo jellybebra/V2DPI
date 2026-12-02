@@ -21,8 +21,10 @@ if (!existsSync(helper) || !existsSync(join(resources, 'manifest.json'))) {
 const compiled = join(root, '.build/swift', target);
 mkdirSync(compiled, { recursive: true });
 const sdk = output('xcrun', ['--show-sdk-path']);
-const sources = ['App.swift','Appearance.swift','Finder.swift','AppUpdates.swift','ManagementViews.swift','Authorization.swift','HelperClient.swift','ProxyModel.swift','ProfileManager.swift','ProfileConfiguration.swift','VLESSProfile.swift','ProxyServer.swift','ServerLibrary.swift','ServerManager.swift','ServerProbes.swift','ProcessShutdown.swift'].map(name => join(root, 'swift', name));
+const sources = ['App.swift','ManagementDesktop.swift','Appearance.swift','Finder.swift','AppUpdates.swift','ManagementViews.swift','Authorization.swift','HelperClient.swift','ProxyModel.swift','ProfileManager.swift','ProfileConfiguration.swift','VLESSProfile.swift','ProxyServer.swift','ServerLibrary.swift','ServerManager.swift','ServerProbes.swift','ProcessShutdown.swift'].map(name => join(root, 'swift', name));
 if (!sources.length) throw new Error('SwiftUI application sources are missing.');
+run('npm', ['--prefix', 'desktop', 'run', 'build']);
+const desktopBinaries = [];
 const binaries = [];
 const updaters = [];
 for (const arch of archTargets) {
@@ -32,10 +34,11 @@ for (const arch of archTargets) {
     '-target', swiftTarget, '-sdk', sdk, ...profileBridge(arch, true), '-framework', 'SwiftUI', '-framework', 'AppKit',
     '-framework', 'Security', '-framework', 'ServiceManagement', '-o', outputPath]);
   binaries.push(outputPath);
-  run('cargo', ['build', '--locked', '--release', '-p', 'v2dpi-update', '--target', arch], {
+  run('cargo', ['build', '--locked', '--release', '-p', 'v2dpi-update', '-p', 'v2dpi-desktop', '--features', 'v2dpi-desktop/custom-protocol', '--target', arch], {
     env: { ...process.env, V2DPI_VERSION: version, MACOSX_DEPLOYMENT_TARGET: '14.0' },
   });
   updaters.push(join(targetDirectory(), arch, 'release/v2dpi-update'));
+  desktopBinaries.push(join(targetDirectory(), arch, 'release/v2dpi-desktop'));
 }
 const app = join(root, 'dist', target, 'V2DPI.app');
 if (existsSync(app)) rmSync(app, { recursive: true });
@@ -47,10 +50,11 @@ if (binaries.length === 2) run('/usr/bin/lipo', ['-create', ...binaries, '-outpu
 else cpSync(binaries[0], join(macos, 'zapret-local'));
 if (updaters.length === 2) run('/usr/bin/lipo', ['-create', ...updaters, '-output', join(macos, 'v2dpi-update')]);
 else cpSync(updaters[0], join(macos, 'v2dpi-update'));
+if (desktopBinaries.length === 2) run('/usr/bin/lipo', ['-create', ...desktopBinaries, '-output', join(macos, 'v2dpi-desktop')]);
+else cpSync(desktopBinaries[0], join(macos, 'v2dpi-desktop'));
 cpSync(helper, join(macos, 'zapret-helper'));
 cpSync(resources, join(bundledResources, 'engine'), { recursive: true });
 cpSync(network, join(bundledResources, 'network'), { recursive: true });
-cpSync(join(root, 'resources/interface-palettes.json'), join(bundledResources, 'interface-palettes.json'));
 for (const name of ['icon.icns', 'tray.png', 'tray@2x.png']) {
   cpSync(join(root, 'resources/icons', name), join(bundledResources, name));
 }
@@ -74,7 +78,7 @@ writeFileSync(join(app, 'Contents/Info.plist'), `<?xml version="1.0" encoding="U
 `);
 // Signing the main executable seals its enclosing bundle. package-dmg signs
 // it after these nested binaries and the engine manifest are final.
-for (const path of [join(macos, 'v2dpi-update'), join(macos, 'zapret-helper'), join(bundledResources, 'engine/utunws')]) {
+for (const path of [join(macos, 'v2dpi-desktop'), join(macos, 'v2dpi-update'), join(macos, 'zapret-helper'), join(bundledResources, 'engine/utunws')]) {
   run('/usr/bin/codesign', ['--force', '--sign', '-', path]);
 }
 run(process.execPath, [join(root, 'scripts/package-dmg.mjs'), '--target', target]);

@@ -2,21 +2,18 @@ use super::flags::{self, Flag};
 use crate::wide;
 use eframe::egui;
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     collections::{hash_map::Entry, HashMap},
     io,
     mem::size_of,
     os::windows::io::{FromRawHandle, OwnedHandle},
     ptr::null,
     sync::mpsc::{self, Receiver, Sender},
-    time::{Duration, Instant},
 };
 use windows_sys::Win32::{
     Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, POINT, RECT},
     Graphics::Gdi::{
-        ClientToScreen, CreateDIBSection, DeleteObject, GetMonitorInfoW, MonitorFromPoint,
-        BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP, MONITORINFO,
-        MONITOR_DEFAULTTONEAREST,
+        CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP,
     },
     System::{
         LibraryLoader::GetModuleHandleW,
@@ -28,15 +25,63 @@ use windows_sys::Win32::{
 
 #[derive(Clone, PartialEq)]
 pub enum Choice {
+    Toggle,
+    Manage,
+    Paste,
+    Update,
+    Quit,
     Profile(String),
     Automatic,
     Server(String),
 }
 
-struct SelectionMenu {
-    anchor: RECT,
-    items: Vec<(Choice, String)>,
-    selected: Option<Choice>,
+struct MenuHandle(HMENU);
+
+impl MenuHandle {
+    fn new() -> io::Result<Self> {
+        let handle = unsafe { CreatePopupMenu() };
+        if handle.is_null() {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(Self(handle))
+        }
+    }
+
+    fn append(&self, kind: u32, id: usize, title: &str) -> io::Result<()> {
+        let label = wide(title.replace('&', "&&").replace(char::is_control, " "));
+        if unsafe { AppendMenuW(self.0, kind, id, label.as_ptr()) } == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn submenu(&self, title: &str, enabled: bool) -> io::Result<HMENU> {
+        let child = Self::new()?;
+        let handle = child.0;
+        self.append(
+            MF_POPUP | if enabled { 0 } else { MF_GRAYED },
+            handle as usize,
+            title,
+        )?;
+        std::mem::forget(child); // DestroyMenu on the parent now owns the submenu.
+        Ok(handle)
+    }
+}
+
+impl Drop for MenuHandle {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyMenu(self.0);
+        }
+    }
+}
+
+struct TrayMenu {
+    root: MenuHandle,
+    commands: Vec<Choice>,
+    bitmaps: HashMap<Vec<Flag>, MenuBitmap>,
+    dpi: u32,
 }
 
 // A native popup owns its item strings, but only borrows its bitmaps.
@@ -98,80 +143,190 @@ impl Drop for MenuBitmap {
     }
 }
 
-impl SelectionMenu {
-    fn track(&self, hwnd: HWND) -> io::Result<Option<Choice>> {
-        unsafe {
-            let menu = CreatePopupMenu();
-            if menu.is_null() {
+impl TrayMenu {
+    fn build(app: &super::Desktop) -> io::Result<Self> {
+        let mut menu = Self {
+            root: MenuHandle::new()?,
+            commands: Vec::new(),
+            bitmaps: HashMap::new(),
+            dpi: unsafe { GetDpiForWindow(app.tray.hwnd) },
+        };
+        let root = menu.root.0;
+        let model = &app.model;
+        let ready = !model.busy && !app.exiting;
+        menu.root
+            .append(MF_GRAYED, 0, &format!("V2DPI {}", crate::update::VERSION))?;
+        menu.command(
+            root,
+            if model.enabled {
+                "Выключить прокси"
+            } else {
+                "Включить прокси"
+            },
+            Choice::Toggle,
+            ready,
+            false,
+        )?;
+        menu.root.append(MF_SEPARATOR, 0, "")?;
+        let settings = &model.settings;
+        let profiles = model.profile_choices();
+        let name = settings
+            .current_profile()
+            .map_or("Выбрать профиль", |p| &p.name);
+        let sub = menu
+            .root
+            .submenu(&format!("Профиль: {name}"), ready && !profiles.is_empty())?;
+        for (key, name) in profiles {
+            let checked = key == settings.profile;
+            menu.command(sub, &name, Choice::Profile(key), true, checked)?;
+        }
+        let current = settings.selected.and_then(|i| settings.servers.get(i));
+        let automatic = settings.cascade.enabled;
+        let name = if automatic {
+            "Автовыбор"
+        } else {
+            current.map_or("Нет серверов", |s| s.name.as_str())
+        };
+        let sub = menu.root.submenu(
+            &format!("Сервер: {name}"),
+            ready && !settings.servers.is_empty(),
+        )?;
+        menu.command(
+            sub,
+            "Автовыбор",
+            Choice::Automatic,
+            settings.servers.len() >= 2,
+            automatic,
+        )?;
+        if automatic {
+            let status = wide(app.reserve_status());
+            if unsafe { AppendMenuW(sub, MF_GRAYED, 0, status.as_ptr()) } == 0 {
                 return Err(io::Error::last_os_error());
             }
-            let mut bitmaps = HashMap::new();
-            let dpi = GetDpiForWindow(hwnd);
-            let result = (|| {
-                for (index, (key, name)) in self.items.iter().enumerate() {
-                    let mut countries = Vec::new();
-                    let mut title = String::new();
-                    let mut start = 0;
-                    for (range, flag) in flags::in_text(name) {
-                        countries.push(flag);
-                        title.push_str(&name[start..range.start]);
-                        start = range.end;
+        }
+        for (i, server) in settings.servers.iter().enumerate() {
+            let title = match model.probe(i) {
+                super::Probe::Success(ms) => format!("{} · {ms} мс", server.name),
+                super::Probe::Failure(_) => format!("{} · Ошибка", server.name),
+                super::Probe::Checking => format!("{} · Проверка…", server.name),
+                super::Probe::None => server.name.clone(),
+            };
+            menu.command(
+                sub,
+                &title,
+                Choice::Server(server.uri.clone()),
+                true,
+                !automatic && settings.selected == Some(i),
+            )?;
+        }
+        if app.updater.download_failed {
+            menu.root.append(MF_GRAYED, 0, &app.updater.status)?;
+        }
+        if let Some(message) = &model.notice {
+            menu.root.append(MF_GRAYED, 0, message)?;
+        }
+        menu.root.append(MF_SEPARATOR, 0, "")?;
+        menu.command(root, "Открыть V2DPI", Choice::Manage, true, false)?;
+        menu.command(root, "Вставить ссылку", Choice::Paste, ready, false)?;
+        if let Some(version) = app.updater.available() {
+            let title = if app.updater.downloading {
+                format!("Загрузка {version}…")
+            } else {
+                format!("Обновить до {version}")
+            };
+            menu.command(root, &title, Choice::Update, !app.updater.working(), false)?;
+        }
+        menu.root.append(MF_SEPARATOR, 0, "")?;
+        menu.command(root, "Выйти", Choice::Quit, !app.exiting, false)?;
+        Ok(menu)
+    }
+
+    fn command(
+        &mut self,
+        parent: HMENU,
+        name: &str,
+        choice: Choice,
+        enabled: bool,
+        checked: bool,
+    ) -> io::Result<()> {
+        let mut countries = Vec::new();
+        let mut title = String::new();
+        let mut start = 0;
+        for (range, flag) in flags::in_text(name) {
+            countries.push(flag);
+            title.push_str(&name[start..range.start]);
+            start = range.end;
+        }
+        title.push_str(&name[start..]);
+        let id = self.commands.len() + 1;
+        let flags =
+            MF_STRING | if enabled { 0 } else { MF_GRAYED } | if checked { MF_CHECKED } else { 0 };
+        let label = wide(
+            title
+                .trim()
+                .replace('&', "&&")
+                .replace(char::is_control, " "),
+        );
+        unsafe {
+            if AppendMenuW(parent, flags, id, label.as_ptr()) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if !countries.is_empty() {
+                let bitmap = match self.bitmaps.entry(countries) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        let bitmap = MenuBitmap::new(entry.key(), self.dpi)?;
+                        entry.insert(bitmap)
                     }
-                    title.push_str(&name[start..]);
-                    let label = title
-                        .trim()
-                        .replace('&', "&&")
-                        .replace(char::is_control, " ");
-                    let flags = if Some(key) == self.selected.as_ref() {
-                        MF_CHECKED
-                    } else {
-                        MF_UNCHECKED
-                    };
-                    let disabled = matches!(key, Choice::Automatic) && self.items.len() < 3;
-                    let flags = flags | if disabled { MF_GRAYED } else { 0 };
-                    if AppendMenuW(menu, MF_STRING | flags, index + 1, wide(label).as_ptr()) == 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    if !countries.is_empty() {
-                        let bitmap = match bitmaps.entry(countries) {
-                            Entry::Occupied(entry) => entry.into_mut(),
-                            Entry::Vacant(entry) => {
-                                let bitmap = MenuBitmap::new(entry.key(), dpi)?;
-                                entry.insert(bitmap)
-                            }
-                        };
-                        let info = MENUITEMINFOW {
-                            cbSize: size_of::<MENUITEMINFOW>() as u32,
-                            fMask: MIIM_BITMAP,
-                            hbmpItem: bitmap.0,
-                            ..Default::default()
-                        };
-                        if SetMenuItemInfoW(menu, index as u32, 1, &info) == 0 {
-                            return Err(io::Error::last_os_error());
-                        }
-                    }
-                }
-                let params = TPMPARAMS {
-                    cbSize: size_of::<TPMPARAMS>() as u32,
-                    rcExclude: self.anchor,
                 };
-                SetForegroundWindow(hwnd);
-                let id = TrackPopupMenuEx(
-                    menu,
-                    TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTALIGN | TPM_VERTICAL | TPM_WORKAREA,
-                    self.anchor.right,
-                    self.anchor.bottom,
-                    hwnd,
-                    &params,
-                );
-                PostMessageW(hwnd, WM_NULL, 0, 0);
-                Ok(id
-                    .checked_sub(1)
-                    .and_then(|i| self.items.get(i as usize))
-                    .map(|(key, _)| key.clone()))
-            })();
-            DestroyMenu(menu);
-            result
+                let info = MENUITEMINFOW {
+                    cbSize: size_of::<MENUITEMINFOW>() as u32,
+                    fMask: MIIM_BITMAP,
+                    hbmpItem: bitmap.0,
+                    ..Default::default()
+                };
+                if SetMenuItemInfoW(parent, id as u32, 0, &info) == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+        }
+        self.commands.push(choice);
+        Ok(())
+    }
+
+    fn track(&self, hwnd: HWND) -> Option<Choice> {
+        unsafe {
+            let mut point = POINT::default();
+            let mut rect = RECT::default();
+            let icon = NOTIFYICONIDENTIFIER {
+                cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+                hWnd: hwnd,
+                uID: 1,
+                ..Default::default()
+            };
+            if Shell_NotifyIconGetRect(&icon, &mut rect) >= 0 {
+                point.x = rect.right;
+                point.y = rect.bottom;
+            } else {
+                GetCursorPos(&mut point);
+            }
+            let params = TPMPARAMS {
+                cbSize: size_of::<TPMPARAMS>() as u32,
+                rcExclude: rect,
+            };
+            SetForegroundWindow(hwnd);
+            let id = TrackPopupMenuEx(
+                self.root.0,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTALIGN | TPM_VERTICAL | TPM_WORKAREA,
+                point.x,
+                point.y,
+                hwnd,
+                &params,
+            );
+            PostMessageW(hwnd, WM_NULL, 0, 0);
+            id.checked_sub(1)
+                .and_then(|i| self.commands.get(i as usize))
+                .cloned()
         }
     }
 }
@@ -179,11 +334,9 @@ impl SelectionMenu {
 pub enum Event {
     Select(Choice),
     MenuError(String),
-    Open,
-    Hide,
     Exit,
 }
-const SELECTION_MENU: u32 = WM_APP + 186;
+const OPEN_MENU: u32 = WM_APP + 186;
 const MESSAGE: u32 = WM_APP + 185;
 fn reopen_message() -> u32 {
     unsafe { RegisterWindowMessageW(wide("V2DPI.Windows.OpenPanel").as_ptr()) }
@@ -215,8 +368,6 @@ struct State {
     ctx: egui::Context,
     created: u32,
     reopen: u32,
-    hidden: Cell<Option<Instant>>,
-    pending_menu: RefCell<Option<SelectionMenu>>,
     tracking_menu: Cell<bool>,
 }
 unsafe fn icon(hwnd: HWND, command: u32) -> bool {
@@ -259,27 +410,30 @@ unsafe extern "system" fn procedure(
         let _ = state.tx.send(event);
         state.ctx.request_repaint();
     };
-    // TrackPopupMenuEx runs a nested message loop. Open it after egui finishes
-    // the frame, so native callbacks can still poll the connection model.
-    if msg == SELECTION_MENU {
-        let pending = state.pending_menu.take();
-        if let Some(menu) = pending.filter(|_| IsWindowVisible(hwnd) != 0) {
-            state.tracking_menu.set(true);
-            let result = menu.track(hwnd);
-            state.tracking_menu.set(false);
-            match result {
-                Ok(Some(key)) => send(Event::Select(key)),
-                Err(e) => send(Event::MenuError(e.to_string())),
-                Ok(None) => {}
+    if msg == OPEN_MENU || (msg == MESSAGE && matches!(l as u32, WM_LBUTTONUP | WM_RBUTTONUP)) {
+        if state.tracking_menu.replace(true) {
+            EndMenu();
+            return 0;
+        }
+        let mut result = None;
+        super::with_ui(|app| result = Some(TrayMenu::build(app)));
+        // Release the model borrow before entering Win32's nested menu loop.
+        match result {
+            Some(Ok(menu)) => {
+                if let Some(choice) = menu.track(hwnd) {
+                    send(Event::Select(choice));
+                }
             }
-            if GetForegroundWindow() != hwnd {
-                ShowWindow(hwnd, SW_HIDE);
+            Some(Err(error)) => send(Event::MenuError(error.to_string())),
+            None => {
+                PostMessageW(hwnd, OPEN_MENU, 0, 0);
             }
         }
+        state.tracking_menu.set(false);
         return 0;
     }
     if msg == WM_TIMER && w == 185 {
-        super::with_ui(|app| app.poll());
+        super::with_ui(|app| app.poll(&state.ctx));
         return 0;
     }
     if msg == state.created {
@@ -288,42 +442,14 @@ unsafe extern "system" fn procedure(
     if msg == WM_SETTINGCHANGE {
         icon(hwnd, NIM_MODIFY);
     }
-    if msg == WM_ACTIVATE
-        && !state.tracking_menu.get()
-        && w as u16 == WA_INACTIVE as u16
-        && IsWindowVisible(hwnd) != 0
-    {
-        state.hidden.set(Some(Instant::now()));
-        ShowWindow(hwnd, SW_HIDE);
-    }
-    if msg == MESSAGE && matches!(l as u32, WM_LBUTTONUP | WM_RBUTTONUP) {
-        if IsWindowVisible(hwnd) != 0
-            || state
-                .hidden
-                .take()
-                .is_some_and(|t| t.elapsed() < Duration::from_millis(230))
-        {
-            ShowWindow(hwnd, SW_HIDE);
-            send(Event::Hide);
-        } else {
-            reveal(hwnd);
-            send(Event::Open);
-        }
-        return 0;
-    }
     if msg == state.reopen {
-        reveal(hwnd);
-        send(Event::Open);
+        PostMessageW(hwnd, OPEN_MENU, 0, 0);
         return 0;
     }
     if msg == WM_QUERYENDSESSION {
         send(Event::Exit);
     }
     DefSubclassProc(hwnd, msg, w, l)
-}
-unsafe fn reveal(hwnd: HWND) {
-    ShowWindow(hwnd, SW_SHOWNORMAL);
-    SetForegroundWindow(hwnd);
 }
 impl Tray {
     pub fn new(hwnd: HWND, ctx: egui::Context) -> Result<Self, String> {
@@ -333,8 +459,6 @@ impl Tray {
             ctx,
             created: unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) },
             reopen: reopen_message(),
-            hidden: Cell::new(None),
-            pending_menu: RefCell::new(None),
             tracking_menu: Cell::new(false),
         });
         unsafe {
@@ -355,104 +479,25 @@ impl Tray {
             callback_state: state,
         })
     }
-    pub fn show_choices(
-        &self,
-        rect: egui::Rect,
-        scale: f32,
-        items: Vec<(Choice, String)>,
-        selected: Option<Choice>,
-    ) -> io::Result<()> {
-        let mut origin = POINT::default();
+    pub fn open_menu(&self) {
         unsafe {
-            if ClientToScreen(self.hwnd, &mut origin) == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let anchor = RECT {
-                left: origin.x + (rect.left() * scale).floor() as i32,
-                top: origin.y + (rect.top() * scale).floor() as i32,
-                right: origin.x + (rect.right() * scale).ceil() as i32,
-                bottom: origin.y + (rect.bottom() * scale).ceil() as i32,
-            };
-            self.callback_state
-                .pending_menu
-                .replace(Some(SelectionMenu {
-                    anchor,
-                    items,
-                    selected,
-                }));
-            if PostMessageW(self.hwnd, SELECTION_MENU, 0, 0) == 0 {
-                self.callback_state.pending_menu.take();
-                return Err(io::Error::last_os_error());
-            }
-        }
-        Ok(())
-    }
-    pub fn open(&self) {
-        unsafe {
-            PostMessageW(self.hwnd, reopen_message(), 0, 0);
+            PostMessageW(self.hwnd, OPEN_MENU, 0, 0);
         }
     }
+    pub fn wake_for_exit(&self) {
+        unsafe {
+            if self.callback_state.tracking_menu.get() {
+                EndMenu();
+            }
+            if IsWindowVisible(self.hwnd) == 0 {
+                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+
     pub fn hide(&self) {
         unsafe {
             ShowWindow(self.hwnd, SW_HIDE);
-        }
-    }
-    pub fn position(&self, size: egui::Vec2) {
-        unsafe {
-            let mut point = POINT::default();
-            GetCursorPos(&mut point);
-            let mut rect = RECT::default();
-            let id = NOTIFYICONIDENTIFIER {
-                cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
-                hWnd: self.hwnd,
-                uID: 1,
-                ..Default::default()
-            };
-            let anchored = Shell_NotifyIconGetRect(&id, &mut rect) >= 0;
-            if anchored {
-                point.x = (rect.left + rect.right) / 2;
-                point.y = (rect.top + rect.bottom) / 2;
-            }
-            let mut monitor = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if GetMonitorInfoW(
-                MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST),
-                &mut monitor,
-            ) == 0
-            {
-                return;
-            }
-            let bounds = monitor.rcWork;
-
-            let (w, h) = (
-                (size.x as i32).min((bounds.right - bounds.left - 16).max(1)),
-                (size.y as i32).min((bounds.bottom - bounds.top - 16).max(1)),
-            );
-            let clamp = |v: i32, a: i32, b: i32| v.clamp(a, b.max(a));
-            let (x, y) = if anchored {
-                let y = if point.y < (bounds.top + bounds.bottom) / 2 {
-                    rect.bottom + 6
-                } else {
-                    rect.top - h - 6
-                };
-                (
-                    clamp(point.x - w / 2, bounds.left + 4, bounds.right - w - 4),
-                    clamp(y, bounds.top + 4, bounds.bottom - h - 4),
-                )
-            } else {
-                (bounds.right - w - 8, bounds.bottom - h - 8)
-            };
-            SetWindowPos(
-                self.hwnd,
-                std::ptr::null_mut(),
-                x,
-                y,
-                w,
-                h,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
         }
     }
 }

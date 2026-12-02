@@ -39,21 +39,9 @@ pub struct Profile {
     pub json: String,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AppTheme {
-    #[default]
-    System,
-    Light,
-    Dark,
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub theme: AppTheme,
-    pub light_preset: String,
-    pub dark_preset: String,
     pub servers: Vec<Server>,
     pub selected: Option<usize>,
     pub cascade: Cascade,
@@ -93,9 +81,6 @@ fn legacy_profile(key: &str) -> Option<&'static str> {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: AppTheme::System,
-            light_preset: "codex".into(),
-            dark_preset: "codex".into(),
             servers: Vec::new(),
             selected: None,
             cascade: Cascade::default(),

@@ -1,4 +1,4 @@
-mod chrome;
+mod desktop;
 mod finder;
 mod flags;
 mod managers;
@@ -10,7 +10,6 @@ use super::{
     update::Updater,
     wide,
 };
-use crate::settings::AppTheme;
 use eframe::egui::{self, *};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
@@ -24,16 +23,6 @@ use windows_sys::Win32::{
     Foundation::HWND,
     UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK},
 };
-
-impl AppTheme {
-    fn preference(self) -> ThemePreference {
-        match self {
-            Self::System => ThemePreference::System,
-            Self::Light => ThemePreference::Light,
-            Self::Dark => ThemePreference::Dark,
-        }
-    }
-}
 
 pub fn show_error(hwnd: HWND, message: &str) {
     unsafe {
@@ -66,13 +55,13 @@ pub fn run(background: bool) -> Result<(), String> {
     let model = Model::load()?;
     let mut viewport = ViewportBuilder::default()
         .with_title("V2DPI")
-        .with_inner_size([300., 268.])
+        .with_inner_size([1., 1.])
         .with_decorations(false)
         .with_resizable(false)
         .with_transparent(true)
-        .with_active(!background)
-        .with_taskbar(false)
-        .with_window_level(WindowLevel::AlwaysOnTop);
+        .with_active(false)
+        .with_visible(false)
+        .with_taskbar(false);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../app-128.png")) {
         viewport = viewport.with_icon(icon);
     }
@@ -85,12 +74,8 @@ pub fn run(background: bool) -> Result<(), String> {
         "V2DPI",
         options,
         Box::new(move |cc| {
-            setup(
-                &cc.egui_ctx,
-                &model.settings.light_preset,
-                &model.settings.dark_preset,
-            );
-            cc.egui_ctx.set_theme(model.settings.theme.preference());
+            setup(&cc.egui_ctx);
+            cc.egui_ctx.set_theme(ThemePreference::System);
             let RawWindowHandle::Win32(raw) = cc.window_handle()?.as_raw() else {
                 return Err("Требуется рабочий стол Windows".into());
             };
@@ -104,7 +89,8 @@ pub fn run(background: bool) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-#[derive(Copy, Clone, Eq, PartialEq, Hash)]
+#[derive(Copy, Clone, Eq, PartialEq, Hash, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum Manager {
     Finder,
     Servers,
@@ -151,6 +137,7 @@ struct Desktop {
     finder: finder::Finder,
     updater: Updater,
     tray: Tray,
+    management: Option<desktop::Management>,
     page: Option<Manager>,
     port: String,
     autostart: bool,
@@ -162,7 +149,6 @@ struct Desktop {
     resumed: bool,
     background: bool,
     exiting: bool,
-    last_panel_size: Vec2,
 }
 impl Desktop {
     fn new(model: Model, tray: Tray, background: bool) -> Self {
@@ -173,6 +159,7 @@ impl Desktop {
             model,
             updater: Updater::default(),
             tray,
+            management: None,
             page: None,
             port,
             autostart,
@@ -184,7 +171,6 @@ impl Desktop {
             resumed: false,
             background,
             exiting: false,
-            last_panel_size: Vec2::ZERO,
         }
     }
     fn hwnd(&self) -> isize {
@@ -192,6 +178,15 @@ impl Desktop {
     }
     fn open(&mut self, ctx: &Context, m: Manager) {
         self.tray.hide();
+        match self.show_desktop(m) {
+            Ok(()) => return,
+            Err(error) => {
+                self.model.notice = Some(format!("Не удалось открыть окно управления. {error}"))
+            }
+        }
+        self.open_native(ctx, m);
+    }
+    fn open_native(&mut self, ctx: &Context, m: Manager) {
         self.select_page(m);
         ctx.send_viewport_cmd_to(Manager::window_id(), ViewportCommand::Focus);
         ctx.request_repaint();
@@ -223,11 +218,11 @@ impl Desktop {
             } else {
                 self.select_page(Manager::Servers);
             }
-            self.error = self
-                .model
-                .import_subscription(&text)
-                .err()
-                .map(|message| (Manager::Servers, message));
+            let error = self.model.import_subscription(&text).err();
+            if self.management.is_some() {
+                self.model.notice = error.clone();
+            }
+            self.error = error.map(|message| (Manager::Servers, message));
         }
     }
 
@@ -241,250 +236,26 @@ impl Desktop {
         }
         self.page = Some(page);
     }
-    fn poll(&mut self) {
-        self.finder.poll();
-        self.model.poll();
-        if self.updater.poll() {
-            self.exit();
-            // A secondary viewport can hide the root HWND via ShowWindow. Wake
-            // the actual Win32 window so eframe finishes shutdown after the worker.
-            self.page = None;
-            self.tray.open();
-        }
-    }
-
-    fn exit(&mut self) {
-        self.finder.stop();
-        self.exiting = true;
-        self.updater.shutdown();
-        self.model.shutdown();
-    }
-    fn panel(&mut self, ctx: &Context) {
-        let style = ctx.style();
-        let ink = style.visuals.text_color();
-        let dark = style.visuals.dark_mode;
-        let material = style
-            .visuals
-            .window_fill
-            .lerp_to_gamma(ink, if dark { 0.30 } else { 0.065 });
-        let panel = Frame::new()
-            .inner_margin(12.)
-            .corner_radius(11.)
-            .fill(material)
-            .stroke(Stroke::new(1., material.lerp_to_gamma(ink, 0.24)));
-        CentralPanel::default().frame(panel).show(ctx, |ui| {
-            let frame_color = |amount| material.lerp_to_gamma(ink, amount);
-            let visuals = ui.visuals_mut();
-            visuals.weak_text_color = Some(frame_color(0.82));
-            visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., frame_color(0.22));
-            for (widget, strength) in [
-                (&mut visuals.widgets.inactive, 0.22),
-                (&mut visuals.widgets.hovered, 0.30),
-                (&mut visuals.widgets.active, 0.34),
-            ] {
-                widget.weak_bg_fill = if dark {
-                    frame_color(strength)
-                } else {
-                    Color32::WHITE.lerp_to_gamma(material, 0.22)
-                };
-                widget.bg_stroke = Stroke::new(1., frame_color(0.28));
-            }
-            let content = ScrollArea::vertical()
-                .id_salt("tray-content")
-                .auto_shrink([false, true])
-                .show(ui, |ui| self.panel_contents(ctx, ui));
-            let height = content.content_size.y + panel.total_margin().sum().y;
-            let size = (vec2(300., height) * ctx.pixels_per_point()).ceil();
-            if size != self.last_panel_size {
-                self.last_panel_size = size;
-                self.tray.position(size);
-                ctx.request_repaint();
-            }
-        });
-    }
-
-    fn panel_contents(&mut self, ctx: &Context, ui: &mut Ui) {
-        ui.spacing_mut().item_spacing = vec2(6., 0.);
-        ui.horizontal(|ui| {
-            ui.label(strong("V2DPI", 14.));
-            ui.label(RichText::new(crate::update::VERSION).size(11.).weak());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let enabled = self.model.enabled;
-                ui.add_enabled_ui(!self.model.show_busy(), |ui| {
-                    lock_during_switch(ui, self.model.busy);
-                    if switch(
-                        ui,
-                        enabled,
-                        if enabled {
-                            "Выключить прокси"
-                        } else {
-                            "Включить прокси"
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.model.toggle(self.hwnd());
-                    }
-                });
-                if self.model.show_busy() {
-                    ui.add(Spinner::new().size(14.));
+    fn poll(&mut self, ctx: &Context) {
+        while let Ok(event) = self.tray.events.try_recv() {
+            match event {
+                Event::Select(Choice::Manage) => {
+                    self.open(ctx, self.page.unwrap_or(Manager::Servers))
                 }
-            });
-        });
-        {
-            ui.add_space(10.);
-            selection_caption(ui, "Профиль", self.model.switching_profile());
-            ui.add_space(4.);
-            ui.add_enabled_ui(!self.model.show_busy(), |ui| {
-                lock_during_switch(ui, self.model.busy);
-                let selected = self
-                    .model
-                    .settings
-                    .current_profile()
-                    .map_or("Выбрать профиль", |p| p.name.as_str())
-                    .to_owned();
-                let picker = selection_button(ui, "Профиль", &selected);
-                if picker.clicked() {
-                    let items = self
-                        .model
-                        .profile_choices()
-                        .into_iter()
-                        .map(|(key, name)| (Choice::Profile(key), name))
-                        .collect();
-                    if let Err(err) = self.tray.show_choices(
-                        picker.rect,
-                        ctx.pixels_per_point(),
-                        items,
-                        Some(Choice::Profile(self.model.settings.profile.clone())),
-                    ) {
-                        self.model.notice = Some(err.to_string());
-                    }
-                }
-                picker.on_hover_text(selected);
-            });
-        }
-        ui.add_space(10.);
-        selection_caption(ui, "Сервер", self.model.switching_server());
-        ui.add_space(4.);
-        let settings = &self.model.settings;
-        let server = settings
-            .selected
-            .and_then(|index| settings.servers.get(index));
-        let name = if settings.cascade.enabled {
-            "Автовыбор"
-        } else {
-            server.map_or("Нет серверов", |s| s.name.as_str())
-        };
-        let picker = ui
-            .add_enabled_ui(
-                !self.model.show_busy() && !settings.servers.is_empty(),
-                |ui| {
-                    lock_during_switch(ui, self.model.busy);
-                    selection_button(ui, "Сервер", name)
-                },
-            )
-            .inner;
-        if picker.clicked() {
-            let selected = if settings.cascade.enabled {
-                Some(Choice::Automatic)
-            } else {
-                server.map(|s| Choice::Server(s.uri.clone()))
-            };
-            let mut items = vec![(Choice::Automatic, "Автовыбор".to_owned())];
-            for (i, s) in settings.servers.iter().enumerate() {
-                let label = match self.model.probe(i) {
-                    Probe::Success(ms) => format!("{} · {ms} мс", s.name),
-                    Probe::Failure(_) => format!("{} · Ошибка", s.name),
-                    Probe::Checking => format!("{} · Проверка…", s.name),
-                    Probe::None => s.name.clone(),
-                };
-                items.push((Choice::Server(s.uri.clone()), label));
-            }
-            if let Err(e) =
-                self.tray
-                    .show_choices(picker.rect, ctx.pixels_per_point(), items, selected)
-            {
-                self.model.notice = Some(e.to_string());
-            }
-        }
-        if settings.cascade.enabled {
-            picker.on_hover_text(self.reserve_status());
-        }
-        if self.updater.download_failed {
-            ui.add_space(8.);
-            ui.add(
-                Label::new(
-                    RichText::new(&self.updater.status)
-                        .small()
-                        .color(ui.visuals().error_fg_color),
-                )
-                .wrap(),
-            );
-        }
-        if let Some(msg) = &self.model.notice {
-            ui.add_space(8.);
-            ui.add(
-                Label::new(RichText::new(msg).small().weak())
-                    .selectable(true)
-                    .wrap(),
-            );
-        }
-        ui.add_space(10.);
-        separator(ui);
-        ui.add_space(5.);
-        Frame::new()
-            .outer_margin(Margin::symmetric(-6, 0))
-            .show(ui, |ui| {
-                if menu_row(ui, "Открыть V2DPI").clicked() {
-                    self.open(ctx, self.page.unwrap_or(Manager::Servers));
-                }
-                if let Some(version) = self.updater.available() {
-                    let caption = if self.updater.downloading {
-                        format!("Загрузка {version}…")
-                    } else {
-                        format!("Обновить до {version}")
-                    };
-                    if ui
-                        .add_enabled_ui(!self.updater.working(), |ui| menu_row(ui, &caption))
-                        .inner
-                        .clicked()
-                    {
+                Event::Select(Choice::Toggle) => self.model.toggle(self.hwnd()),
+                Event::Select(Choice::Update) => {
+                    if !self.updater.working() {
                         self.updater.download();
                     }
                 }
-                if menu_row(ui, "Выйти").clicked() {
-                    self.exit();
+                Event::Select(Choice::Paste) => {
+                    self.open(ctx, Manager::Servers);
+                    self.model.notice = arboard::Clipboard::new()
+                        .and_then(|mut c| c.get_text())
+                        .map_err(|e| e.to_string())
+                        .and_then(|s| self.model.import_subscription(&s))
+                        .err();
                 }
-            });
-    }
-}
-
-impl eframe::App for WindowsApp {
-    fn clear_color(&self, _: &Visuals) -> [f32; 4] {
-        [0.; 4]
-    }
-    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        if let Ok(mut state) = self.0.try_borrow_mut() {
-            state.root(ctx);
-        }
-    }
-}
-impl Desktop {
-    fn root(&mut self, ctx: &Context) {
-        if !self.resumed {
-            self.resumed = true;
-            self.model.resume(self.hwnd());
-            if self.background {
-                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            }
-        }
-        while let Ok(event) = self.tray.events.try_recv() {
-            match event {
-                Event::Open => {
-                    self.last_panel_size = Vec2::ZERO;
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                }
-                Event::Hide => self.tray.hide(),
                 Event::Select(Choice::Automatic) => {
                     if !self.model.settings.cascade.enabled {
                         self.model.notice = self.model.set_auto_switch(true).err();
@@ -503,10 +274,53 @@ impl Desktop {
                 }
                 Event::Select(Choice::Profile(key)) => self.model.choose_profile(&key, self.hwnd()),
                 Event::MenuError(message) => self.model.notice = Some(message),
-                Event::Exit => self.exit(),
+                Event::Exit | Event::Select(Choice::Quit) => self.exit(),
             }
         }
-        self.poll();
+        self.poll_desktop(ctx);
+        self.finder.poll();
+        self.model.poll();
+        if self.updater.poll() {
+            self.exit();
+            self.page = None;
+        }
+        if self.exiting && self.model.can_exit() && !self.updater.working() {
+            // eframe processes the final close on a root frame, including after a tray-only session.
+            self.tray.wake_for_exit();
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+        }
+    }
+
+    fn exit(&mut self) {
+        self.management = None;
+        self.finder.stop();
+        self.exiting = true;
+        self.updater.shutdown();
+        self.model.shutdown();
+    }
+}
+
+impl eframe::App for WindowsApp {
+    fn clear_color(&self, _: &Visuals) -> [f32; 4] {
+        [0.; 4]
+    }
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        if let Ok(mut state) = self.0.try_borrow_mut() {
+            state.root(ctx);
+        }
+    }
+}
+impl Desktop {
+    fn root(&mut self, ctx: &Context) {
+        if !self.resumed {
+            self.resumed = true;
+            self.model.resume(self.hwnd());
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            if !self.background {
+                self.tray.open_menu();
+            }
+        }
+        self.poll(ctx);
         if self.exiting && self.model.can_exit() && !self.updater.working() {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
@@ -522,7 +336,6 @@ impl Desktop {
             self.tray.hide();
         }
         self.paste_subscription(ctx);
-        self.panel(ctx);
         if self.page.is_some() {
             self.manager_window(ctx);
         }

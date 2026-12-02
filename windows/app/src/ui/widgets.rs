@@ -1,68 +1,5 @@
 use eframe::egui::*;
-use serde::Deserialize;
-use std::{
-    path::PathBuf,
-    sync::{Arc, OnceLock},
-};
-
-#[derive(Deserialize)]
-pub struct Preset {
-    pub id: String,
-    pub name: String,
-    light: Option<Palette>,
-    dark: Option<Palette>,
-}
-
-#[derive(Deserialize)]
-pub struct Palette {
-    #[serde(deserialize_with = "color")]
-    surface: Color32,
-    #[serde(deserialize_with = "color")]
-    ink: Color32,
-    #[serde(deserialize_with = "color")]
-    accent: Color32,
-}
-
-fn color<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Color32, D::Error> {
-    let hex = String::deserialize(source)?;
-    let value = hex
-        .strip_prefix('#')
-        .filter(|s| s.len() == 6)
-        .and_then(|s| u32::from_str_radix(s, 16).ok())
-        .ok_or_else(|| serde::de::Error::custom("invalid palette color"))?;
-    Ok(Color32::from_rgb(
-        (value >> 16) as u8,
-        (value >> 8) as u8,
-        value as u8,
-    ))
-}
-
-impl Preset {
-    pub fn colors(&self, dark: bool) -> Option<&Palette> {
-        if dark {
-            self.dark.as_ref()
-        } else {
-            self.light.as_ref()
-        }
-    }
-}
-
-pub fn presets() -> &'static [Preset] {
-    static ALL: OnceLock<Vec<Preset>> = OnceLock::new();
-    ALL.get_or_init(|| {
-        serde_json::from_str(include_str!(
-            "../../../../resources/interface-palettes.json"
-        ))
-        .expect("bundled interface palettes")
-    })
-}
-
-pub fn preset(id: &str, dark: bool) -> &'static Preset {
-    presets()
-        .iter()
-        .find(|p| p.id == id && p.colors(dark).is_some())
-        .unwrap_or(&presets()[0])
-}
+use std::{path::PathBuf, sync::Arc};
 
 pub fn accent(ui: &Ui) -> Color32 {
     ui.visuals().hyperlink_color
@@ -97,7 +34,7 @@ pub fn picker_chevron(ui: &Ui, rect: Rect, visuals: &style::WidgetVisuals, _: bo
         visuals.fg_stroke.color,
     );
 }
-pub fn setup(ctx: &Context, light: &str, dark: &str) {
+pub fn setup(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
     let directory =
         PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()))
@@ -153,20 +90,21 @@ pub fn setup(ctx: &Context, light: &str, dark: &str) {
         style.spacing.interact_size = vec2(24.0, 24.0);
         style.spacing.item_spacing = vec2(7.0, 7.0);
     });
-    apply_palettes(ctx, light, dark);
-}
-
-pub fn apply_palettes(ctx: &Context, light: &str, dark: &str) {
     ctx.all_styles_mut(|style| {
         let is_dark = style.visuals.dark_mode;
-        let palette = preset(if is_dark { dark } else { light }, is_dark)
-            .colors(is_dark)
-            .expect("preset has selected variant");
-        let Palette {
-            surface,
-            ink,
-            accent,
-        } = *palette;
+        let (surface, ink, accent) = if is_dark {
+            (
+                Color32::from_gray(10),
+                Color32::from_gray(250),
+                Color32::from_gray(229),
+            )
+        } else {
+            (
+                Color32::WHITE,
+                Color32::from_gray(10),
+                Color32::from_gray(23),
+            )
+        };
         let blend = |amount| surface.lerp_to_gamma(ink, amount);
         let visuals = &mut style.visuals;
         visuals.hyperlink_color = accent;
@@ -249,14 +187,6 @@ pub fn hover(ui: &Ui, r: &Response) {
         }
     }
 }
-pub fn menu_row(ui: &mut Ui, text: &str) -> Response {
-    ui.add(
-        Button::new((RichText::new(text).size(13.), Atom::grow()))
-            .min_size(vec2(ui.available_width(), 28.))
-            .frame_when_inactive(false),
-    )
-}
-
 #[derive(Clone, Copy)]
 pub enum Icon {
     Add,
@@ -490,94 +420,6 @@ pub fn selection_caption(ui: &mut Ui, title: &str, switching: bool) {
     }
 }
 
-pub fn selection_button(ui: &mut Ui, label: &str, name: &str) -> Response {
-    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
-    response.widget_info(|| {
-        WidgetInfo::labeled(
-            WidgetType::ComboBox,
-            ui.is_enabled(),
-            format!("{label}: {name}"),
-        )
-    });
-    let style = ui.style().interact(&response);
-    ui.painter().rect(
-        r,
-        5.,
-        style.weak_bg_fill,
-        style.bg_stroke,
-        StrokeKind::Inside,
-    );
-    let label = Rect::from_min_max(
-        pos2(r.left() + 9., r.top()),
-        pos2(r.right() - 23., r.bottom()),
-    );
-    catalog_name(ui, name, label, false, 1);
-    draw(
-        ui,
-        Icon::ChevronDown,
-        pos2(r.right() - 12., r.center().y),
-        10.,
-        style.fg_stroke.color,
-    );
-    response
-}
-
-pub fn palette_row(
-    ui: &mut Ui,
-    preset: &Preset,
-    dark: bool,
-    selected: bool,
-    trigger: bool,
-) -> Response {
-    let colors = preset.colors(dark).expect("preset has selected variant");
-    let size = if trigger {
-        vec2(156., 30.)
-    } else {
-        vec2(ui.available_width(), 34.)
-    };
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), &preset.name));
-    let painter = ui.painter();
-    let ink = ui.visuals().text_color();
-    if trigger || response.hovered() || response.has_focus() {
-        let fill = if response.hovered() || response.has_focus() {
-            ui.visuals().widgets.hovered.weak_bg_fill
-        } else {
-            ui.visuals().selection.bg_fill
-        };
-        painter.rect_filled(rect, 6., fill);
-    }
-    let radius = if trigger { 10.5 } else { 12. };
-    let center = pos2(rect.left() + 8. + radius, rect.center().y);
-    painter.circle(
-        center,
-        radius,
-        colors.surface,
-        Stroke::new(1.0_f32, colors.surface.lerp_to_gamma(colors.ink, 0.18)),
-    );
-    painter.text(
-        center,
-        Align2::CENTER_CENTER,
-        "Aa",
-        FontId::new(radius, FontFamily::Name("Semibold".into())),
-        colors.accent,
-    );
-    painter.text(
-        pos2(center.x + radius + 9., center.y),
-        Align2::LEFT_CENTER,
-        &preset.name,
-        FontId::proportional(13.),
-        ink,
-    );
-    let end = pos2(rect.right() - 13., center.y);
-    if trigger {
-        draw(ui, Icon::ChevronDown, end, 10., ink);
-    } else if selected {
-        draw(ui, Icon::Check, end, 13., ink);
-    }
-    response
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -631,7 +473,7 @@ mod tests {
     #[test]
     fn bundled_phosphor_fonts_cover_all_controls() {
         let ctx = Context::default();
-        setup(&ctx, "codex", "codex");
+        setup(&ctx);
         let icons = [
             Icon::Add,
             Icon::Priority,
@@ -670,7 +512,7 @@ mod tests {
     fn catalog_headers_keep_their_height_in_a_scrolling_list() {
         for height in [480., 960.] {
             let ctx = Context::default();
-            setup(&ctx, "codex", "codex");
+            setup(&ctx);
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(520., height))),
                 ..Default::default()

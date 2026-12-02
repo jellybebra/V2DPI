@@ -1,0 +1,121 @@
+import { Button } from "./components/ui/button"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./components/ui/collapsible"
+import { ItemContent, ItemDescription, ItemMedia, ItemTitle } from "./components/ui/item"
+import { Card } from "./components/ui/card"
+import type { ComponentProps } from "react"
+import { ChevronRight, CircleCheck, Rss } from "lucide-react"
+import type { ReactNode } from "react"
+
+type ToolProps = ComponentProps<typeof Button> & {
+  label: string
+  children: ReactNode
+  compact?: boolean
+}
+export function Tool({ label, children, compact, ...props }: ToolProps) {
+  return (
+    <Button
+      type="button"
+      aria-label={label}
+      title={label}
+      variant={compact ? "outline" : "ghost"}
+      size={compact ? "sm" : "icon-sm"}
+      {...props}
+    >
+      {children}
+      {compact && <span className="tool-label">{label}</span>}
+    </Button>
+  )
+}
+interface SectionProps {
+  title: string
+  actions?: ReactNode
+  children: ReactNode
+}
+function SectionHeading({ title, icon, actions }: Omit<SectionProps, "children"> & { icon?: ReactNode }) {
+  return (
+    <div className="catalog-heading">
+      <h2>{icon}<span className="truncate" title={title}>{title}</span></h2>
+      {actions && <div className="section-actions">{actions}</div>}
+    </div>
+  )
+}
+export function CatalogSection({ title, actions, children }: SectionProps) {
+  return (
+    <Card className="catalog-section">
+      <SectionHeading title={title} actions={actions} />
+      {children}
+    </Card>
+  )
+}
+export function GroupBar({
+  title,
+  open,
+  onOpenChange,
+  actions,
+  children,
+  icon,
+}: SectionProps & {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  icon?: ReactNode
+}) {
+  return (
+    <Collapsible open={open} onOpenChange={onOpenChange} asChild>
+      <Card className="catalog-section">
+        <SectionHeading
+          title={title}
+          icon={icon ?? <Rss />}
+          actions={
+            <>
+              {actions}
+              <CollapsibleTrigger asChild>
+                <Tool label={(open ? "Свернуть " : "Развернуть ") + title}>
+                  <ChevronRight className="section-chevron" />
+                </Tool>
+              </CollapsibleTrigger>
+            </>
+          }
+        />
+        <CollapsibleContent forceMount inert={!open}>
+          <div className="section-reveal">
+            <div className="section-clip">{children}</div>
+          </div>
+        </CollapsibleContent>
+      </Card>
+    </Collapsible>
+  )
+}
+export function RowName({
+  name,
+  detail,
+  selected,
+  disabled,
+  select,
+  icon,
+}: {
+  name: string
+  detail?: string
+  selected: boolean
+  disabled: boolean
+  select: () => void
+  icon: ReactNode
+}) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      className="catalog-name"
+      title={selected || disabled ? name : "Выбрать " + name}
+      aria-label={"Выбрать " + name}
+      aria-pressed={selected}
+      disabled={disabled}
+      onClick={select}
+    >
+      <ItemMedia variant="icon">{selected ? <CircleCheck /> : icon}</ItemMedia>
+      <ItemContent className="min-w-0">
+        <ItemTitle className="block w-full truncate">{name}</ItemTitle>
+        {detail && <ItemDescription className="block truncate">{detail}</ItemDescription>}
+      </ItemContent>
+    </Button>
+  )
+}

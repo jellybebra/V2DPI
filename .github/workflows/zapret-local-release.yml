@@ -60,7 +60,9 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -70,7 +72,9 @@ jobs:
           rustup default stable
           rustup target add "$BUILD_TARGET"
       - name: Install locked build dependencies
-        run: npm ci
+        run: |
+          npm ci
+          npm ci --prefix desktop
       - uses: actions/setup-go@v5
         with:
           go-version-file: dns/go.mod
@@ -99,7 +103,7 @@ jobs:
           codesign --verify --deep --strict "dist/$BUILD_TARGET/V2DPI.app"
           test "$(plutil -extract CFBundleShortVersionString raw "dist/$BUILD_TARGET/V2DPI.app/Contents/Info.plist")" = "$V2DPI_VERSION"
           test "$("dist/$BUILD_TARGET/V2DPI.app/Contents/MacOS/zapret-helper" --version)" = "$V2DPI_VERSION"
-          for binary in Contents/MacOS/v2dpi-update Contents/MacOS/zapret-helper Contents/Resources/network/xray Contents/Resources/network/sing-box Contents/Resources/network/cudy-dns; do
+          for binary in Contents/MacOS/v2dpi-desktop Contents/MacOS/v2dpi-update Contents/MacOS/zapret-helper Contents/Resources/network/xray Contents/Resources/network/sing-box Contents/Resources/network/cudy-dns; do
             arches="$(/usr/bin/lipo -archs "dist/$BUILD_TARGET/V2DPI.app/$binary")"
             [[ " $arches " == *" $BUILD_ARCH "* ]]
           done

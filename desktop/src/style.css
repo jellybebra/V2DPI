@@ -1,0 +1,166 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@custom-variant dark (&:is(.dark *));
+/* shadcn/ui Neutral registry colors */
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+}
+:root {
+  color-scheme: light;
+  --background: hsl(0 0% 100%);
+  --foreground: hsl(0 0% 3.9%);
+  --card: hsl(0 0% 100%);
+  --card-foreground: hsl(0 0% 3.9%);
+  --popover: hsl(0 0% 100%);
+  --popover-foreground: hsl(0 0% 3.9%);
+  --primary: hsl(0 0% 9%);
+  --primary-foreground: hsl(0 0% 98%);
+  --secondary: hsl(0 0% 96.1%);
+  --secondary-foreground: hsl(0 0% 9%);
+  --muted: hsl(0 0% 96.1%);
+  --muted-foreground: hsl(0 0% 45.1%);
+  --accent: hsl(0 0% 96.1%);
+  --accent-foreground: hsl(0 0% 9%);
+  --destructive: hsl(0 84.2% 60.2%);
+  --destructive-foreground: hsl(0 0% 98%);
+  --border: hsl(0 0% 89.8%);
+  --input: hsl(0 0% 89.8%);
+  --ring: hsl(0 0% 3.9%);
+}
+:root.dark {
+  color-scheme: dark;
+  --background: hsl(0 0% 3.9%);
+  --foreground: hsl(0 0% 98%);
+  --card: hsl(0 0% 3.9%);
+  --card-foreground: hsl(0 0% 98%);
+  --popover: hsl(0 0% 3.9%);
+  --popover-foreground: hsl(0 0% 98%);
+  --primary: hsl(0 0% 98%);
+  --primary-foreground: hsl(0 0% 9%);
+  --secondary: hsl(0 0% 14.9%);
+  --secondary-foreground: hsl(0 0% 98%);
+  --muted: hsl(0 0% 14.9%);
+  --muted-foreground: hsl(0 0% 63.9%);
+  --accent: hsl(0 0% 14.9%);
+  --accent-foreground: hsl(0 0% 98%);
+  --destructive: hsl(0 62.8% 30.6%);
+  --destructive-foreground: hsl(0 0% 98%);
+  --border: hsl(0 0% 14.9%);
+  --input: hsl(0 0% 14.9%);
+  --ring: hsl(0 0% 83.1%);
+}
+
+@layer base {
+  * { @apply border-border outline-ring/50; }
+  body { @apply bg-background text-foreground antialiased; font-family: "Inter Variable", system-ui, sans-serif; }
+  h1 { @apply text-2xl font-semibold tracking-tight; }
+  h2 { @apply text-base font-semibold; }
+}
+
+.management { @apply h-dvh min-w-[calc(41rem+1px)]; }
+.left-panel { @apply grid h-full min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] gap-0; }
+.tabs-bar { @apply border-b px-5 py-3; }
+.page { @apply min-h-0 min-w-0 space-y-4 overflow-auto p-5; container-type: inline-size; }
+.page-heading, .section-heading, .toolbar { @apply flex items-center gap-2; }
+.page-heading, .section-heading { @apply justify-between; }
+.section-heading { @apply mb-2; }
+.finder-title { @apply justify-start; }
+.nested { @apply ms-3 border-s ps-3; }
+.fine { @apply my-2 text-sm text-muted-foreground; }
+.fine:empty { display: none; }
+.error { @apply my-2 text-sm text-destructive; }
+body:has([role=dialog]) .page > .error { display: none; }
+.connection-panel { @apply flex h-full min-w-0 flex-col bg-muted/20 p-6; }
+.connection-panel[data-reordering] .power-area button:disabled,
+.connection-panel[data-reordering] [data-has-options]:disabled { opacity: 1; }
+.power-area { @apply grid flex-1 place-content-center; }
+.loading { @apply grid h-dvh place-content-center gap-3; }
+@container (max-width: 35rem) {
+  .toolbar > :not(:last-child) .tool-label { @apply sr-only; }
+}
+@container (max-width: 24rem) {
+  .toolbar .tool-label { @apply sr-only; }
+}
+
+/* Catalog surfaces keep the heading, entries and actions on one set of gutters. */
+.left-panel { @apply bg-muted/35; }
+.tabs-bar { @apply bg-background px-6 py-2; }
+.tabs-bar [role=tablist] { @apply gap-2; }
+.tabs-bar [role=tab] { @apply gap-2 px-3; }
+.tabs-bar [role=tab]:focus-visible { outline: none; box-shadow: none; border-color: transparent; }
+.tabs-bar [role=tab]:focus-visible::after { height: 4px; opacity: 1; background: currentColor; }
+@media (forced-colors: active) {
+  .tabs-bar [role=tab]:focus-visible::after { background: Highlight; forced-color-adjust: none; }
+}
+.page { @apply space-y-4 p-6; }
+.page-heading { @apply mb-5 min-h-9; }
+.catalog-section { @apply shrink-0 gap-0 overflow-hidden rounded-xl border bg-card py-0 shadow-xs; }
+.catalog-heading { @apply flex h-11 shrink-0 items-center justify-between gap-2 bg-muted/45 px-4; }
+.catalog-heading h2 { @apply flex min-w-0 items-center gap-2 text-sm font-semibold tracking-tight; }
+.catalog-heading h2 svg { @apply size-4 shrink-0; }
+.catalog-heading h2 svg, .section-actions { @apply text-muted-foreground; }
+.section-actions { @apply flex shrink-0 items-center gap-0.5; }
+.catalog-heading:has(+ :not([hidden])) { @apply border-b; }
+.catalog-heading:has(+ [data-state=closed]) { @apply border-b-transparent; }
+.section-reveal { display: grid; grid-template-rows: 1fr; }
+[data-state=closed] > .section-reveal { grid-template-rows: 0fr; }
+.section-clip { @apply flex min-h-0 flex-col justify-end overflow-hidden; }
+.section-clip > * { @apply shrink-0; }
+[aria-expanded=true] .section-chevron { transform: rotate(90deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .catalog-section[data-state=closed] { --section-motion: 160ms ease-in; }
+  .catalog-section[data-state=open] { --section-motion: 240ms ease-out; }
+  .section-reveal { transition: grid-template-rows var(--section-motion); }
+  .section-chevron { transition: transform var(--section-motion); }
+}
+.catalog-section .catalog-row { @apply min-h-14 flex-nowrap gap-2 rounded-none border-0 px-4 py-2; }
+.catalog-section .catalog-row + .catalog-row { @apply border-t; }
+.catalog-row[data-drop] { position: relative; }
+.catalog-row[data-drop]::after {
+  content: "";
+  @apply pointer-events-none absolute inset-x-2 z-10 h-0.5 rounded-full bg-primary;
+}
+.catalog-row[data-drop=before]::after { top: 0; }
+.catalog-row[data-drop=after]::after { bottom: 0; }
+.catalog-row .catalog-name { @apply h-auto min-w-0 flex-1 justify-start gap-3 p-0 text-left hover:bg-transparent; }
+.catalog-name:disabled { opacity:1; }
+.catalog-name [data-slot=item-media] { @apply m-0 size-8 translate-y-0 self-center rounded-lg border-0 bg-muted; }
+.catalog-name[aria-pressed=true] [data-slot=item-media] { @apply bg-primary text-primary-foreground; }
+.catalog-name [data-slot=item-content] { @apply gap-0.5; }
+.catalog-name [data-slot=item-description], .catalog-row small { @apply text-xs tabular-nums text-muted-foreground; }
+.catalog-row [data-slot=item-actions] { @apply gap-0.5 text-muted-foreground; }
+.finder-results { @apply px-4 py-3; }
+.fields { @apply grid gap-5 p-4; }
+.page-finder [data-slot=field-set] { @apply gap-4; }
+@container (max-width: 25rem) {
+  .catalog-heading, .catalog-section .catalog-row { @apply px-3; }
+}
+
+.management-dialog { @apply flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden rounded-xl p-0; }
+.management-dialog > form { @apply flex min-h-0 flex-col; }
+.management-dialog [data-slot=dialog-header] { @apply shrink-0 gap-2 px-6 pt-6 pr-14 pb-5 text-left; }
+.management-dialog [data-slot=dialog-title] { @apply leading-snug tracking-tight; }
+.management-dialog [data-slot=dialog-description] { @apply break-words; }
+.management-dialog .dialog-body { @apply grid min-h-0 gap-4 overflow-auto px-6 pb-6; }
+.management-dialog .dialog-body:empty { display: none; }
+.management-dialog [data-slot=dialog-footer] { @apply shrink-0 border-t bg-muted/35 px-6 py-3; }
+.compact-dialog { @apply sm:max-w-md; }
+.editor-dialog { @apply sm:max-w-3xl; }

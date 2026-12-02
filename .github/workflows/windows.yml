@@ -13,6 +13,7 @@ on:
   pull_request:
     paths:
       - 'windows/**'
+      - 'desktop/**'
       - 'profiles/**'
       - 'dns/**'
       - 'native/**'
@@ -30,7 +31,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-2022
-    timeout-minutes: 35
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,6 +40,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Install management UI dependencies
+        run: npm ci --prefix desktop
       - uses: actions/setup-go@v5
         with:
           go-version-file: dns/go.mod
@@ -67,8 +70,29 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: stable
           DOTNET_ROLL_FORWARD: Major
+      - name: Ensure WebView2 Runtime is available for the installed window
+        shell: pwsh
+        run: |
+          $runtime = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $keys = "HKLM:\SOFTWARE\WOW6432Node\$runtime", "HKCU:\SOFTWARE\$runtime"
+          $installed = $keys | ForEach-Object { Get-ItemPropertyValue $_ pv -ErrorAction SilentlyContinue } | Where-Object { $_ -and $_ -ne '0.0.0.0' }
+          if (!$installed) {
+            $setup = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup
+            $signature = Get-AuthenticodeSignature $setup
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw 'Invalid WebView2 installer signature' }
+            $install = Start-Process $setup '/silent /install' -Wait -PassThru
+            if ($install.ExitCode) { throw "WebView2 setup exited with $($install.ExitCode)" }
+          }
       - name: Verify clean installation and upgrades from 0.1.10 and 0.1.12
         run: ./windows/test-worker-install.ps1
+      - name: Save management window screenshots
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v2dpi-windows-management
+          path: dist/windows/screenshots/*.png
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: zapret-local-release-windows-x64

@@ -23,7 +23,7 @@ for (const file of ['utunws', ...payloads, ...lists]) {
 writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
 run('/usr/bin/codesign', ['--force', '--sign', '-', app]);
 run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app]);
-for (const binary of ['Contents/MacOS/zapret-local', 'Contents/MacOS/zapret-helper', 'Contents/MacOS/v2dpi-update', 'Contents/Resources/engine/utunws', ...['sing-box','xray','cudy-dns','system-dns'].map(name=>'Contents/Resources/network/'+name)]) {
+for (const binary of ['Contents/MacOS/zapret-local', 'Contents/MacOS/v2dpi-desktop', 'Contents/MacOS/zapret-helper', 'Contents/MacOS/v2dpi-update', 'Contents/Resources/engine/utunws', ...['sing-box','xray','cudy-dns','system-dns'].map(name=>'Contents/Resources/network/'+name)]) {
   const arches = output('/usr/bin/lipo', ['-archs', join(app, binary)]);
   if (target === 'universal-apple-darwin' && (!arches.includes('arm64') || !arches.includes('x86_64'))) {
     throw new Error(`Universal bundle contains a single-architecture binary: ${binary}`);
