@@ -470,10 +470,10 @@ pub fn autostart() -> Result<bool, String> {
         if err != ERROR_SUCCESS {
             return Err(io::Error::from_raw_os_error(err as i32).to_string());
         }
-        if size as usize != expected.len() * 2 {
+        if size == 0 || size > 65536 {
             return Ok(false);
         }
-        let mut actual = vec![0u16; expected.len()];
+        let mut actual = vec![0u16; size as usize / 2];
         let err = RegGetValueW(
             HKEY_CURRENT_USER,
             key.as_ptr(),
@@ -489,8 +489,33 @@ pub fn autostart() -> Result<bool, String> {
         if err != ERROR_SUCCESS {
             return Err(io::Error::from_raw_os_error(err as i32).to_string());
         }
-        Ok(actual == expected)
+        actual.truncate(size as usize / 2);
+        if actual == expected {
+            return Ok(true);
+        }
+        // A direct MSI install can follow a portable client whose download timed out.
+        let command = String::from_utf16_lossy(&actual);
+        if is_portable_autostart(&command) && crate::machine::worker_for_client().is_ok() {
+            set_autostart(true)?;
+            return Ok(true);
+        }
+        Ok(false)
     }
+}
+
+fn is_portable_autostart(command: &str) -> bool {
+    let Some(path) = command
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix("\" --background\0"))
+    else {
+        return false;
+    };
+    let path = std::path::Path::new(path);
+    path.is_absolute()
+        && path
+            .file_name()
+            .is_some_and(|s| s.eq_ignore_ascii_case("V2DPI.exe"))
+        && path.with_file_name("update-files.json").is_file()
 }
 
 pub fn set_autostart(enabled: bool) -> Result<(), String> {

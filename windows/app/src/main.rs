@@ -9,6 +9,8 @@ mod model;
 #[cfg(windows)]
 mod settings;
 #[cfg(windows)]
+mod setup;
+#[cfg(windows)]
 mod ui;
 #[cfg(windows)]
 mod update;
@@ -37,7 +39,7 @@ fn main() {
             .unwrap_or(2);
         std::process::exit(code);
     }
-    // Probes and profile checks run binaries next to the portable client. They
+    // Probes and profile checks run binaries next to the installed client. They
     // must use the same unprivileged identity as the GUI, including when a user
     // starts V2DPI from an administrator's shell.
     if !matches!(machine::elevated(), Ok(false)) {

@@ -8,6 +8,10 @@ license.workspace = true
 name = "V2DPI"
 path = "src/main.rs"
 
+[[bin]]
+name = "v2dpi-migrate"
+path = "src/migrate.rs"
+
 [target.'cfg(windows)'.dependencies]
 v2dpi-finder = { path = "../../crates/v2dpi-finder" }
 v2dpi-update = { path = "../../crates/v2dpi-update" }
@@ -18,7 +22,6 @@ egui-probe = { version = "0.10", default-features = false }
 rfd = { version = "0.15.4", default-features = false }
 raw-window-handle = "0.6"
 arboard = { version = "3", default-features = false }
-command-group = "5.0.1"
 sha2 = "0.10"
 serde.workspace = true
 serde_json.workspace = true

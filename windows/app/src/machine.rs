@@ -13,7 +13,7 @@ use windows_sys::Win32::{
     UI::Shell::{FOLDERID_ProgramFilesX64, SHGetKnownFolderPath},
 };
 
-const WORKER_NAME: &str = "V2DPI-worker.exe";
+const WORKER_NAME: &str = "V2DPI.exe";
 
 pub fn elevated() -> io::Result<bool> {
     use std::{
@@ -44,13 +44,6 @@ pub fn elevated() -> io::Result<bool> {
         }
         Ok(info.TokenIsElevated != 0)
     }
-}
-
-pub fn install_notice() -> String {
-    format!(
-        "Установите сетевой компонент V2DPI {} для этой сборки и повторите подключение.",
-        crate::update::VERSION
-    )
 }
 
 fn program_files() -> io::Result<PathBuf> {
@@ -104,10 +97,13 @@ pub fn matches_build(image: &Path, installed: &Path) -> io::Result<bool> {
 }
 
 pub fn worker_for_client() -> Result<PathBuf, String> {
-    let worker = installed_worker().map_err(|_| install_notice())?;
+    let worker =
+        installed_worker().map_err(|e| format!("Не удалось открыть установленный V2DPI. {e}"))?;
     let client = env::current_exe().map_err(|e| e.to_string())?;
-    if !matches_build(&client, &worker).map_err(|e| e.to_string())? {
-        return Err(install_notice());
+    if client.canonicalize().map_err(|e| e.to_string())?
+        != worker.canonicalize().map_err(|e| e.to_string())?
+    {
+        return Err("Откройте установленный V2DPI из меню «Пуск».".into());
     }
     Ok(worker)
 }
@@ -119,7 +115,7 @@ mod tests {
     #[test]
     fn matching_build_requires_identical_contents() {
         let dir = tempfile::tempdir().unwrap();
-        let a = dir.path().join("V2DPI.exe");
+        let a = dir.path().join("client.exe");
         let b = dir.path().join(WORKER_NAME);
         fs::write(&a, b"original").unwrap();
         fs::copy(&a, &b).unwrap();
