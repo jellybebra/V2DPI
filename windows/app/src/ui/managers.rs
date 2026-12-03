@@ -429,12 +429,7 @@ impl Desktop {
                 if ui
                     .add_enabled(
                         count >= 2 && !self.model.show_busy(),
-                        toolbar_button(
-                            Icon::Priority,
-                            "Порядок автопереключения",
-                            compact,
-                            None,
-                        ),
+                        toolbar_button(Icon::Priority, "Порядок автопереключения", compact, None),
                     )
                     .clicked()
                 {
