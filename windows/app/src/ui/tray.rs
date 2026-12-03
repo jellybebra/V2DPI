@@ -356,7 +356,7 @@ const MESSAGE: u32 = WM_APP + 185;
 fn reopen_message() -> u32 {
     unsafe { RegisterWindowMessageW(wide("V2DPI.Windows.OpenPanel").as_ptr()) }
 }
-pub fn singleton() -> Result<Option<OwnedHandle>, String> {
+pub fn singleton(background: bool) -> Result<Option<OwnedHandle>, String> {
     unsafe {
         let handle = CreateMutexW(null(), 0, wide(r"Local\V2DPI.Windows.Desktop").as_ptr());
         if handle.is_null() {
@@ -365,7 +365,9 @@ pub fn singleton() -> Result<Option<OwnedHandle>, String> {
         let existing = GetLastError() == ERROR_ALREADY_EXISTS;
         let guard = OwnedHandle::from_raw_handle(handle);
         if existing {
-            PostMessageW(HWND_BROADCAST, reopen_message(), 0, 0);
+            if !background {
+                PostMessageW(HWND_BROADCAST, reopen_message(), 0, 0);
+            }
             return Ok(None);
         }
         Ok(Some(guard))
@@ -458,7 +460,10 @@ unsafe extern "system" fn procedure(
         icon(hwnd, NIM_MODIFY);
     }
     if msg == state.reopen {
-        PostMessageW(hwnd, OPEN_MENU, 0, 0);
+        if state.tracking_menu.get() {
+            EndMenu();
+        }
+        send(Event::Select(Choice::Manage));
         return 0;
     }
     if msg == WM_QUERYENDSESSION {
@@ -493,11 +498,6 @@ impl Tray {
             events,
             callback_state: state,
         })
-    }
-    pub fn open_menu(&self) {
-        unsafe {
-            PostMessageW(self.hwnd, OPEN_MENU, 0, 0);
-        }
     }
     pub fn wake_for_exit(&self) {
         unsafe {

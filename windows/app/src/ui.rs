@@ -50,7 +50,7 @@ fn with_ui(action: impl FnOnce(&mut Desktop)) {
 struct WindowsApp(Rc<RefCell<Desktop>>);
 
 pub fn run(background: bool) -> Result<(), String> {
-    let Some(_singleton) = tray::singleton()? else {
+    let Some(_singleton) = tray::singleton(background)? else {
         return Ok(());
     };
     let model = Model::load()?;
@@ -83,7 +83,7 @@ pub fn run(background: bool) -> Result<(), String> {
             };
             let tray = Tray::new(raw.hwnd.get() as HWND, cc.egui_ctx.clone())?;
             cc.egui_ctx.set_embed_viewports(false);
-            let app = Rc::new(RefCell::new(Desktop::new(model, tray, background)));
+            let app = Rc::new(RefCell::new(Desktop::new(model, tray)));
             ACTIVE.with_borrow_mut(|slot| *slot = Rc::downgrade(&app));
             Ok(Box::new(WindowsApp(app)))
         }),
@@ -150,11 +150,10 @@ struct Desktop {
     priority_draft: Option<Vec<PriorityServer>>,
     error: Option<(Manager, String)>,
     resumed: bool,
-    background: bool,
     exiting: bool,
 }
 impl Desktop {
-    fn new(model: Model, tray: Tray, background: bool) -> Self {
+    fn new(model: Model, tray: Tray) -> Self {
         let port = model.settings.port.to_string();
         let autostart = model.autostart();
         Self {
@@ -173,7 +172,6 @@ impl Desktop {
             priority_draft: None,
             error: None,
             resumed: false,
-            background,
             exiting: false,
         }
     }
@@ -329,8 +327,6 @@ impl Desktop {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             if !self.model.settings.hide_on_startup {
                 self.open(ctx, Some(Manager::Servers));
-            } else if !self.background {
-                self.tray.open_menu();
             }
         }
         self.poll(ctx);

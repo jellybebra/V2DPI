@@ -93,7 +93,7 @@ fn main() {
         .find(|pair| pair[0] == "--page" && management_page(&pair[1]))
         .map_or_else(|| "servers".into(), |pair| pair[1].clone());
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .on_window_event(move |window, event| {
             #[cfg(target_os = "macos")]
             if native && window.label() == "main" {
@@ -112,8 +112,6 @@ fn main() {
         })
         .setup(move |app| {
             if native {
-                #[cfg(target_os = "macos")]
-                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
                 NativeBridge::listen(app.handle().clone());
             }
             if let Some(window) = app.get_webview_window("main") {
@@ -134,6 +132,17 @@ fn main() {
             connection_report,
             export_connection_report
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("Не удалось открыть окно V2DPI");
+
+    // Switching to accessory mode after the window opens can send it behind other apps.
+    #[cfg(target_os = "macos")]
+    let app = {
+        let mut app = app;
+        if native {
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        }
+        app
+    };
+    app.run(|_, _| {});
 }
