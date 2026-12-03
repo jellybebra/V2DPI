@@ -3,7 +3,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./component
 import { ItemContent, ItemDescription, ItemMedia, ItemTitle } from "./components/ui/item"
 import { Card } from "./components/ui/card"
 import type { ComponentProps } from "react"
-import { ChevronRight, Rss } from "lucide-react"
+import { ChevronRight, CircleCheck, Rss } from "lucide-react"
 import type { ReactNode } from "react"
 
 type ToolProps = ComponentProps<typeof Button> & {
@@ -111,7 +111,7 @@ export function RowName({
       disabled={disabled}
       onClick={select}
     >
-      <ItemMedia variant="icon">{icon}</ItemMedia>
+      <ItemMedia variant="icon">{selected ? <CircleCheck /> : icon}</ItemMedia>
       <ItemContent className="min-w-0">
         <ItemTitle className="block w-full truncate">{name}</ItemTitle>
         {detail && <ItemDescription className="block truncate">{detail}</ItemDescription>}
