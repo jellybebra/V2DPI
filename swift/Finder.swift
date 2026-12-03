@@ -222,6 +222,9 @@ struct FinderGroup: View {
                         if finder.running { ProgressView().controlSize(.mini) }
                         Text(finder.report.phase.isEmpty ? "Нет результатов поиска" : finder.report.phase)
                     }
+                    if finder.report.candidates > 0 {
+                        Text("Проверено \(finder.report.tested) из \(finder.report.candidates)").monospacedDigit()
+                    }
                     if !finder.report.lastFailure.isEmpty { Text(finder.report.lastFailure) }
                     if finder.report.sourcesFailed > 0 { Text("Недоступных или пустых источников: \(finder.report.sourcesFailed)") }
                 }.font(.callout).foregroundStyle(.secondary).padding(.vertical, 9).catalogRow(nested: true)

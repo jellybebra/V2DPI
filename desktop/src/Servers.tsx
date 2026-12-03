@@ -32,7 +32,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "./components/ui/dropdown-menu"
-import { CatalogSection, GroupBar, RowName, Tool } from "./Controls"
+import { GroupBar, RowName, Tool } from "./Controls"
 import { SortableList } from "./SortableList"
 import { FinderResults } from "./Finder"
 import type { ScreenProps, Server } from "./types"
@@ -83,6 +83,14 @@ export function Servers(props: Props) {
     )
   const manual = s.servers.filter((x) => !x.group && !x.groupId)
   const byId = new Map(s.servers.map((x) => [x.id, x]))
+  function setGroupOpen(id: string, open: boolean) {
+    setCollapsed(previous => {
+      const next = new Set(previous)
+      if (open) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
   function open(next: Form) {
     clearError()
     setName(next.type === "edit" ? next.item.name : "")
@@ -204,8 +212,22 @@ export function Servers(props: Props) {
           </Button>
         </div>
       </header>
-      {manual.length > 0 && (
-        <CatalogSection title="Мои серверы">
+      <GroupBar
+        title="Мои серверы"
+        icon={<ServerIcon />}
+        open={!collapsed.has("")}
+        onOpenChange={open => setGroupOpen("", open)}
+        actions={
+          <Tool
+            label="Проверить мои серверы"
+            disabled={locked || s.checking || !manual.length}
+            onClick={() => act({ type: "checkGroup", id: "" })}
+          >
+            {manual.some(item => item.probe === "checking") ? <Spinner /> : <Activity />}
+          </Tool>
+        }
+      >
+        {manual.length > 0 ? (
           <SortableList
             items={manual}
             label="Ручные серверы"
@@ -215,21 +237,16 @@ export function Servers(props: Props) {
           >
             {(x) => row(x)}
           </SortableList>
-        </CatalogSection>
-      )}
+        ) : (
+          <FieldDescription className="px-4 py-3">Пока нет добавленных серверов</FieldDescription>
+        )}
+      </GroupBar>
       {groups.map((g) => (
         <GroupBar
           key={g.id}
           title={g.name}
           open={!collapsed.has(g.id)}
-          onOpenChange={(open) =>
-            setCollapsed((previous) => {
-              const next = new Set(previous)
-              if (open) next.delete(g.id)
-              else next.add(g.id)
-              return next
-            })
-          }
+          onOpenChange={open => setGroupOpen(g.id, open)}
           actions={
             <>
               <Tool

@@ -1,8 +1,8 @@
 import type { Action, FinderOptions, Snapshot } from "./types"
 
 const cities = [
-  ["Амстердам", "ams", "Нидерланды", 32], ["Хельсинки", "hel", "Финляндия", 24],
-  ["Франкфурт", "fra", "Германия", 46], ["Стокгольм", "sto", "Швеция", 38],
+  ["🇳🇱 Амстердам", "ams", "Нидерланды", 32], ["🇫🇮 Хельсинки", "hel", "Финляндия", 24],
+  ["🇩🇪 Франкфурт", "fra", "Германия", 46], ["🇸🇪 Стокгольм", "sto", "Швеция", 38],
 ] as const
 const previewRelease = "0.1.1"
 
@@ -81,7 +81,11 @@ export function previewAction(current: Snapshot, action: Action): Snapshot {
       break
     }
     case "setPriority": s.priority=action.ids;break
-    case "checkGroup": s.notice="Показаны тестовые значения задержки"; break
+    case "checkGroup":
+      s.servers.forEach((server, i) => {
+        if ((server.groupId ?? server.group ?? "") === action.id) server.latency = 28 + i * 7
+      })
+      break
     case "refreshGroup":
       s.refreshingGroup = null
       s.refreshedUntil = { ...s.refreshedUntil, [action.id]: Date.now() + 2000 }
@@ -174,7 +178,7 @@ export function previewAction(current: Snapshot, action: Action): Snapshot {
       break
     }
     case "startFinder":
-      s.finder = { running: true, phase: "Тестовый поиск", tested: 0, candidates: 4, found: 0 }
+      s.finder = { running: true, phase: "Проверка · Тестовый сервер 1", tested: 0, candidates: 4, found: 0 }
       break
     case "stopFinder": s.finder.running = false; s.finder.phase = "Остановлен"; break
     case "openNative": throw Error("Системное окно доступно при запуске из меню V2DPI")

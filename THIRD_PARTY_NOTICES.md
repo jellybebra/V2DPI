@@ -196,6 +196,8 @@ The distribution includes sing-box 1.14.3 and Xray-core 26.11.9. Their upstream 
 
 ## Country flags
 
+The Windows management window uses the bundled Twemoji Country Flags font from [country-flag-emoji-polyfill 0.1.10](https://github.com/talkjs/country-flag-emoji-polyfill). The flag artwork is by Twitter and other contributors, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The distribution includes the package’s font and artwork notices.
+
 The Windows client includes a raster atlas built from the 4:3 artwork in [flag-icons 7.5.0](https://github.com/lipis/flag-icons/tree/v7.5.0).
 
 The MIT License (MIT)

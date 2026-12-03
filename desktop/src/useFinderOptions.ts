@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { previewFinderOptions } from "./preview"
 import type { Act, FinderOptions } from "./types"
 
-export function useFinderOptions(active: boolean, preview: boolean, locked: boolean, act: Act) {
+export function useFinderOptions(ready: boolean, active: boolean, preview: boolean, locked: boolean, act: Act) {
   const [draft, setDraft] = useState<FinderOptions | null>(null)
   const [saved, setSaved] = useState<FinderOptions | null>(null)
   const [failed, setFailed] = useState<FinderOptions | null>(null)
@@ -13,13 +13,7 @@ export function useFinderOptions(active: boolean, preview: boolean, locked: bool
   const dirty = draft !== saved
 
   useEffect(() => {
-    if (!active && !dirty) {
-      setDraft(null)
-      setSaved(null)
-      setLoadError("")
-      return
-    }
-    if (!active || draft || loadError) return
+    if (!ready || draft || loadError) return
     let cancelled = false
     const load = preview ? Promise.resolve(previewFinderOptions()) : invoke<FinderOptions>("finder_options")
     load.then(options => {
@@ -31,7 +25,7 @@ export function useFinderOptions(active: boolean, preview: boolean, locked: bool
       if (!cancelled) setLoadError(String(error))
     })
     return () => { cancelled = true }
-  }, [active, preview, draft, dirty, loadError])
+  }, [ready, preview, draft, loadError])
 
   const persist = useEffectEvent(async (options: FinderOptions) => {
     setSaving(true)

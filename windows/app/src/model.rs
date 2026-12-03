@@ -366,7 +366,7 @@ impl Model {
             .and_then(|p| p["fastRetry"].as_bool())
             .unwrap_or(false)
     }
-    pub fn check_servers(&mut self, subscription: Option<&str>) {
+    pub fn check_servers(&mut self, includes: impl Fn(&Server) -> bool) {
         if self.busy || self.checking {
             return;
         }
@@ -374,7 +374,7 @@ impl Model {
             self.settings
                 .servers
                 .iter()
-                .filter(|s| subscription.is_none() || s.subscription.as_deref() == subscription)
+                .filter(|s| includes(s))
                 .map(|s| s.uri.clone()),
             self.fast_retry(),
         );

@@ -375,31 +375,27 @@ impl Finder {
     }
     fn results(&mut self, ui: &mut Ui, model: &mut Model) {
         let r = &self.report;
-        if r.servers.is_empty() {
-            ui.add_space(6.);
-            ui.vertical(|ui| {
-                if self.job.is_some() {
-                    ui.spinner();
-                }
-                ui.weak(if r.phase.is_empty() {
-                    "Нет результатов поиска"
-                } else {
-                    &r.phase
-                });
-                if !r.last_failure.is_empty() {
-                    ui.small(&r.last_failure);
-                }
-                if r.sources_failed > 0 {
-                    ui.small(format!(
-                        "Недоступных или пустых источников: {}",
-                        r.sources_failed
-                    ));
-                }
-            });
-            return;
+        if self.job.is_some() {
+            ui.spinner();
         }
         if !r.phase.is_empty() {
-            ui.weak(&r.phase);
+            super::flags::status_label(ui, &r.phase, TextStyle::Body);
+        } else if r.servers.is_empty() {
+            ui.weak("Нет результатов поиска");
+        }
+        if r.candidates > 0 {
+            ui.small(format!("Проверено {} из {}", r.tested, r.candidates));
+        }
+        if r.servers.is_empty() {
+            if !r.last_failure.is_empty() {
+                super::flags::status_label(ui, &r.last_failure, TextStyle::Small);
+            }
+            if r.sources_failed > 0 {
+                ui.small(format!(
+                    "Недоступных или пустых источников: {}",
+                    r.sources_failed
+                ));
+            }
         }
         for server in &r.servers {
             ui.horizontal(|ui| {

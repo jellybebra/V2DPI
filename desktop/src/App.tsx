@@ -33,7 +33,8 @@ export default function App() {
     onlySaveAfterUserInteractions: true,
   })
   const finderOptions = useFinderOptions(
-    page === "finder" && !!snapshot,
+    !!snapshot,
+    page === "finder",
     mode === "preview",
     pending || !!snapshot?.busy,
     act

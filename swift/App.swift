@@ -593,11 +593,11 @@ private struct GeneralSettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Picker("Тема", selection: $appearance.theme) {
                 ForEach(AppTheme.allCases, id: \.self) { Text($0.title).tag($0) }
-            }.pickerStyle(.segmented)
+            }.pickerStyle(.segmented).frame(minHeight: 32)
             Toggle("Скрывать окно при запуске", isOn: $appearance.hideOnStartup)
-                .toggleStyle(.switch).controlSize(.small)
+                .toggleStyle(.switch).controlSize(.small).frame(minHeight: 32)
             Toggle("Показывать V2DPI в Dock", isOn: $appearance.showInDock)
-                .toggleStyle(.switch).controlSize(.small)
+                .toggleStyle(.switch).controlSize(.small).frame(minHeight: 32)
             Divider()
             HStack {
                 Text("Автозапуск")
@@ -607,7 +607,7 @@ private struct GeneralSettingsView: View {
                     set: { value in setAutostart(value) }
                 )).labelsHidden().toggleStyle(.switch).controlSize(.small)
                     .help("Запускать V2DPI автоматически при входе в macOS.")
-            }
+            }.frame(minHeight: 32)
             if loginStatus == .requiresApproval {
                 Button("Разрешить автозапуск в macOS…") { SMAppService.openSystemSettingsLoginItems() }
                     .font(.caption)
@@ -637,7 +637,7 @@ private struct GeneralSettingsView: View {
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(
                     editingPort ? palette.accent : palette.ink.opacity(0.18)).allowsHitTesting(false))
                 .disabled(model.working)
-            }
+            }.frame(minHeight: 32)
             if let message = portError ?? error ?? model.state.error {
                 Text(message).foregroundStyle(.red).font(.caption).fixedSize(horizontal: false, vertical: true)
             }

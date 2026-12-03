@@ -114,7 +114,7 @@ struct ProfileManager: View {
             HStack {
                 Text("Профили").font(.system(size: 25, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button("Добавить профиль", systemImage: "plus") { importing = NativeProfileImport() }.disabled(model.busy)
+                Button("Добавить", systemImage: "plus") { importing = NativeProfileImport() }.disabled(model.busy)
             }
             List {
                 Text("Рекомендуемые").font(.headline).catalogRow()

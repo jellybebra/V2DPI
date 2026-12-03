@@ -486,7 +486,7 @@ impl Desktop {
             }
             SaveFinderOptions { options } => self.finder.save_options(&mut self.model, options)?,
             Toggle => self.model.toggle(hwnd),
-            Check => self.model.check_servers(None),
+            Check => self.model.check_servers(|_| true),
             SelectServer { id } => self.model.choose_server(self.server_index(&id)?, hwnd),
             SelectProfile { id } => {
                 if !self
@@ -564,12 +564,16 @@ impl Desktop {
                     .reorder_servers(group.as_deref(), &self.server_order(&ids)?)?;
             }
             SetPriority { ids } => self.model.set_priority(&self.server_order(&ids)?)?,
+            CheckGroup { id } if id.is_empty() => {
+                self.model.check_servers(|s| s.subscription.is_none())
+            }
             RefreshGroup { ref id } | CheckGroup { ref id } => {
                 let url = self.subscription(id)?;
                 if matches!(action, RefreshGroup { .. }) {
                     self.model.import_subscription(&url)?;
                 } else {
-                    self.model.check_servers(Some(&url));
+                    self.model
+                        .check_servers(|s| s.subscription.as_ref() == Some(&url));
                 }
             }
             CheckUpdate => self.updater.check(),

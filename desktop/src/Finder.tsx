@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { ChevronLeft, Copy, Radar, Play, SlidersHorizontal, Square } from "lucide-react"
 import { Button } from "./components/ui/button"
+import { Spinner } from "./components/ui/spinner"
 import { Switch } from "./components/ui/switch"
 import { Input } from "./components/ui/input"
 import { Field, FieldDescription, FieldLabel, FieldSet } from "./components/ui/field"
@@ -30,7 +31,7 @@ export function FinderResults({
   return (
     <GroupBar
       title="Бесплатные серверы"
-      icon={<Radar />}
+      icon={f.running ? <Spinner aria-label="Идёт поиск" /> : <Radar />}
       open={open}
       onOpenChange={setOpen}
       actions={
@@ -53,7 +54,20 @@ export function FinderResults({
     >
       <div className="finder-results">
         {(f.phase || !f.results?.length) && (
-          <FieldDescription>{f.phase || "Нет результатов поиска"}</FieldDescription>
+          <FieldDescription className="wrap-anywhere">{f.phase || "Нет результатов поиска"}</FieldDescription>
+        )}
+        {f.candidates > 0 && (
+          <div className="mt-1 grid gap-1">
+            <FieldDescription className="tabular-nums">Проверено {f.tested} из {f.candidates}</FieldDescription>
+            {f.running && f.tested < f.candidates && (
+              <progress
+                className="finder-progress"
+                aria-label="Проверено серверов"
+                max={f.candidates}
+                value={f.tested}
+              />
+            )}
+          </div>
         )}
         {!!f.results?.length && (
           <ItemGroup>
@@ -117,6 +131,7 @@ export function FinderSettings({
         </div>
       )}
       {s.finder.running && <FieldDescription>Остановите поиск, чтобы изменить настройки.</FieldDescription>}
+      {!opts && !preferences.loadError && <Spinner aria-label="Загрузка параметров поиска" />}
       {opts && (
         <FieldSet disabled={locked || s.finder.running} onBlur={preferences.flush}>
           <CatalogSection title="Источники">

@@ -7,6 +7,7 @@ struct ServerManager: View {
     @ObservedObject var model: ProxyModel
     @ObservedObject var finder: FinderModel
     let openSearchSettings: () -> Void
+    @State private var manualExpanded = true
     @State private var collapsedSources = Set<String>()
     @ObservedObject private var probes: ServerProbes
 
@@ -49,7 +50,14 @@ struct ServerManager: View {
             }
             List {
                 let groups = self.groups
-                if let manual = groups[nil] { serverRows(manual, source: nil) }
+                let manual = groups[nil] ?? []
+                ServerGroupHeader(title: "Мои серверы", expanded: manualExpanded) { manualExpanded.toggle() } actions: {
+                    checkButton(manual, label: "Проверить мои серверы")
+                }.catalogRow()
+                if manualExpanded {
+                    if manual.isEmpty { Text("Пока нет добавленных серверов").foregroundStyle(.secondary).catalogRow(nested: true) }
+                    else { serverRows(manual, source: nil) }
+                }
                 ForEach(groups.keys.compactMap { $0 }.sorted(), id: \.self) { source in
                     let servers = groups[source] ?? []
                     let expanded = !collapsedSources.contains(source)
@@ -59,10 +67,7 @@ struct ServerManager: View {
                     ServerGroupHeader(title: URL(string: source)?.host ?? "Подписка", expanded: expanded) {
                         if expanded { collapsedSources.insert(source) } else { collapsedSources.remove(source) }
                     } actions: {
-                        Button { probes.checkAll(servers) } label: {
-                            Image(systemName: "waveform.path.ecg").frame(width: 26, height: 26)
-                        }.accessibilityLabel("Проверить серверы подписки").help("Проверить серверы подписки")
-                            .disabled(servers.contains { probes.results[$0.id] == .checking })
+                        checkButton(servers, label: "Проверить серверы подписки")
                         Button { perform { try await model.importSubscription(source) } } label: {
                             Group {
                                 if refreshing { ProgressView().controlSize(.small) }
@@ -154,6 +159,13 @@ struct ServerManager: View {
         let source: String?
         let server: ProxyServer
         var id: ID { ID(source: source, serverID: server.id) }
+    }
+
+    private func checkButton(_ servers: [ProxyServer], label: String) -> some View {
+        Button { probes.checkAll(servers) } label: {
+            Image(systemName: "waveform.path.ecg").frame(width: 26, height: 26)
+        }.accessibilityLabel(label).help(label)
+            .disabled(servers.isEmpty || servers.contains { probes.results[$0.id] == .checking })
     }
 
     private func serverRows(_ group: [ProxyServer], source: String?) -> some View {

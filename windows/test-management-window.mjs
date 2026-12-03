@@ -22,7 +22,7 @@ async function run(scale) {
   const state = {
     servers: [
       { id: 'one', name: 'Тестовый сервер', address: 'example.com:443', latency: 42 },
-      { id: 'two', name: 'Запасной сервер', address: '192.0.2.18:443' },
+      { id: 'two', name: '🇩🇪 Запасной сервер DE', address: '192.0.2.18:443' },
     ],
     profiles: [
       { id: 'recommended', name: 'Рекомендуемый профиль', recommended: true },
@@ -93,6 +93,22 @@ async function run(scale) {
     const changed = Date.now() + 5000;
     while (state.selectedServer !== 'two' && Date.now() < changed) await delay(50);
     assert.equal(state.selectedServer, 'two', 'Window should send the selected server to the tray');
+    await page.locator('.connection-panel [role=combobox]').first().getByText(state.servers[1].name, { exact: true }).waitFor();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const cdp = await ctx.newCDPSession(page);
+    await cdp.send('DOM.enable');
+    await cdp.send('CSS.enable');
+    const { root } = await cdp.send('DOM.getDocument');
+    for (const selector of [
+      'button[aria-label="Выбрать 🇩🇪 Запасной сервер DE"] [data-slot=item-title]',
+      '.connection-panel [role=combobox] [data-slot=select-value]',
+    ]) {
+      const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector });
+      const { fonts } = await cdp.send('CSS.getPlatformFontsForNode', { nodeId });
+      assert.ok(fonts.some(f => f.isCustomFont && f.postScriptName === 'TwemojiMozilla' && f.glyphCount === 1),
+        'WebView2 should render the regional-indicator pair as one bundled flag glyph');
+    }
+    await cdp.detach();
     const pages = { servers: 'Серверы', profiles: 'Профили', settings: 'Настройки', finder: 'Параметры поиска' };
     for (const [route, title] of Object.entries(pages)) {
       // This also checks the tray-to-window navigation protocol for a running instance.

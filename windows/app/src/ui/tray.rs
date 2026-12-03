@@ -55,18 +55,6 @@ impl MenuHandle {
             Ok(())
         }
     }
-
-    fn submenu(&self, title: &str, enabled: bool) -> io::Result<HMENU> {
-        let child = Self::new()?;
-        let handle = child.0;
-        self.append(
-            MF_POPUP | if enabled { 0 } else { MF_GRAYED },
-            handle as usize,
-            title,
-        )?;
-        std::mem::forget(child); // DestroyMenu on the parent now owns the submenu.
-        Ok(handle)
-    }
 }
 
 impl Drop for MenuHandle {
@@ -173,9 +161,7 @@ impl TrayMenu {
         let name = settings
             .current_profile()
             .map_or("Выбрать профиль", |p| &p.name);
-        let sub = menu
-            .root
-            .submenu(&format!("Профиль: {name}"), ready && !profiles.is_empty())?;
+        let sub = menu.submenu(&format!("Профиль: {name}"), ready && !profiles.is_empty())?;
         for (key, name) in profiles {
             let checked = key == settings.profile;
             menu.command(sub, &name, Choice::Profile(key), true, checked)?;
@@ -187,7 +173,7 @@ impl TrayMenu {
         } else {
             current.map_or("Нет серверов", |s| s.name.as_str())
         };
-        let sub = menu.root.submenu(
+        let sub = menu.submenu(
             &format!("Сервер: {name}"),
             ready && !settings.servers.is_empty(),
         )?;
@@ -199,10 +185,15 @@ impl TrayMenu {
             automatic,
         )?;
         if automatic {
-            let status = wide(app.reserve_status());
-            if unsafe { AppendMenuW(sub, MF_GRAYED, 0, status.as_ptr()) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
+            menu.named_item(
+                sub,
+                &app.reserve_status(),
+                MENUITEMINFOW {
+                    fMask: MIIM_STATE,
+                    fState: MFS_GRAYED,
+                    ..Default::default()
+                },
+            )?;
         }
         for (i, server) in settings.servers.iter().enumerate() {
             let title = match model.probe(i) {
@@ -241,6 +232,23 @@ impl TrayMenu {
         Ok(menu)
     }
 
+    fn submenu(&mut self, title: &str, enabled: bool) -> io::Result<HMENU> {
+        let child = MenuHandle::new()?;
+        let handle = child.0;
+        self.named_item(
+            self.root.0,
+            title,
+            MENUITEMINFOW {
+                fMask: MIIM_SUBMENU | MIIM_STATE,
+                hSubMenu: handle,
+                fState: if enabled { MFS_ENABLED } else { MFS_GRAYED },
+                ..Default::default()
+            },
+        )?;
+        std::mem::forget(child); // The parent menu now owns the submenu.
+        Ok(handle)
+    }
+
     fn command(
         &mut self,
         parent: HMENU,
@@ -249,6 +257,22 @@ impl TrayMenu {
         enabled: bool,
         checked: bool,
     ) -> io::Result<()> {
+        self.named_item(
+            parent,
+            name,
+            MENUITEMINFOW {
+                fMask: MIIM_ID | MIIM_STATE,
+                wID: (self.commands.len() + 1) as u32,
+                fState: (if enabled { MFS_ENABLED } else { MFS_GRAYED })
+                    | (if checked { MFS_CHECKED } else { MFS_UNCHECKED }),
+                ..Default::default()
+            },
+        )?;
+        self.commands.push(choice);
+        Ok(())
+    }
+
+    fn named_item(&mut self, parent: HMENU, name: &str, mut info: MENUITEMINFOW) -> io::Result<()> {
         let mut countries = Vec::new();
         let mut title = String::new();
         let mut start = 0;
@@ -258,39 +282,30 @@ impl TrayMenu {
             start = range.end;
         }
         title.push_str(&name[start..]);
-        let id = self.commands.len() + 1;
-        let flags =
-            MF_STRING | if enabled { 0 } else { MF_GRAYED } | if checked { MF_CHECKED } else { 0 };
-        let label = wide(
+        let mut label = wide(
             title
                 .trim()
                 .replace('&', "&&")
                 .replace(char::is_control, " "),
         );
-        unsafe {
-            if AppendMenuW(parent, flags, id, label.as_ptr()) == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if !countries.is_empty() {
-                let bitmap = match self.bitmaps.entry(countries) {
-                    Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => {
-                        let bitmap = MenuBitmap::new(entry.key(), self.dpi)?;
-                        entry.insert(bitmap)
-                    }
-                };
-                let info = MENUITEMINFOW {
-                    cbSize: size_of::<MENUITEMINFOW>() as u32,
-                    fMask: MIIM_BITMAP,
-                    hbmpItem: bitmap.0,
-                    ..Default::default()
-                };
-                if SetMenuItemInfoW(parent, id as u32, 0, &info) == 0 {
-                    return Err(io::Error::last_os_error());
+        info.cbSize = size_of::<MENUITEMINFOW>() as u32;
+        info.fMask |= MIIM_STRING;
+        info.dwTypeData = label.as_mut_ptr();
+        if !countries.is_empty() {
+            let bitmap = match self.bitmaps.entry(countries) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let bitmap = MenuBitmap::new(entry.key(), self.dpi)?;
+                    entry.insert(bitmap)
                 }
-            }
+            };
+            info.fMask |= MIIM_BITMAP;
+            info.hbmpItem = bitmap.0;
         }
-        self.commands.push(choice);
+        let position = unsafe { GetMenuItemCount(parent) };
+        if position < 0 || unsafe { InsertMenuItemW(parent, position as u32, 1, &info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
         Ok(())
     }
 

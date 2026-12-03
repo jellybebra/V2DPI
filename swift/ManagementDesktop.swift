@@ -297,6 +297,10 @@ final class ManagementDesktop {
         case "installUpdate": updates.activate()
         case "checkGroup", "refreshGroup":
             let id = try string("id")
+            if type == "checkGroup", id.isEmpty {
+                model.probes.checkAll(model.servers.filter { $0.subscription == nil })
+                return
+            }
             let groups = subscriptionRows()
             guard let source = groups.keys.first(where: { identifier($0) == id }) else {
                 throw ProxyError("Подписка уже удалена")

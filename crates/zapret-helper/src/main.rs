@@ -293,52 +293,99 @@ fn checked(program: &str, args: &[&str], input: Option<&str>) -> Result<String> 
     Ok(format!("{out}{err}"))
 }
 
-fn physical_network(interface: &str) -> Result<Network> {
+fn service_gateway_mac<'a>(state: &'a str, interface: &str, gateway: &str) -> Option<&'a str> {
+    // Only top-level IPv4 service properties describe this interface and its router.
+    let property = |name| {
+        state.lines().find_map(|line| {
+            let (key, value) = line.strip_prefix("  ")?.split_once(" : ")?;
+            (key == name).then_some(value.trim())
+        })
+    };
+    if property("InterfaceName")? != interface
+        || property("Router")? != gateway
+        || property("ARPResolvedIPAddress")? != gateway
+    {
+        return None;
+    }
+    let mac = property("ARPResolvedHardwareAddress")?;
+    let mut octets = mac.split(':');
+    let valid = (0..6).all(|_| {
+        octets
+            .next()
+            .is_some_and(|s| (1..=2).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    });
+    (valid && octets.next().is_none()).then_some(mac)
+}
+
+fn gateway_mac(interface: &str, gateway: Ipv4Addr) -> Result<String> {
+    let gateway = gateway.to_string();
+    let (_, arp, _) = run("/usr/sbin/arp", &["-n", "-i", interface, &gateway], None)?;
+    let entry = Regex::new(&format!(
+        r" at ((?:[0-9a-fA-F]{{1,2}}:){{5}}[0-9a-fA-F]{{1,2}}) on {}\b",
+        regex::escape(interface)
+    ))?;
+    if let Some(found) = entry.captures(&arp) {
+        return Ok(found[1].to_owned());
+    }
+
+    // macOS may hide ARP entries while its IPv4 service still has a resolved router.
+    let services = checked(
+        "/usr/sbin/scutil",
+        &[],
+        Some("list State:/Network/Service/.*/IPv4\n"),
+    )?;
+    let service_key = Regex::new(r"(?m)= (State:/Network/Service/[A-Za-z0-9-]+/IPv4)$")?;
+    for key in service_key.captures_iter(&services) {
+        let state = checked(
+            "/usr/sbin/scutil",
+            &[],
+            Some(&format!("show {}\n", &key[1])),
+        )?;
+        if let Some(mac) = service_gateway_mac(&state, interface, &gateway) {
+            return Ok(mac.to_owned());
+        }
+    }
+    bail!("не удалось определить MAC-адрес IPv4-шлюза")
+}
+
+fn physical_network(interface: &str) -> Result<Option<Network>> {
     validate_interface(interface)?;
     let info = checked("/sbin/ifconfig", &[interface], None)?;
-    ensure!(
-        info.contains("status: active"),
-        "No active physical connection on {interface}"
-    );
+    if !info.lines().any(|line| line.trim() == "status: active") {
+        return Ok(None);
+    }
     let source: Ipv4Addr = Regex::new(r"(?m)^\s+inet (\S+)")?
         .captures(&info)
-        .context("Physical interface has no IPv4 address")?[1]
+        .context("интерфейсу не назначен IPv4-адрес")?[1]
         .parse()?;
     let mtu = Regex::new(r"(?m)^\S+:.*?\bmtu (\d+)")?
         .captures(&info)
-        .context("Physical interface has no MTU")?[1]
+        .context("не удалось определить MTU интерфейса")?[1]
         .parse()?;
     let route = checked(
         "/sbin/route",
         &["-n", "get", "-ifscope", interface, "default"],
         None,
-    )?;
+    )
+    .context("нет маршрута IPv4 по умолчанию")?;
     let gateway: Ipv4Addr = Regex::new(r"(?m)^\s*gateway: (\S+)")?
         .captures(&route)
-        .context("No interface-scoped gateway")?[1]
+        .context("нет IPv4-шлюза")?[1]
         .parse()?;
     ensure!(
         Regex::new(r"(?m)^\s*interface: (\S+)")?
             .captures(&route)
             .is_some_and(|c| &c[1] == interface),
-        "Unexpected gateway interface"
+        "маршрут к шлюзу проходит через другой интерфейс"
     );
-    let (_, arp, _) = run("/usr/sbin/arp", &["-n", &gateway.to_string()], None)?;
-    let mac = Regex::new(&format!(
-        r" at ([0-9a-fA-F:]+) on {}\b",
-        regex::escape(interface)
-    ))?
-    .captures(&arp)
-    .context("Gateway is missing from the ARP cache; reconnect Wi-Fi and retry")?[1]
-        .to_string();
-    ensure!(mac.split(':').count() == 6, "Invalid gateway MAC address");
-    Ok(Network {
+    let mac = gateway_mac(interface, gateway)?;
+    Ok(Some(Network {
         interface: interface.into(),
         source,
         gateway,
         mtu,
         mac,
-    })
+    }))
 }
 
 fn choose_network() -> Result<Network> {
@@ -349,23 +396,35 @@ fn choose_network() -> Result<Network> {
         None,
     )
     .unwrap_or_default();
-    let mut interfaces: Vec<String> = Regex::new(r"Device: (en[0-9]+)")?
+    let devices = Regex::new(r"Device: (en[0-9]+)")?;
+    let service_order: Vec<_> = devices
         .captures_iter(&order)
-        .map(|c| c[1].into())
+        .map(|c| c[1].to_owned())
         .collect();
-    for name in checked("/sbin/ifconfig", &["-l"], None)?.split_whitespace() {
-        if validate_interface(name).is_ok() && !interfaces.iter().any(|x| x == name) {
-            interfaces.push(name.into());
-        }
-    }
-    let mut last = None;
+    let present = checked("/sbin/ifconfig", &["-l"], None)?;
+    let mut interfaces: Vec<_> = present
+        .split_whitespace()
+        .filter(|name| validate_interface(name).is_ok())
+        .collect();
+    interfaces.sort_by_key(|name| {
+        service_order
+            .iter()
+            .position(|device| device == name)
+            .unwrap_or(usize::MAX)
+    });
+    let mut first_error = None;
     for name in interfaces {
-        match physical_network(&name) {
-            Ok(n) => return Ok(n),
-            Err(e) => last = Some(e),
+        match physical_network(name) {
+            Ok(Some(network)) => return Ok(network),
+            Ok(None) => continue,
+            Err(error) => {
+                first_error.get_or_insert_with(|| anyhow!("{name}: {error:#}"));
+            }
         }
     }
-    Err(last.unwrap_or_else(|| anyhow!("No physical IPv4 network is available")))
+    Err(first_error.unwrap_or_else(|| {
+        anyhow!("Нет активного сетевого подключения. Проверьте Wi-Fi или Ethernet.")
+    }))
 }
 
 fn assert_unused_uid(uid: u32) -> Result<()> {
@@ -1580,6 +1639,26 @@ mod tests {
     #[test]
     fn ipc_reports_build_version() {
         assert_eq!(Response::stopped(DEFAULT_PORT).version, VERSION);
+    }
+
+    #[test]
+    fn router_mac_requires_a_matching_interface_and_resolved_gateway() {
+        let state = "  InterfaceName : en0\n  Router : 192.0.2.1\n  ARPResolvedIPAddress : 192.0.2.1\n  ARPResolvedHardwareAddress : 02:00:00:00:00:01\n";
+        let lookup =
+            |state: &str| service_gateway_mac(state, "en0", "192.0.2.1").map(str::to_owned);
+        assert_eq!(lookup(state).as_deref(), Some("02:00:00:00:00:01"));
+        for (old, new) in [
+            ("en0", "en3"),
+            ("Router : 192.0.2.1", "Router : 192.0.2.2"),
+            (
+                "ARPResolvedIPAddress : 192.0.2.1",
+                "ARPResolvedIPAddress : 192.0.2.2",
+            ),
+            ("02:00:00:00:00:01", "incomplete"),
+            ("  InterfaceName", "    InterfaceName"),
+        ] {
+            assert_eq!(lookup(&state.replace(old, new)), None);
+        }
     }
 
     #[test]

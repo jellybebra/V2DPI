@@ -92,7 +92,7 @@ export function Profiles({
         <Tool
           compact
           variant="default"
-          label="Добавить профиль"
+          label="Добавить"
           disabled={locked}
           onClick={() => onImport()}
         >

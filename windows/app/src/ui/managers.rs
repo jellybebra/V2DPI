@@ -72,12 +72,7 @@ impl Desktop {
                                         if ui
                                             .add_enabled(
                                                 !self.model.show_busy(),
-                                                toolbar_button(
-                                                    Icon::Add,
-                                                    "Добавить профиль",
-                                                    false,
-                                                    None,
-                                                ),
+                                                toolbar_button(Icon::Add, "Добавить", false, None),
                                             )
                                             .clicked()
                                         {
@@ -429,7 +424,7 @@ impl Desktop {
                     )
                     .clicked()
                 {
-                    self.model.check_servers(None);
+                    self.model.check_servers(|_| true);
                 }
                 if ui
                     .add_enabled(
@@ -609,7 +604,35 @@ impl Desktop {
             });
         }
         let mut indices: Vec<_> = (0..count).collect();
-        if !servers {
+        if servers {
+            let empty = self
+                .model
+                .settings
+                .servers
+                .iter()
+                .all(|s| s.subscription.is_some());
+            let expanded = group_header(
+                ui,
+                ui.make_persistent_id("manual-servers"),
+                "Мои серверы",
+                |ui| {
+                    if ui
+                        .add_enabled_ui(!empty && !self.model.busy && !self.model.checking, |ui| {
+                            icon_button(ui, Icon::Pulse, "Проверить мои серверы")
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        self.model.check_servers(|s| s.subscription.is_none());
+                    }
+                },
+            );
+            if !expanded {
+                indices.retain(|&i| self.model.settings.servers[i].subscription.is_some());
+            } else if empty {
+                ui.label("Пока нет добавленных серверов");
+            }
+        } else {
             self.recommended_profiles(ui);
             indices.retain(|&i| {
                 !self
@@ -702,7 +725,9 @@ impl Desktop {
                                             .inner
                                             .clicked()
                                         {
-                                            self.model.check_servers(Some(&url));
+                                            self.model.check_servers(|s| {
+                                                s.subscription.as_ref() == Some(&url)
+                                            });
                                         }
                                     });
                                 }
@@ -1308,6 +1333,7 @@ impl Desktop {
     fn settings_page(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 12.;
         ui.horizontal(|ui| {
+            ui.set_min_height(32.);
             ui.label("Автозапуск");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if switch(
@@ -1331,6 +1357,7 @@ impl Desktop {
         let saved_port = self.model.settings.port.to_string();
         let mut save = false;
         ui.horizontal(|ui| {
+            ui.set_min_height(32.);
             ui.label("Локальный порт");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(!self.model.show_busy(), |ui| {

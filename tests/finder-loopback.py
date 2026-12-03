@@ -265,6 +265,10 @@ subjectAltName = IP:127.0.0.1,DNS:example.com,DNS:www.cloudflare.com,DNS:www.gst
                     process.wait(timeout=85)
                     output.seek(0)
                     reports = [json.loads(line) for line in output]
+                    assert any(r["phase"] == "Проверка · Local" and r["tested"] == 0
+                               and r["candidates"] == 1 for r in reports)
+                    assert any(r["phase"] == "Повторная проверка · Local" and r["tested"] == 1
+                               for r in reports)
                     last = reports[-1]
                     if (
                         process.returncode

@@ -90,7 +90,7 @@ export function useDesktop() {
               tested,
               found: tested,
               running,
-              phase: running ? "Тестовый поиск" : "Завершён",
+              phase: running ? "Проверка · Тестовый сервер " + (tested + 1) : "Поиск завершён",
             },
           }
         }),

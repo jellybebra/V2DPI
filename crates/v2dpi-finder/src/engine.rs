@@ -367,7 +367,20 @@ pub(super) fn run(
         if !keep_searching {
             break;
         }
+        report.candidates = nodes.len();
+        report.tested = nodes.iter().filter(|n| !n.observations.is_empty()).count();
         if !due.is_empty() {
+            let names: Vec<String> = due
+                .iter()
+                .map(|&i| nodes[i].name.chars().take(64).collect())
+                .collect();
+            let stage = if due.iter().all(|&i| !nodes[i].observations.is_empty()) {
+                "Повторная проверка"
+            } else {
+                "Проверка"
+            };
+            report.phase = format!("{stage} · {}", names.join(", "));
+            emit(&report)?;
             let results = thread::scope(|scope| {
                 let jobs: Vec<_> = due
                     .iter()
@@ -390,26 +403,22 @@ pub(super) fn run(
                 if let Err(error) = &result {
                     report.last_failure = format!("{} · {}", nodes[i].name, error);
                 }
+                if nodes[i].observations.is_empty() {
+                    report.tested += 1;
+                }
                 nodes[i].observe(now(), result.ok());
             }
         }
         let time = now();
         let best = preferred(&nodes, time);
         report.servers = best.iter().filter_map(|n| n.result.clone()).collect();
-        report.candidates = nodes.len();
-        report.tested = nodes.iter().filter(|n| !n.observations.is_empty()).count();
-        report.phase = if nodes.is_empty() {
-            "В источниках нет подходящих конфигураций"
-        } else if report.tested < nodes.len() {
-            "Проверка серверов…"
-        } else {
-            "Повторная проверка доступности"
-        }
-        .into();
+
         if let Some(first) = best
             .first()
             .filter(|_| s.publish && time.saturating_sub(attempted) >= if s.r2 { 45 } else { 120 })
         {
+            report.phase = "Публикация подписки…".into();
+            emit(&report)?;
             attempted = time;
             report.publication =
                 match fs::create_dir_all(data).and_then(|_| fs::write(&guard, time.to_string())) {
@@ -420,6 +429,14 @@ pub(super) fn run(
                     },
                 };
         }
+        report.phase = if nodes.is_empty() {
+            "В источниках нет подходящих конфигураций"
+        } else if report.tested < nodes.len() {
+            "Проверка серверов…"
+        } else {
+            "Ожидание повторной проверки"
+        }
+        .into();
         if !due.is_empty() || time.saturating_sub(last_emit) >= 5 {
             emit(&report)?;
             last_emit = time;
@@ -428,6 +445,8 @@ pub(super) fn run(
             break;
         }
         if s.continuous && time.saturating_sub(refreshed) >= 900 {
+            report.phase = "Обновление источников…".into();
+            emit(&report)?;
             let (new, failed) = load(s, curl, stop);
             report.sources_failed = failed;
             refreshed = now();

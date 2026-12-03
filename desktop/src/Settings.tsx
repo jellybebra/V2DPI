@@ -1,14 +1,12 @@
 import { useState } from "react"
 import { Check } from "lucide-react"
 import type { ScreenProps } from "./types"
-import { Button } from "./components/ui/button"
 import { Field, FieldGroup, FieldLabel } from "./components/ui/field"
 import { Input } from "./components/ui/input"
 import { Switch } from "./components/ui/switch"
 import { CatalogSection, Tool } from "./Controls"
-import { ReportButton } from "./ReportButton"
 
-export function Settings({ state: s, act, locked, preview }: ScreenProps) {
+export function Settings({ state: s, act, locked }: ScreenProps) {
   const [draft, setDraft] = useState<string | null>(null)
   return (
     <>
@@ -16,7 +14,7 @@ export function Settings({ state: s, act, locked, preview }: ScreenProps) {
         <h1>Настройки</h1>
       </header>
       <CatalogSection title="Приложение">
-        <FieldGroup className="fields">
+        <FieldGroup className="settings-fields">
           {s.theme && (
             <Field orientation="horizontal">
               <span id="theme-label" className="flex-1 text-sm font-medium">
@@ -109,21 +107,6 @@ export function Settings({ state: s, act, locked, preview }: ScreenProps) {
           </form>
         </FieldGroup>
       </CatalogSection>
-      {s.connectionReport && (
-        <CatalogSection title="Диагностика">
-          <div className="flex flex-wrap gap-2 p-4">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={locked || s.checking || !s.servers.length}
-              onClick={() => act({ type: "check" })}
-            >
-              {s.checking ? "Идёт проверка…" : "Проверить серверы"}
-            </Button>
-            <ReportButton preview={preview} state={s} />
-          </div>
-        </CatalogSection>
-      )}
       {s.update?.version && <footer className="settings-version">Версия {s.update.version}</footer>}
     </>
   )

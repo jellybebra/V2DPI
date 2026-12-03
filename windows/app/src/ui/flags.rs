@@ -84,8 +84,20 @@ fn texture(ctx: &Context) -> TextureHandle {
 
 // Lay flags out as spaces of the correct advance. Anchoring images to the
 // resulting glyphs preserves inline placement, wrapping and ellipses.
-pub(super) fn paint_name(ui: &Ui, name: &str, rect: Rect, font: FontId, max_rows: usize) {
-    let color = ui.visuals().text_color();
+struct FlagLayout {
+    galley: std::sync::Arc<Galley>,
+    images: Vec<(usize, Flag)>,
+    flag_width: f32,
+}
+
+fn layout(
+    ui: &Ui,
+    name: &str,
+    max_width: f32,
+    font: FontId,
+    color: Color32,
+    max_rows: usize,
+) -> FlagLayout {
     let format = TextFormat::simple(font.clone(), color);
     let width = font.size * 1.35;
     let mut job = egui::text::LayoutJob {
@@ -107,12 +119,45 @@ pub(super) fn paint_name(ui: &Ui, name: &str, rect: Rect, font: FontId, max_rows
     }
     job.append(&name[start..], 0., format);
     job.wrap = egui::text::TextWrapping {
-        max_width: rect.width().max(1.),
+        max_width: max_width.max(1.),
         max_rows,
         ..Default::default()
     };
+    FlagLayout {
+        galley: ui.painter().layout_job(job),
+        images,
+        flag_width: width,
+    }
+}
+
+pub(super) fn paint_name(ui: &Ui, name: &str, rect: Rect, font: FontId, max_rows: usize) {
+    let color = ui.visuals().text_color();
+    let label = layout(ui, name, rect.width(), font, color, max_rows);
+    paint(ui, rect, label, color);
+}
+
+pub(super) fn status_label(ui: &mut Ui, text: &str, style: TextStyle) {
+    let color = ui.visuals().weak_text_color();
+    let label = layout(
+        ui,
+        text,
+        ui.available_width(),
+        style.resolve(ui.style()),
+        color,
+        usize::MAX,
+    );
+    let (rect, response) = ui.allocate_exact_size(label.galley.size(), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), text));
+    paint(ui, rect, label, color);
+}
+
+fn paint(ui: &Ui, rect: Rect, label: FlagLayout, color: Color32) {
+    let FlagLayout {
+        galley,
+        images,
+        flag_width: width,
+    } = label;
     let painter = ui.painter().with_clip_rect(rect);
-    let galley = painter.layout_job(job);
     let origin = pos2(rect.left(), rect.center().y - galley.size().y / 2.);
     if !images.is_empty() {
         let texture = texture(ui.ctx());
