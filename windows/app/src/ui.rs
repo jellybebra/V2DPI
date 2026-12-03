@@ -181,6 +181,7 @@ impl Desktop {
         self.tray.hwnd as isize
     }
     fn open(&mut self, ctx: &Context, destination: Option<Manager>) {
+        self.updater.check();
         self.tray.hide();
         let page = destination.or(self.page).unwrap_or(Manager::Servers);
         match self.show_desktop(page, destination.is_some()) {
@@ -253,8 +254,8 @@ impl Desktop {
                 Event::Select(Choice::Toggle) => self.model.toggle(self.hwnd()),
                 Event::Select(Choice::Update) => {
                     if !self.updater.working() {
-                        self.open(ctx, None);
                         self.updater.download();
+                        self.open(ctx, None);
                     }
                 }
                 Event::Select(Choice::Paste) => {

@@ -79,7 +79,7 @@ struct ManagementEmptyState: View {
 }
 
 struct ManagementRow<Actions: View>: View {
-    @Environment(\.interfacePalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
     let name: String
     let selected: Bool
     var detail: String? = nil
@@ -90,9 +90,9 @@ struct ManagementRow<Actions: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: isServer ? 8 : 10) {
-                Image(systemName: selected ? "checkmark.circle.fill" : (isServer ? "server.rack" : "square.stack.3d.up"))
+                Image(systemName: isServer ? "server.rack" : "square.stack.3d.up")
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(selected ? palette.accent : Color.secondary)
+                    .foregroundStyle(.secondary)
                     .frame(width: 30, height: 30)
                     .background(Color.secondary.opacity(0.10),
                                 in: RoundedRectangle(cornerRadius: 8))
@@ -112,6 +112,7 @@ struct ManagementRow<Actions: View>: View {
             .padding(.vertical, isServer ? 0 : 2)
             Divider().padding(.leading, isServer ? 38 : 40)
         }
+        .background(selected ? Color(.sRGB, white: (colorScheme == .dark ? 24 : 173) / 255, opacity: 1) : Color.clear)
     }
 
     private var rowLabel: some View {

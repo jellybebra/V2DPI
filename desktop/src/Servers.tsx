@@ -190,7 +190,7 @@ export function Servers(props: Props) {
                 onSelect={() => open({ type: "priority" })}
               >
                 <ListOrdered />
-                Приоритет
+                Порядок автопереключения
               </DropdownMenuItem>
               <DropdownMenuItem
                 disabled={locked || s.checking || !s.servers.length}
@@ -305,7 +305,7 @@ export function Servers(props: Props) {
                       add: "Добавить сервер или подписку",
                       edit: "Изменить сервер",
                       delete: "Удалить сервер?",
-                      priority: "Приоритет автопереключения",
+                      priority: "Порядок автопереключения",
                     }[form.type]
                   }
                 </DialogTitle>
@@ -313,7 +313,7 @@ export function Servers(props: Props) {
                   {form.type === "delete"
                     ? form.item.name
                     : form.type === "priority"
-                      ? "Сначала подключаемся к первому доступному серверу в списке."
+                      ? "Этот порядок действует только в режиме «Автопереключение». Если текущий сервер перестанет отвечать, V2DPI переключится на первый доступный сервер в списке."
                       : "Параметры сервера"}
                 </DialogDescription>
               </DialogHeader>
@@ -350,7 +350,7 @@ export function Servers(props: Props) {
                 {form.type === "priority" && (
                   <ItemGroup
                     className="divide-y rounded-md border"
-                    aria-label="Приоритет автопереключения"
+                    aria-label="Порядок автопереключения"
                   >
                     {draft.map((id, i) => (
                       <Item role="listitem" size="sm" key={id} className="flex-nowrap">

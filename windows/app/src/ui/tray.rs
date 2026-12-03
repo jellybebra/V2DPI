@@ -169,7 +169,7 @@ impl TrayMenu {
         let current = settings.selected.and_then(|i| settings.servers.get(i));
         let automatic = settings.cascade.enabled;
         let name = if automatic {
-            "Автовыбор"
+            "Автопереключение"
         } else {
             current.map_or("Нет серверов", |s| s.name.as_str())
         };
@@ -179,7 +179,7 @@ impl TrayMenu {
         )?;
         menu.command(
             sub,
-            "Автовыбор",
+            "Автопереключение",
             Choice::Automatic,
             settings.servers.len() >= 2,
             automatic,

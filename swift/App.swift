@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func showManagement(_ destination: ManagementPage? = nil) {
         guard let model else { return }
+        updates.check()
         model.refreshServers()
         finder.load()
         if desktop == nil {
@@ -210,9 +211,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             item.representedObject = key
             item.state = key == model.state.selectedProfileID ? .on : .off
         }
-        let selected = model.cascade.enabled ? "Автовыбор" : model.selectedServer?.name ?? "Нет серверов"
+        let selected = model.cascade.enabled ? "Автопереключение" : model.selectedServer?.name ?? "Нет серверов"
         let serverMenu = submenu("Сервер: " + selected, enabled: !model.busy && !model.servers.isEmpty)
-        let automatic = command("Автовыбор", #selector(chooseAutomatic), in: serverMenu, enabled: model.servers.count >= 2)
+        let automatic = command("Автопереключение", #selector(chooseAutomatic), in: serverMenu, enabled: model.servers.count >= 2)
         automatic.state = model.cascade.enabled ? .on : .off
         automatic.toolTip = model.reserveStatus
         serverMenu.addItem(.separator())
@@ -238,7 +239,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleProxy() { model?.isConnected.toggle() }
     @objc private func openFromMenu() { showManagement() }
-    @objc private func updateFromMenu() { showManagement(); updates.activate() }
+    @objc private func updateFromMenu() { updates.activate(); showManagement() }
     @objc private func pasteFromMenu() {
         guard let model, !model.busy else { return }
         showManagement(.servers)
@@ -290,7 +291,7 @@ private struct ServerMenu: View {
     }
 
     var body: some View {
-        let name = model.cascade.enabled ? "Автовыбор" : model.selectedServer?.name ?? "Нет серверов"
+        let name = model.cascade.enabled ? "Автопереключение" : model.selectedServer?.name ?? "Нет серверов"
         return SelectionMenu(title: "Сервер", name: name, switching: model.operation == .switchingServer) {
             Picker("Сервер", selection: Binding<String?>(
                 get: { model.cascade.enabled ? nil : model.selectedServer?.id },
@@ -305,7 +306,7 @@ private struct ServerMenu: View {
                     }
                 }
             )) {
-                Text("Автовыбор").tag(String?.none).disabled(model.servers.count < 2)
+                Text("Автопереключение").tag(String?.none).disabled(model.servers.count < 2)
                 ForEach(model.servers) { server in
                     Text(serverTitle(server, probe: probes.results[server.id])).tag(Optional(server.id))
                 }

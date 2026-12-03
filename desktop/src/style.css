@@ -181,7 +181,7 @@ body:has([role=dialog]) .page > .error { display: none; }
 .catalog-row .catalog-name { @apply h-auto min-w-0 flex-1 justify-start gap-3 p-0 text-left hover:bg-transparent; }
 .catalog-name:disabled { opacity:1; }
 .catalog-name [data-slot=item-media] { @apply m-0 size-8 translate-y-0 self-center rounded-lg border-0 bg-muted; }
-.catalog-name[aria-pressed=true] [data-slot=item-media] { @apply bg-primary text-primary-foreground; }
+.catalog-row:has(.catalog-name[aria-pressed=true]) { @apply bg-[#adadad] dark:bg-[#181818]; }
 .catalog-name [data-slot=item-content] { @apply gap-0.5; }
 .catalog-name [data-slot=item-description], .catalog-row small { @apply text-xs tabular-nums text-muted-foreground; }
 .catalog-row [data-slot=item-actions] { @apply gap-0.5 text-muted-foreground; }

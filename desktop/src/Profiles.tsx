@@ -108,13 +108,13 @@ export function Profiles({
               <button
                 type="button"
                 className="catalog-update-row"
-                aria-label="Применить новые правила"
+                aria-label="Обновить рекомендуемые профили"
                 disabled={locked || s.catalogUpdate.busy}
                 onClick={() => act({ type: "refreshProfiles" })}
               >
                 <Download aria-hidden="true" />
-                <span className="text-foreground">Доступны новые правила</span>
-                <span className="catalog-update-action">Применить</span>
+                <span className="text-foreground">Доступно обновление профилей</span>
+                <span className="catalog-update-action">Обновить</span>
               </button>
             )}
             {rec && (checkError || s.catalogUpdate?.error) && (

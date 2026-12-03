@@ -122,15 +122,15 @@ async function run(scale) {
       const right = await panel.boundingBox();
       assert.ok(left && right && right.x >= left.x + left.width - 1, 'Connection panel belongs to the right of the tabs');
       if (route === 'profiles') {
-        const update = page.getByRole('button', { name: 'Применить новые правила', exact: true });
+        const update = page.getByRole('button', { name: 'Обновить рекомендуемые профили', exact: true });
         await update.waitFor();
         const heading = await page.getByRole('heading', { name: 'Рекомендуемые', exact: true }).boundingBox();
         const row = await update.boundingBox();
         const profile = await page.getByRole('button', { name: 'Выбрать Рекомендуемый профиль' }).boundingBox();
         assert.ok(heading && row && profile && heading.y + heading.height <= row.y
           && row.y + row.height <= profile.y, 'The update row belongs above the recommended profiles');
-        assert.ok(await update.getByText('Применить', { exact: true }).isVisible());
-        await update.getByText('Доступны новые правила').click();
+        assert.ok(await update.getByText('Обновить', { exact: true }).isVisible());
+        await update.getByText('Доступно обновление профилей').click();
         await update.waitFor({ state: 'hidden' });
         assert.equal(catalogChecks, 1);
         await nav.getByRole('tab', { name: 'Серверы' }).click();

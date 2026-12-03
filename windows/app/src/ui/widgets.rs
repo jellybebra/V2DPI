@@ -208,7 +208,6 @@ pub enum Icon {
     ChevronDown,
     ChevronRight,
     Warning,
-    CheckCircle,
 }
 
 const PHOSPHOR: &str = "Phosphor Regular";
@@ -237,13 +236,12 @@ impl Icon {
             Self::ChevronDown => regular::CARET_DOWN,
             Self::ChevronRight => regular::CARET_RIGHT,
             Self::Warning => regular::WARNING,
-            Self::CheckCircle => fill::CHECK_CIRCLE,
         }
     }
 
     fn font(self, size: f32) -> FontId {
         let family = match self {
-            Self::Play | Self::Stop | Self::CheckCircle => PHOSPHOR_FILL,
+            Self::Play | Self::Stop => PHOSPHOR_FILL,
             _ => PHOSPHOR,
         };
         FontId::new(size, FontFamily::Name(family.into()))
@@ -263,23 +261,17 @@ pub fn draw(ui: &Ui, icon: Icon, center: Pos2, size: f32, color: Color32) {
         color,
     );
 }
-pub(super) fn catalog_tile(ui: &Ui, row: Rect, icon: Icon, selected: bool) {
+pub(super) fn highlight_catalog_row(ui: &Ui, row: Rect) {
+    let fill = Color32::from_gray(if ui.visuals().dark_mode { 24 } else { 173 });
+    ui.painter().rect_filled(row, 0., fill);
+}
+
+pub(super) fn catalog_tile(ui: &Ui, row: Rect, icon: Icon) {
     let center = pos2(row.left() + 15., row.center().y);
     let tile = Rect::from_center_size(center, Vec2::splat(30.));
-    let ink = if selected {
-        accent(ui)
-    } else {
-        ui.visuals().weak_text_color()
-    };
     ui.painter()
         .rect_filled(tile, 8., ui.visuals().faint_bg_color);
-    draw(
-        ui,
-        if selected { Icon::CheckCircle } else { icon },
-        center,
-        17.,
-        ink,
-    );
+    draw(ui, icon, center, 17., ui.visuals().weak_text_color());
 }
 
 pub const GROUP_INDENT: i8 = 30;
@@ -379,9 +371,9 @@ pub(super) fn catalog_update_row(ui: &mut Ui) -> Response {
     };
     let button = Button::new((
         Icon::Download.text(16.).color(link),
-        RichText::new("Доступны новые правила").size(12.),
+        RichText::new("Доступно обновление профилей").size(12.),
     ))
-    .right_text(strong("Применить", 12.).color(link))
+    .right_text(strong("Обновить", 12.).color(link))
     .min_size(vec2(ui.available_width(), 36.))
     .fill(background)
     .corner_radius(0);
@@ -390,7 +382,7 @@ pub(super) fn catalog_update_row(ui: &mut Ui) -> Response {
         WidgetInfo::labeled(
             WidgetType::Button,
             ui.is_enabled(),
-            "Применить новые правила",
+            "Обновить рекомендуемые профили",
         )
     });
     response.on_hover_cursor(CursorIcon::PointingHand)
@@ -526,7 +518,6 @@ mod tests {
             Icon::ChevronDown,
             Icon::ChevronRight,
             Icon::Warning,
-            Icon::CheckCircle,
         ];
         let _ = ctx.run(Default::default(), |ctx| {
             ctx.fonts_mut(|f| {

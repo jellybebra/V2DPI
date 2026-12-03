@@ -313,7 +313,7 @@ impl Desktop {
             let settings = &self.model.settings;
             let selected = settings.selected.filter(|_| !settings.cascade.enabled);
             let name = if settings.cascade.enabled {
-                "Автовыбор"
+                "Автопереключение"
             } else {
                 selected
                     .and_then(|i| settings.servers.get(i))
@@ -331,7 +331,7 @@ impl Desktop {
                         if ui
                             .add_enabled(
                                 settings.servers.len() >= 2,
-                                Button::selectable(settings.cascade.enabled, "Автовыбор"),
+                                Button::selectable(settings.cascade.enabled, "Автопереключение"),
                             )
                             .clicked()
                         {
@@ -404,7 +404,7 @@ impl Desktop {
 
     fn server_list_header(&mut self, ui: &mut Ui) {
         let count = self.model.settings.servers.len();
-        let compact = ui.available_width() < 495.;
+        let compact = ui.available_width() < 610.;
         ui.horizontal(|ui| {
             ui.heading(strong("Серверы", 25.));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -431,9 +431,9 @@ impl Desktop {
                         count >= 2 && !self.model.show_busy(),
                         toolbar_button(
                             Icon::Priority,
-                            "Приоритет",
+                            "Порядок автопереключения",
                             compact,
-                            Some("Приоритет автопереключения"),
+                            None,
                         ),
                     )
                     .clicked()
@@ -532,6 +532,9 @@ impl Desktop {
                             vec2(ui.available_width(), 50.),
                             Layout::right_to_left(Align::Center),
                             |ui| {
+                                if selected {
+                                    highlight_catalog_row(ui, ui.max_rect());
+                                }
                                 let more = icon_button(ui, Icon::More, "Действия с профилем");
                                 Popup::menu(&more).show(|ui| {
                                     if ui.button("Экспортировать файл…").clicked()
@@ -560,7 +563,7 @@ impl Desktop {
                                     )
                                 });
                                 hover(ui, &response);
-                                catalog_tile(ui, rect, Icon::Profiles, selected);
+                                catalog_tile(ui, rect, Icon::Profiles);
                                 let label = rect.with_min_x(rect.left() + 40.);
                                 catalog_name(ui, entry.name(), label, true, 2);
                                 if response.clicked() && !selected {
@@ -759,6 +762,9 @@ impl Desktop {
                             vec2(ui.available_width(), row_height),
                             Sense::hover(),
                         );
+                        if selected {
+                            highlight_catalog_row(ui, r);
+                        }
                         if servers && self.model.settings.servers[i].subscription.is_some() {
                             draw_group_guide(ui, r);
                             r.min.x += f32::from(GROUP_INDENT);
@@ -771,7 +777,6 @@ impl Desktop {
                             } else {
                                 Icon::Profiles
                             },
-                            selected,
                         );
                         let start = r.right() - if servers { 54. } else { 24. };
                         let mut name_right = start - 8.;
@@ -1180,7 +1185,8 @@ impl Desktop {
                 ui.set_width(content_size.x);
                 ui.set_height(content_size.y);
                 ui.spacing_mut().item_spacing.y = 12.;
-                ui.label(strong("Приоритет автопереключения", 14.));
+                ui.label(strong("Порядок автопереключения", 14.));
+                ui.weak("Этот порядок действует только в режиме «Автопереключение». Если текущий сервер перестанет отвечать, V2DPI переключится на первый доступный сервер в списке.");
                 TopBottomPanel::bottom("priority-actions")
                     .frame(Frame::NONE)
                     .show_separator_line(false)

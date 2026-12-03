@@ -37,7 +37,7 @@ function Picker({ title, placeholder, selected, disabled, choices, choose }: Pic
 }
 export function Connection({ state: s, locked, act, reordering }: ScreenProps & { reordering: boolean }) {
   const label = s.busy ? "Подождите…" : s.enabled ? "Отключить" : "Подключить"
-  const servers = s.servers.length >= 2 ? [{ id: "#auto", name: "Автовыбор" }, ...s.servers] : s.servers
+  const servers = s.servers.length >= 2 ? [{ id: "#auto", name: "Автопереключение" }, ...s.servers] : s.servers
   return (
     <aside aria-label="Подключение" className="connection-panel" data-reordering={reordering && !s.busy || undefined}>
       <div className="power-area">

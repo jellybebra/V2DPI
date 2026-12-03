@@ -124,15 +124,15 @@ struct ProfileManager: View {
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "arrow.down.to.line").foregroundStyle(Color(nsColor: .linkColor))
-                            Text("Доступны новые правила")
+                            Text("Доступно обновление профилей")
                             Spacer(minLength: 8)
-                            Text("Применить").fontWeight(.semibold).foregroundStyle(Color(nsColor: .linkColor))
+                            Text("Обновить").fontWeight(.semibold).foregroundStyle(Color(nsColor: .linkColor))
                         }
                         .font(.system(size: 12)).padding(.horizontal, 12)
                         .frame(maxWidth: .infinity, minHeight: 36)
                         .background(Color(nsColor: .linkColor).opacity(0.08)).contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain).accessibilityLabel("Применить новые правила")
+                    .buttonStyle(.plain).accessibilityLabel("Обновить рекомендуемые профили")
                     .disabled(model.busy || model.catalogChecking).catalogRow()
                 }
                 if let error = model.catalogError {

@@ -119,7 +119,8 @@ struct ServerManager: View {
         }
         .sheet(isPresented: $priorityOpen) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Приоритет автопереключения").font(.headline)
+                Text("Порядок автопереключения").font(.headline)
+                Text("Этот порядок действует только в режиме «Автопереключение». Если текущий сервер перестанет отвечать, V2DPI переключится на первый доступный сервер в списке.").font(.callout).foregroundStyle(.secondary)
                 List {
                     ForEach(Array(priorityDraft.enumerated()), id: \.element.id) { index, server in
                         HStack(spacing: 10) {
@@ -215,9 +216,9 @@ struct ServerManager: View {
     }
 
     @ViewBuilder private var serverButtons: some View {
-        Button("Приоритет", systemImage: "list.number") {
+        Button("Порядок автопереключения", systemImage: "list.number") {
             priorityDraft = model.priorityServers; message = nil; priorityOpen = true
-        }.disabled(model.working || model.servers.count < 2).help("Приоритет автопереключения")
+        }.disabled(model.working || model.servers.count < 2).help("Порядок автопереключения")
         Button("Проверить", systemImage: "waveform.path.ecg") {
             probes.checkAll(model.servers)
         }.disabled(probes.isChecking || model.servers.isEmpty).help("Проверить серверы")
