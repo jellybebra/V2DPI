@@ -109,15 +109,22 @@ def build(stage, output):
             (output / ("cygwin-" + file + ".txt")).write_bytes(archive.extractfile("usr/share/doc/Cygwin/" + file).read())
 
 
-def main():
-    if sys.version_info < (3, 14):
-        raise SystemExit("Python 3.14+ is required to unpack the pinned Cygwin packages.")
-    dest = Path(sys.argv[1])
-    DOWNLOADS.mkdir(parents=True, exist_ok=True)
+def cache_name():
     fingerprint = sha256()
     for path in (Path(__file__), MANIFEST, HEADER, PATCH, RAMP_TEST):
         fingerprint.update(path.read_bytes())
-    cache = BUILD / ("winws-" + fingerprint.hexdigest() + ".zip")
+    return "winws-" + fingerprint.hexdigest() + ".zip"
+
+
+def main():
+    if sys.version_info < (3, 14):
+        raise SystemExit("Python 3.14+ is required to unpack the pinned Cygwin packages.")
+    if sys.argv[1:] == ["--cache-name"]:
+        print(cache_name())
+        return
+    dest = Path(sys.argv[1])
+    DOWNLOADS.mkdir(parents=True, exist_ok=True)
+    cache = BUILD / cache_name()
     if not cache.is_file():
         with tempfile.TemporaryDirectory(prefix="winws-build-", dir=BUILD) as tmp:
             stage = Path(tmp)

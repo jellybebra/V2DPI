@@ -62,6 +62,11 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           rustup default stable
           rustup target add "$BUILD_TARGET"
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          env-vars: MACOSX_DEPLOYMENT_TARGET
       - name: Install locked build dependencies
         run: |
           npm ci
