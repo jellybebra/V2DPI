@@ -1,9 +1,7 @@
-use sha2::{Digest, Sha256};
 use std::{
     env,
     ffi::OsString,
-    fs::{self, File},
-    io::{self, Read},
+    io,
     os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
     ptr::null_mut,
@@ -77,25 +75,6 @@ pub fn installed_worker() -> io::Result<PathBuf> {
     Ok(path)
 }
 
-fn digest(path: &Path) -> io::Result<[u8; 32]> {
-    let mut file = File::open(path)?;
-    let mut hash = Sha256::new();
-    let mut buf = [0; 65536];
-    loop {
-        let count = file.read(&mut buf)?;
-        if count == 0 {
-            break;
-        }
-        hash.update(&buf[..count]);
-    }
-    Ok(hash.finalize().into())
-}
-
-pub fn matches_build(image: &Path, installed: &Path) -> io::Result<bool> {
-    Ok(fs::metadata(image)?.len() == fs::metadata(installed)?.len()
-        && digest(image)? == digest(installed)?)
-}
-
 pub fn worker_for_client() -> Result<PathBuf, String> {
     let worker =
         installed_worker().map_err(|e| format!("Не удалось открыть установленный V2DPI. {e}"))?;
@@ -106,21 +85,4 @@ pub fn worker_for_client() -> Result<PathBuf, String> {
         return Err("Откройте установленный V2DPI из меню «Пуск».".into());
     }
     Ok(worker)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn matching_build_requires_identical_contents() {
-        let dir = tempfile::tempdir().unwrap();
-        let a = dir.path().join("client.exe");
-        let b = dir.path().join(WORKER_NAME);
-        fs::write(&a, b"original").unwrap();
-        fs::copy(&a, &b).unwrap();
-        assert!(matches_build(&a, &b).unwrap());
-        fs::write(&a, b"tampered").unwrap();
-        assert!(!matches_build(&a, &b).unwrap());
-    }
 }

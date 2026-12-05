@@ -485,7 +485,7 @@ impl Desktop {
                 )?)?;
             }
             SaveFinderOptions { options } => self.finder.save_options(&mut self.model, options)?,
-            Toggle => self.model.toggle(hwnd),
+            Toggle => self.model.toggle(),
             Check => self.model.check_servers(|_| true),
             SelectServer { id } => self.model.choose_server(self.server_index(&id)?, hwnd),
             SelectProfile { id } => {

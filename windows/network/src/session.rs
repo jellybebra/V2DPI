@@ -366,7 +366,7 @@ fn start_session(uri: &ServerRoute, json: &str, port: u16, app: &Path) -> Result
     })
 }
 
-/// Call in the dedicated worker after UAC succeeds.
+/// Call in the dedicated network worker.
 pub fn start_profile(uri: &str, json: &str, port: u16, app: &Path) -> Result<Session, String> {
     start_route(&ServerRoute::Single(uri.to_owned()), json, port, app)
 }

@@ -297,7 +297,7 @@ impl Desktop {
             ink,
         );
         if response.clicked() && !self.model.busy {
-            self.model.toggle(self.hwnd());
+            self.model.toggle();
         }
     }
 

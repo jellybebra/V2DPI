@@ -277,7 +277,7 @@ impl Model {
         self.persist(next)
     }
 
-    fn connect(&mut self, hwnd: isize) -> Result<(), String> {
+    fn connect(&mut self) -> Result<(), String> {
         let uri = self.settings.route()?;
         let profile = self.settings.current_profile().ok_or("Выберите профиль")?;
         network::validate_profile(&profile.json)?;
@@ -286,18 +286,17 @@ impl Model {
             uri,
             profile.json.clone(),
             self.settings.port,
-            hwnd,
         ));
         self.busy = true;
         Ok(())
     }
-    pub fn resume(&mut self, hwnd: isize) {
+    pub fn resume(&mut self) {
         if self.settings.enabled && self.connection.is_none() {
-            let result = self.connect(hwnd);
+            let result = self.connect();
             self.remember_error(result);
         }
     }
-    pub fn toggle(&mut self, hwnd: isize) {
+    pub fn toggle(&mut self) {
         if self.ready().is_err() {
             return;
         }
@@ -308,7 +307,7 @@ impl Model {
             self.remember_error(result);
             self.stop();
         } else {
-            let result = self.connect(hwnd);
+            let result = self.connect();
             self.remember_error(result);
         }
     }

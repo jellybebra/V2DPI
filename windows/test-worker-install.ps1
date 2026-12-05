@@ -16,6 +16,9 @@ if ((Test-Path $runtime) -or (Test-Path $data) -or (Test-Path $shortcut) -or $nu
 function Invoke-Msi($action, $path) {
     $process = Start-Process "$env:SystemRoot\System32\msiexec.exe" -ArgumentList "$action `"$path`" /qn /norestart" -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw "Windows Installer returned $($process.ExitCode)." }
+    if ($action -eq '/x' -and (Get-Service V2DPINetwork -ErrorAction SilentlyContinue)) {
+        throw 'The V2DPI network service survived uninstall.'
+    }
 }
 function Expand-Package($path, $dest) {
     [void][IO.Directory]::CreateDirectory($dest)
@@ -23,6 +26,29 @@ function Expand-Package($path, $dest) {
     if ($LASTEXITCODE -ne 0) { throw "Cannot extract $path." }
 }
 function Test-Installation {
+    $service = Get-CimInstance Win32_Service -Filter "Name='V2DPINetwork'"
+    if (!$service -or $service.StartMode -ne 'Manual' -or $service.State -ne 'Stopped' -or
+        $service.StartName -ne 'LocalSystem' -or $service.PathName -ne ('"' + $app + '" --network-service')) {
+        throw 'Incorrect on-demand V2DPI network service registration.'
+    }
+    $sddl = (& sc.exe sdshow V2DPINetwork) -join ''
+    $acl = [Security.AccessControl.RawSecurityDescriptor]::new($sddl.Trim())
+    $interactive = @($acl.DiscretionaryAcl | Where-Object { $_.SecurityIdentifier.Value -eq 'S-1-5-4' })
+    # SERVICE_START | SERVICE_QUERY_STATUS. Changing the service image stays privileged.
+    if ($interactive.Count -ne 1 -or $interactive[0].AceType -ne 'AccessAllowed' -or $interactive[0].AccessMask -ne 0x14) {
+        throw 'Incorrect V2DPI service permissions for interactive users.'
+    }
+    # Exercise two real service lifetimes without touching the runner's routes.
+    # This process is not the installed GUI, so the worker must reject its PID.
+    $controller = Get-Service V2DPINetwork
+    try {
+        foreach ($attempt in 1..2) {
+            $controller.Start([string[]]@([string]$PID))
+            $controller.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
+            $status = Get-CimInstance Win32_Service -Filter "Name='V2DPINetwork'"
+            if ($status.ExitCode -ne 1067) { throw "Unexpected worker exit on attempt $attempt ($($status.ExitCode))." }
+        }
+    } finally { $controller.Dispose() }
     if (!(Test-Path -LiteralPath $shortcut)) { throw 'Start menu shortcut is missing.' }
     foreach ($relative in $inventory.Keys) {
         if ((Get-FileHash -LiteralPath (Join-Path $runtime $relative)).Hash -ne $inventory[$relative]) {

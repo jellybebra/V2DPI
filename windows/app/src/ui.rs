@@ -249,7 +249,7 @@ impl Desktop {
                 Event::Select(Choice::Manage) => {
                     self.open(ctx, Some(self.page.unwrap_or(Manager::Servers)))
                 }
-                Event::Select(Choice::Toggle) => self.model.toggle(self.hwnd()),
+                Event::Select(Choice::Toggle) => self.model.toggle(),
                 Event::Select(Choice::Update) => {
                     if !self.updater.working() {
                         self.updater.download();
@@ -323,7 +323,7 @@ impl Desktop {
     fn root(&mut self, ctx: &Context) {
         if !self.resumed {
             self.resumed = true;
-            self.model.resume(self.hwnd());
+            self.model.resume();
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             if !self.model.settings.hide_on_startup {
                 self.open(ctx, Some(Manager::Servers));

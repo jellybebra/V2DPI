@@ -1,11 +1,10 @@
-use super::{machine, wide};
+use super::{machine, service, wide};
 use serde::{Deserialize, Serialize};
 use std::{
     env,
     ffi::OsString,
     fs::{File, OpenOptions},
     io::{self, Read, Write},
-    mem::size_of,
     os::windows::{
         ffi::OsStringExt,
         fs::OpenOptionsExt,
@@ -18,20 +17,19 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, INVALID_HANDLE_VALUE, WAIT_OBJECT_0},
-    Security::{ImpersonateLoggedOnUser, RevertToSelf, TOKEN_DUPLICATE, TOKEN_QUERY},
+    Foundation::{ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, INVALID_HANDLE_VALUE},
     Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
         SECURITY_SQOS_PRESENT,
     },
     System::{
         Pipes::*,
+        Services::{SERVICE_RUNNING, SERVICE_STOPPED},
         Threading::{
-            GetProcessId, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
-            WaitForSingleObject, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+            PROCESS_QUERY_LIMITED_INFORMATION,
         },
     },
-    UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW},
 };
 
 use v2dpi_windows_network::ServerRoute;
@@ -111,30 +109,6 @@ fn create_pipe(pid: u32) -> Result<File, String> {
     }
 }
 
-fn elevate(pid: u32, window: isize) -> Result<OwnedHandle, String> {
-    let verb = wide("runas");
-    let worker = machine::worker_for_client()?;
-    let path = wide(&worker);
-    let directory = wide(worker.parent().unwrap());
-    let args = wide(format!("--connect-worker {pid}"));
-    let mut launch = SHELLEXECUTEINFOW {
-        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        hwnd: window as _,
-        fMask: SEE_MASK_NOCLOSEPROCESS,
-        lpVerb: verb.as_ptr(),
-        lpFile: path.as_ptr(),
-        lpParameters: args.as_ptr(),
-        lpDirectory: directory.as_ptr(),
-        ..Default::default()
-    };
-    unsafe {
-        if ShellExecuteExW(&mut launch) == 0 {
-            return Err(os_error());
-        }
-        Ok(OwnedHandle::from_raw_handle(launch.hProcess))
-    }
-}
-
 fn write_frame(pipe: &mut File, bytes: &[u8]) -> Result<(), String> {
     if bytes.len() > MAX_FRAME {
         return Err("Сообщение слишком длинное".into());
@@ -175,14 +149,13 @@ fn available(pipe: &File) -> Result<u32, String> {
     Ok(size)
 }
 
-pub fn connect(uri: ServerRoute, profile: String, port: u16, window: isize) -> Connection {
+pub fn connect(uri: ServerRoute, profile: String, port: u16) -> Connection {
     let (updates, events) = mpsc::channel();
     let (stop, interrupt) = mpsc::channel();
     let (changes, pending) = mpsc::channel();
     thread::spawn(move || {
         let end = supervise(
             Request { uri, profile, port },
-            window,
             &interrupt,
             &pending,
             &updates,
@@ -218,7 +191,6 @@ fn peer_connected(pipe: &File) -> Result<bool, String> {
 
 fn supervise(
     request: Request,
-    window: isize,
     interrupt: &Receiver<()>,
     pending: &Receiver<Request>,
     updates: &Sender<Update>,
@@ -226,18 +198,19 @@ fn supervise(
     request.validate()?;
     let pid = std::process::id();
     let mut pipe = create_pipe(pid)?;
-    let process = elevate(pid, window)?;
+    machine::worker_for_client()?;
+    let service = service::Service::start(pid)?;
     let began = Instant::now();
     unsafe {
         loop {
             if cancelled(interrupt) {
                 return Ok(());
             }
-            if peer_connected(&pipe)? {
+            let status = service.status()?;
+            if status.dwCurrentState == SERVICE_RUNNING && peer_connected(&pipe)? {
                 break;
             }
-            if WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_OBJECT_0
-                || began.elapsed() > Duration::from_secs(20)
+            if status.dwCurrentState == SERVICE_STOPPED || began.elapsed() > Duration::from_secs(20)
             {
                 return Err("Сетевой помощник не подключился".into());
             }
@@ -245,7 +218,8 @@ fn supervise(
         }
         let mut actual = 0;
         if GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut actual) == 0
-            || actual != GetProcessId(process.as_raw_handle())
+            || actual == 0
+            || actual != service.status()?.dwProcessId
         {
             return Err("Не удалось проверить сетевой помощник".into());
         }
@@ -314,6 +288,7 @@ pub fn worker(pid: u32) -> Result<(), String> {
 }
 
 fn worker_for(pid: u32, installed: &Path) -> Result<(), String> {
+    let _parent = verify_parent(pid, installed)?;
     let mut pipe = OpenOptions::new()
         .read(true)
         .write(true)
@@ -326,7 +301,6 @@ fn worker_for(pid: u32, installed: &Path) -> Result<(), String> {
             return Err("Не удалось проверить приложение".into());
         }
     }
-    verify_parent(pid, installed)?;
     let result = run_session(&mut pipe, installed.parent().unwrap());
     let _ = write_json(&mut pipe, &Update::Ended(result.clone()));
     result
@@ -336,7 +310,7 @@ fn write_json(pipe: &mut File, value: &impl Serialize) -> Result<(), String> {
     write_frame(pipe, &serde_json::to_vec(value).map_err(|e| e.to_string())?)
 }
 
-fn verify_parent(pid: u32, installed: &Path) -> Result<(), String> {
+fn verify_parent(pid: u32, installed: &Path) -> Result<OwnedHandle, String> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle.is_null() {
@@ -355,29 +329,10 @@ fn verify_parent(pid: u32, installed: &Path) -> Result<(), String> {
             return Err(os_error());
         }
         let parent = OsString::from_wide(&image[..len as usize]);
-        // The parent image can be on a share or under a user-controlled junction.
-        // Open it under the requesting user's identity, never the administrator's.
-        let mut token = null_mut();
-        if OpenProcessToken(
-            handle.as_raw_handle(),
-            TOKEN_QUERY | TOKEN_DUPLICATE,
-            &mut token,
-        ) == 0
-        {
-            return Err(os_error());
-        }
-        let token = OwnedHandle::from_raw_handle(token);
-        if ImpersonateLoggedOnUser(token.as_raw_handle()) == 0 {
-            return Err(os_error());
-        }
-        let same = machine::matches_build(Path::new(&parent), installed);
-        if RevertToSelf() == 0 {
-            std::process::abort();
-        }
-        if !same.map_err(|e| e.to_string())? {
+        if Path::new(&parent) != installed {
             return Err("Сетевой помощник принимает команды только от V2DPI".into());
         }
-        Ok(())
+        Ok(handle)
     }
 }
 
@@ -404,6 +359,9 @@ fn serve<S>(
     let mut checked = None::<Instant>;
     write_json(pipe, &Update::Connected)?;
     loop {
+        if service::stopping() {
+            break;
+        }
         if available(pipe)? >= 4 {
             let command = read_frame(pipe)?;
             if command == b"stop" {
@@ -521,6 +479,14 @@ mod tests {
         assert!(matches!(update(&mut pipe), Update::Changed(Err(e)) if e == "занято"));
         write_frame(&mut pipe, b"stop").unwrap();
         assert_eq!(client.join().unwrap(), [52000, 52001, 52002, 52001]);
+    }
+
+    #[test]
+    fn foreign_process_cannot_request_a_service_session() {
+        let path = env::current_exe()
+            .unwrap()
+            .with_file_name("different-client.exe");
+        assert!(verify_parent(std::process::id(), &path).is_err());
     }
 
     #[test]

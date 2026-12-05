@@ -10,10 +10,10 @@ export function buildMsi(bundle, stage, version) {
   const components = [];
   const id = (path) => 'w' + createHash('sha256').update(path).digest('hex').slice(0, 32);
   const xml = (value) => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
-  function file(relative, name, shortcut = '') {
+  function file(relative, name, shortcut = '', service = '') {
     const component = id(relative);
     components.push(component);
-    return `<Component Id="${component}" Guid="*"><File Id="f${component}" Source="${xml(join(bundle, relative))}" Name="${xml(name)}" KeyPath="yes">${shortcut}</File></Component>`;
+    return `<Component Id="${component}" Guid="*"><File Id="f${component}" Source="${xml(join(bundle, relative))}" Name="${xml(name)}" KeyPath="yes">${shortcut}</File>${service}</Component>`;
   }
   function folder(relative) {
     const entries = readdirSync(join(bundle, relative), { withFileTypes: true });
@@ -25,7 +25,11 @@ export function buildMsi(bundle, stage, version) {
     }).join('\n');
   }
   const client = file('V2DPI.exe', 'V2DPI.exe',
-    '<Shortcut Id="StartV2DPI" Directory="ProgramMenuFolder" Name="V2DPI" Advertise="yes" WorkingDirectory="WorkerDir" Icon="V2DPI.exe" />');
+    '<Shortcut Id="StartV2DPI" Directory="ProgramMenuFolder" Name="V2DPI" Advertise="yes" WorkingDirectory="WorkerDir" Icon="V2DPI.exe" />',
+    `<ServiceInstall Id="InstallNetworkService" Name="V2DPINetwork" DisplayName="V2DPI Network" Type="ownProcess" Start="demand" ErrorControl="normal" Arguments="--network-service">
+      <PermissionEx Sddl="D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;RPLC;;;IU)" />
+    </ServiceInstall>
+    <ServiceControl Id="RemoveNetworkService" Name="V2DPINetwork" Stop="both" Remove="uninstall" Wait="yes" />`);
   const directories = ['network', 'profiles', 'licenses', 'sources'].map((name) =>
     `<Directory Id="${id(name)}" Name="${name}">${folder(name)}</Directory>`).join('\n');
   const files = ['v2dpi-desktop.exe', 'v2dpi-update.exe', 'version.txt', 'LICENSE.txt', 'THIRD_PARTY_NOTICES.txt'].map((name) => file(name, name)).join('\n');

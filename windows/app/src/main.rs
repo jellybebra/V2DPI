@@ -7,6 +7,8 @@ mod machine;
 #[cfg(windows)]
 mod model;
 #[cfg(windows)]
+mod service;
+#[cfg(windows)]
 mod settings;
 #[cfg(windows)]
 mod setup;
@@ -25,26 +27,18 @@ fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
 fn main() {
     let mut args = std::env::args().skip(1);
     let mode = args.next();
-    if mode.as_deref() == Some("--connect-worker") {
-        let code = args
-            .next()
-            .and_then(|s| s.parse().ok())
-            .map(|pid| {
-                if connection::worker(pid).is_ok() {
-                    0
-                } else {
-                    1
-                }
-            })
-            .unwrap_or(2);
-        std::process::exit(code);
+    if mode.as_deref() == Some("--network-service") {
+        std::process::exit(if service::dispatch() { 0 } else { 1 });
     }
     // Probes and profile checks run binaries next to the installed client. They
     // must use the same unprivileged identity as the GUI, including when a user
     // starts V2DPI from an administrator's shell.
     if !matches!(machine::elevated(), Ok(false)) {
         if !matches!(mode.as_deref(), Some("--probe" | "--find-servers")) {
-            ui::show_error(std::ptr::null_mut(), "Откройте V2DPI от обычного пользователя. Права администратора запрашивает сетевой компонент.");
+            ui::show_error(
+                std::ptr::null_mut(),
+                "Откройте V2DPI от обычного пользователя.",
+            );
         }
         std::process::exit(1);
     }
