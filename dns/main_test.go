@@ -45,3 +45,26 @@ func TestPerQueryFallbackAndAliases(t *testing.T) {
 		t.Fatalf("primary attempts = %d", primaryCalls)
 	}
 }
+
+func TestOnlyEndpointResolutionFallsBackToNetworkDNS(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	defer upstream.Close()
+	calls := 0
+	s := selector{client: upstream.Client(), servers: []string{upstream.URL}, endpointFallback: func(ctx context.Context, name string) (net.IP, error) {
+		calls++
+		if name != "vpn.example.com." {
+			t.Fatalf("unexpected fallback name %q", name)
+		}
+		if _, ok := ctx.Deadline(); !ok {
+			t.Fatal("missing fallback deadline")
+		}
+		return net.IPv4(192, 0, 2, 3), nil
+	}}
+	a, err := s.resolveEndpoint(context.Background(), "vpn.example.com")
+	if err != nil || !a.A.Equal(net.IPv4(192, 0, 2, 3)) {
+		t.Fatalf("unexpected answer %v, %v", a, err)
+	}
+	if _, err = s.query(context.Background(), new(dns.Msg).SetQuestion("www.example.com.", dns.TypeA), true); err == nil || calls != 1 {
+		t.Fatalf("ordinary DNS fallback calls %d, error %v", calls, err)
+	}
+}

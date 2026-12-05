@@ -132,19 +132,13 @@ func (p *physicalPeer) address() (net.IP, error) {
 	if time.Now().Before(p.expires) {
 		return p.ip, nil
 	}
-	q := new(dns.Msg).SetQuestion(dns.Fqdn(p.member.Host), dns.TypeA)
-	reply, err := p.dns.query(context.Background(), q, false)
+	a, err := p.dns.resolveEndpoint(context.Background(), p.member.Host)
 	if err != nil {
 		return nil, err
 	}
-	for _, rr := range reply.Answer {
-		if a, ok := rr.(*dns.A); ok {
-			p.ip = a.A
-			p.expires = time.Now().Add(time.Duration(min(a.Hdr.Ttl, 300)) * time.Second)
-			return p.ip, nil
-		}
-	}
-	return nil, errors.New("no endpoint A record")
+	p.ip = a.A
+	p.expires = time.Now().Add(time.Duration(min(a.Hdr.Ttl, 300)) * time.Second)
+	return p.ip, nil
 }
 
 func (p *physicalPeer) relay(client net.Conn) {

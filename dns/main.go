@@ -25,9 +25,10 @@ var aliases = map[string]string{
 }
 
 type selector struct {
-	client       *http.Client
-	servers      []string
-	firstFailure sync.Once
+	client           *http.Client
+	servers          []string
+	firstFailure     sync.Once
+	endpointFallback func(context.Context, string) (net.IP, error)
 }
 
 func newSelector(iface string) (*selector, error) {
@@ -38,6 +39,9 @@ func newSelector(iface string) (*selector, error) {
 	d := physicalDialer(dev.Index)
 	transport := &http.Transport{DialContext: d.DialContext, ForceAttemptHTTP2: true, MaxIdleConnsPerHost: 8}
 	return &selector{client: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		endpointFallback: func(ctx context.Context, host string) (net.IP, error) {
+			return lookupInterfaceIPv4(ctx, dev, d, host)
+		},
 		servers: []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"}}, nil
 }
 
@@ -153,17 +157,11 @@ func main() {
 	}
 	s, err := newSelector(*iface)
 	if err == nil && *name != "" {
-		q := new(dns.Msg).SetQuestion(dns.Fqdn(*name), dns.TypeA)
-		var a *dns.Msg
-		a, err = s.query(context.Background(), q, false)
+		var address *dns.A
+		address, err = s.resolveEndpoint(context.Background(), *name)
 		if err == nil {
-			for _, rr := range a.Answer {
-				if ip, ok := rr.(*dns.A); ok {
-					fmt.Println(ip.A)
-					return
-				}
-			}
-			err = errors.New("no endpoint A record")
+			fmt.Println(address.A)
+			return
 		}
 	} else if err == nil && *port > 0 && *port <= 65535 {
 		server := dns.Server{Addr: fmt.Sprintf("127.0.0.1:%d", *port), Net: "tcp", Handler: s, NotifyStartedFunc: func() { fmt.Fprintln(os.Stderr, "V2DPI DNS ready") }}

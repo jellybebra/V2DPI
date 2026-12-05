@@ -211,7 +211,7 @@ impl Endpoint {
                 .context("Не удалось запустить DNS-селектор")?;
             ensure!(
                 output.status.success(),
-                "Не удалось определить адрес VLESS-сервера через прямой DoH"
+                "Не удалось определить IPv4-адрес VLESS-сервера"
             );
             std::str::from_utf8(&output.stdout)?
                 .trim()
