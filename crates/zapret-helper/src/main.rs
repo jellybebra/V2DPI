@@ -1,10 +1,12 @@
 //! Root helper with a deliberately small local API. Never modifies
 //! other PF anchors or unrelated processes. The owned TUN handles system routing.
 mod custom;
+mod trial;
 mod network;
 mod policy;
 mod strategies;
 use strategies::Selection;
+use v2dpi_profile::probe::ProbeTransport;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use regex::Regex;
@@ -104,6 +106,8 @@ struct Response {
     protocol_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     priority_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    probe: Option<ProbeTransport>,
     #[serde(
         default,
         rename = "priorityIndex",
@@ -134,8 +138,9 @@ impl Response {
             error: None,
             version: VERSION.into(),
             selection: Selection::default(),
-            protocol_version: 27,
+            protocol_version: 29,
             priority_port: None,
+            probe: None,
             priority_index: None,
             network_key: None,
             network_interface: None,
@@ -440,9 +445,12 @@ fn assert_unused_uid(uid: u32) -> Result<()> {
     Ok(())
 }
 fn choose_utun() -> Result<(u32, String, String)> {
+    unused_utun(61..=90)
+}
+fn unused_utun(units: std::ops::RangeInclusive<u32>) -> Result<(u32, String, String)> {
     let interfaces = checked("/sbin/ifconfig", &["-l"], None)?;
     let addresses = checked("/sbin/ifconfig", &[], None)?;
-    for unit in 61..=90 {
+    for unit in units {
         let name = format!("utun{}", unit - 1);
         if !interfaces.split_whitespace().any(|n| n == name)
             && !addresses.contains(&format!("10.254.{unit}."))
@@ -764,6 +772,8 @@ fn uninstall() -> Result<()> {
 }
 
 struct Runtime {
+    trial: Option<zapret_core::trial::Service>,
+    probe: Option<ProbeTransport>,
     priority: Option<Child>,
     priority_port: Option<u16>,
     system_dns: Option<Child>,
@@ -776,8 +786,10 @@ struct Runtime {
 impl Runtime {
     fn new() -> Self {
         Self {
+            trial: None,
             priority: None,
             priority_port: None,
+            probe: None,
             system_dns: None,
             dns: None,
             xray: None,
@@ -804,6 +816,7 @@ impl Runtime {
         Ok(())
     }
     fn cleanup(&mut self) {
+        self.trial.take();
         for child in [
             &mut self.priority,
             &mut self.system_dns,
@@ -1074,6 +1087,7 @@ fn worker(
         "{}",
         serde_json::to_string(&Response {
             priority_port: runtime.priority_port,
+            probe: runtime.probe.clone(),
             running: true,
             ..Response::stopped(port)
         })?
@@ -1095,6 +1109,7 @@ fn worker(
 }
 
 struct WorkerProcess {
+    probe: Option<ProbeTransport>,
     priority_port: Option<u16>,
     child: Child,
     lifetime: Option<ChildStdin>,
@@ -1132,6 +1147,7 @@ impl WorkerProcess {
         let mut own = Self {
             child,
             priority_port: None,
+            probe: None,
             lifetime: Some(lifetime),
             output,
         };
@@ -1159,6 +1175,7 @@ impl WorkerProcess {
                         .unwrap_or_else(|| "Network helper did not start".into())
                 );
                 own.priority_port = status.priority_port;
+                own.probe = status.probe;
                 return Ok(own);
             }
             ensure!(
@@ -1350,10 +1367,12 @@ impl Controller {
         };
         match WorkerProcess::start(port, &selection, &node, req.network_key.as_deref()) {
             Ok(worker) => {
+                let probe = worker.probe.clone();
                 self.worker = Some(worker);
                 self.owner = Some(session);
                 self.status = Response {
                     running: true,
+                    probe,
                     selection,
                     ..Response::stopped(port)
                 };
@@ -1580,6 +1599,21 @@ fn main_inner() -> Result<()> {
             ensure!(unsafe {libc::setpgid(0,0)}==0, "Не удалось изолировать процесс поиска");
             let data=std::env::var_os("V2DPI_FINDER_DATA").context("Не указана папка настроек")?;
             network::finder(&bundled_resources()?.with_file_name("network"),Path::new(&data))?;
+        }
+        Some("--check-profile") => {
+            ensure!(unsafe {libc::geteuid()} != 0, "Проверка запускается от обычного пользователя");
+            let limit = v2dpi_profile::policy::MAX_PROFILE_BYTES;
+            let mut input = Vec::new();
+            std::io::stdin().take(limit as u64 + 1).read_to_end(&mut input)?;
+            ensure!(input.len() <= limit, "Профиль слишком большой");
+            let mut profile: serde_json::Value = serde_json::from_slice(&input)?;
+            let fields = profile.as_object_mut().context("Нужен объект профиля")?;
+            fields.remove("name");
+            fields.remove("fastRetry");
+            let policy: custom::CustomPolicy = serde_json::from_value(profile)?;
+            policy.validate()?;
+            let engine = bundled_resources()?;
+            policy.check_engines(&engine, &engine.with_file_name("network").join("sing-box"))?;
         }
         Some("--probe-node") => {
             // Keep the temporary helper, Xray and curl in one cancellable group.
@@ -1809,6 +1843,7 @@ mod tests {
         controller.worker = Some(WorkerProcess {
             child,
             priority_port: None,
+            probe: None,
             lifetime: None,
             output,
         });

@@ -608,6 +608,17 @@ pub fn start(
         runtime.priority_port = Some(pool.port);
     }
     wait_listener(ports.vless, runtime)?;
+    // Failure to open the diagnostic listener must not interrupt the connection.
+    runtime.trial = super::trial::start(net.clone()).ok();
+    runtime.probe = Some(super::ProbeTransport {
+        trial: runtime.trial.as_ref().map(|s| s.endpoint.clone()),
+        interface: net.interface.clone(),
+        vless: ports.vless,
+        dpi,
+        dns: runtime.dns.as_ref().map(|_| ports.doh),
+        dpi_policy: custom.map(|p| v2dpi_profile::probe::dpi_signature(&json!(p))),
+        fast_retry: node.fast_connect_retry,
+    });
     let capture = Capture {
         stage,
         net,

@@ -18,6 +18,7 @@ use tokio::{
 };
 use tokio_rustls::{rustls, TlsConnector};
 
+pub mod trial;
 mod youtube_start;
 
 #[cfg(windows)]

@@ -57,6 +57,7 @@ impl Request {
 #[derive(Serialize, Deserialize)]
 pub enum Update {
     Connected,
+    Probe(v2dpi_windows_network::ProbeTransport),
     Priority(Option<usize>),
     Changed(Result<(), String>),
     Ended(Result<(), String>),
@@ -231,15 +232,19 @@ fn supervise(
         &mut pipe,
         &serde_json::to_vec(&request).map_err(|e| e.to_string())?,
     )?;
+    // A user-scoped, delete-on-close file lives exactly as long as this worker connection.
+    let mut probe_file = None;
     let mut stopping = false;
     let mut ready = false;
     loop {
         if !stopping && cancelled(interrupt) {
+            drop(probe_file.take());
             write_frame(&mut pipe, b"stop")?;
             stopping = true;
         }
         if ready && !stopping {
             if let Ok(change) = pending.try_recv() {
+                drop(probe_file.take());
                 write_json(&mut pipe, &change)?;
                 ready = false;
             }
@@ -250,6 +255,12 @@ fn supervise(
                 let update: Update = serde_json::from_slice(&message).map_err(|e| e.to_string())?;
                 match update {
                     Update::Ended(result) => return result,
+                    Update::Probe(info) => {
+                        if !stopping {
+                            drop(probe_file.take());
+                            probe_file = publish_probe(&info).ok();
+                        }
+                    }
                     Update::Priority(_) => {
                         let _ = updates.send(update);
                     }
@@ -263,6 +274,19 @@ fn supervise(
             Err(_) => return Err("Сетевой помощник завершился неожиданно".into()),
         }
     }
+}
+
+fn publish_probe(info: &v2dpi_windows_network::ProbeTransport) -> io::Result<File> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
+    let path = crate::settings::directory()?.join("agent-session.json");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(path)?;
+    serde_json::to_writer(&mut file, info)?;
+    file.flush()?;
+    Ok(file)
 }
 
 pub fn worker(pid: u32) -> Result<(), String> {
@@ -342,6 +366,7 @@ fn run_session(pipe: &mut File, directory: &Path) -> Result<(), String> {
         |r| v2dpi_windows_network::start_route(&r.uri, &r.profile, r.port, directory),
         v2dpi_windows_network::Session::failure,
         v2dpi_windows_network::Session::active_index,
+        |s| Some(s.probe.clone()),
     )
 }
 
@@ -350,6 +375,7 @@ fn serve<S>(
     mut start: impl FnMut(&Request) -> Result<S, String>,
     failure: impl Fn(&mut S) -> Option<String>,
     active: impl Fn(&S) -> Option<usize>,
+    probe: impl Fn(&S) -> Option<v2dpi_windows_network::ProbeTransport>,
 ) -> Result<(), String> {
     let mut request: Request =
         serde_json::from_slice(&read_frame(pipe)?).map_err(|e| e.to_string())?;
@@ -357,6 +383,13 @@ fn serve<S>(
     let mut session = start(&request)?;
     let mut previous = None;
     let mut checked = None::<Instant>;
+    let publish = |pipe: &mut File, session: &S| -> Result<(), String> {
+        if let Some(info) = probe(session) {
+            write_json(pipe, &Update::Probe(info))?;
+        }
+        Ok(())
+    };
+    publish(pipe, &session)?;
     write_json(pipe, &Update::Connected)?;
     loop {
         if service::stopping() {
@@ -369,6 +402,7 @@ fn serve<S>(
             }
             let next: Request = serde_json::from_slice(&command).map_err(|e| e.to_string())?;
             if let Err(error) = next.validate() {
+                publish(pipe, &session)?;
                 write_json(pipe, &Update::Changed(Err(error)))?;
                 continue;
             }
@@ -379,6 +413,7 @@ fn serve<S>(
                 Ok(new) => {
                     session = new;
                     request = next;
+                    publish(pipe, &session)?;
                     write_json(pipe, &Update::Changed(Ok(())))?;
                 }
                 Err(error) => {
@@ -392,6 +427,7 @@ fn serve<S>(
                     }
                     session = start(&request)
                         .map_err(|restore| format!("{error}. Восстановление: {restore}"))?;
+                    publish(pipe, &session)?;
                     write_json(pipe, &Update::Changed(Err(error)))?;
                 }
             }
@@ -453,6 +489,7 @@ mod tests {
                     }
                     Ok(())
                 },
+                |_| None,
                 |_| None,
                 |_| None,
             )

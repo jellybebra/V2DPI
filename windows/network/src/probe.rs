@@ -63,7 +63,7 @@ pub(super) fn physical_interface() -> Result<(u32, String)> {
     }
 }
 
-pub(super) fn system_curl() -> Result<PathBuf> {
+pub fn system_curl() -> Result<PathBuf> {
     let mut buf = [0u16; 32768];
     let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
     ensure!(

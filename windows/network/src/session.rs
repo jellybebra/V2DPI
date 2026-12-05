@@ -108,6 +108,8 @@ impl Drop for Engine {
 }
 
 pub struct Session {
+    _trial: Option<zapret_core::trial::Service>,
+    pub probe: v2dpi_profile::probe::ProbeTransport,
     tunnel: Engine,
     dpi: Option<Engine>,
     broker: zapret_core::WindowsBroker,
@@ -355,7 +357,17 @@ fn start_session(uri: &ServerRoute, json: &str, port: u16, app: &Path) -> Result
         Some(&config),
         "sing-box started",
     )?;
+    let trial = crate::trial::start(&endpoint, network.clone()).ok();
     Ok(Session {
+        probe: v2dpi_profile::probe::ProbeTransport {
+            trial: trial.as_ref().map(|s| s.endpoint.clone()),
+            interface: endpoint.alias.clone(),
+            vless: xray.port,
+            dpi: broker.port,
+            dns: needs_dns.then_some(dns_port),
+            dpi_policy: Some(v2dpi_profile::probe::dpi_signature(&policy)),
+            fast_retry: fast,
+        },
         tunnel,
         dpi,
         broker,
@@ -363,6 +375,7 @@ fn start_session(uri: &ServerRoute, json: &str, port: u16, app: &Path) -> Result
         xray,
         uplink: UplinkMonitor::new(endpoint),
         _stage: stage,
+        _trial: trial,
     })
 }
 

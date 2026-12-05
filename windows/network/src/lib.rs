@@ -1,4 +1,5 @@
 mod profile;
+pub use v2dpi_profile::probe::ProbeTransport;
 #[cfg(any(windows, test))]
 mod uplink;
 mod validation;
@@ -9,11 +10,13 @@ mod probe;
 #[cfg(windows)]
 mod session;
 #[cfg(windows)]
+mod trial;
+#[cfg(windows)]
 mod stage;
 #[cfg(windows)]
 mod xray;
 #[cfg(windows)]
-pub use probe::{finder, probe};
+pub use probe::{finder, probe, system_curl};
 #[cfg(windows)]
 pub use session::{check_profile, start_profile, start_route, Session};
 #[cfg(windows)]

@@ -14,6 +14,7 @@ pub(crate) fn builtin(path: &Path) -> Result<Value> {
     }
     let data = match path.file_name().and_then(|s| s.to_str()) {
         Some("youtube-3ggl-direct.json") => profile!("youtube-3ggl-direct"),
+        Some("blocked.json") => profile!("blocked"),
         Some("discord-vless.json") => profile!("discord-vless"),
         Some("all-vless.json") => profile!("all-vless"),
         Some("all-except-ru-vless.json") => profile!("all-except-ru-vless"),
@@ -52,6 +53,32 @@ pub(crate) fn sing_config(
 
 #[cfg(any(windows, test))]
 pub(crate) fn winws_args(profile: &Value, interface: u32) -> Result<Vec<String>> {
+    // Capture only physical sockets opened by the SOCKS broker. Other apps,
+    // direct outbounds and VLESS connections keep their original packets.
+    let filter = format!(
+        "--wf-raw=ip and !impostor and !loopback and ifIdx == {interface} and ((outbound and ((tcp and tcp.SrcPort >= 41000 and tcp.SrcPort <= 42023) or (udp and udp.SrcPort >= 41000 and udp.SrcPort <= 42023))) or (inbound and ((tcp and tcp.DstPort >= 41000 and tcp.DstPort <= 42023) or (udp and udp.DstPort >= 41000 and udp.DstPort <= 42023))))"
+    );
+    winws_with_filter(profile, filter)
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn trial_winws_args(
+    profile: &Value,
+    interface: u32,
+    local: std::net::SocketAddrV4,
+    remote: std::net::SocketAddrV4,
+) -> Result<Vec<String>> {
+    let (src, sport, dst, dport) = (local.ip(), local.port(), remote.ip(), remote.port());
+    anyhow::ensure!(
+        !(41000..=42023).contains(&sport),
+        "Тестовый порт занят основным брокером"
+    );
+    let filter = format!("--wf-raw=ip and tcp and !impostor and !loopback and ifIdx == {interface} and ((outbound and ip.SrcAddr == {src} and tcp.SrcPort == {sport} and ip.DstAddr == {dst} and tcp.DstPort == {dport}) or (inbound and ip.SrcAddr == {dst} and tcp.SrcPort == {dport} and ip.DstAddr == {src} and tcp.DstPort == {sport}))");
+    winws_with_filter(profile, filter)
+}
+
+#[cfg(any(windows, test))]
+fn winws_with_filter(profile: &Value, filter: String) -> Result<Vec<String>> {
     let strategy = profile["dpiArguments"].as_array().context("dpiArguments")?;
     if strategy.is_empty()
         || strategy
@@ -60,11 +87,7 @@ pub(crate) fn winws_args(profile: &Value, interface: u32) -> Result<Vec<String>>
     {
         return Ok(vec![]);
     }
-    // Capture only physical sockets opened by the SOCKS broker. Other apps,
-    // direct outbounds and VLESS connections keep their original packets.
-    let mut args=vec![format!(
-        "--wf-raw=ip and !impostor and !loopback and ifIdx == {interface} and ((outbound and ((tcp and tcp.SrcPort >= 41000 and tcp.SrcPort <= 42023) or (udp and udp.SrcPort >= 41000 and udp.SrcPort <= 42023))) or (inbound and ((tcp and tcp.DstPort >= 41000 and tcp.DstPort <= 42023) or (udp and udp.DstPort >= 41000 and udp.DstPort <= 42023))))"
-    )];
+    let mut args = vec![filter];
     for arg in strategy {
         args.push(
             arg.as_str()
@@ -81,12 +104,26 @@ mod tests {
     #[cfg(windows)]
     use std::path::PathBuf;
 
-    const PROFILES: [&str; 4] = [
+    const PROFILES: [&str; 5] = [
+        "blocked.json",
         "all-vless.json",
         "discord-vless.json",
         "youtube-3ggl-direct.json",
         "all-except-ru-vless.json",
     ];
+    #[test]
+    fn trial_filter_only_matches_the_reserved_tcp_connection_in_both_directions() {
+        let p = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
+        let local = "192.0.2.10:59888".parse().unwrap();
+        let target = "198.51.100.8:443".parse().unwrap();
+        let args = trial_winws_args(&p, 9, local, target).unwrap();
+        assert!(args[0].contains("ifIdx == 9"));
+        assert!(args[0].contains("outbound and ip.SrcAddr == 192.0.2.10 and tcp.SrcPort == 59888 and ip.DstAddr == 198.51.100.8 and tcp.DstPort == 443"));
+        assert!(args[0].contains("inbound and ip.SrcAddr == 198.51.100.8 and tcp.SrcPort == 443 and ip.DstAddr == 192.0.2.10 and tcp.DstPort == 59888"));
+        assert!(!args[0].contains("udp") && !args[0].contains(">="));
+        assert!(trial_winws_args(&p, 9, "192.0.2.10:41000".parse().unwrap(), target).is_err());
+    }
+
     #[test]
     fn profiles_use_native_windows_outbounds_and_dns() {
         for name in PROFILES {
@@ -101,10 +138,31 @@ mod tests {
             let args = winws_args(&profile, 17).unwrap();
             assert_eq!(
                 args.is_empty(),
-                matches!(name, "all-vless.json" | "all-except-ru-vless.json")
+                matches!(
+                    name,
+                    "blocked.json" | "all-vless.json" | "all-except-ru-vless.json"
+                )
             );
             assert!(!args.join(" ").contains("[списки]"));
         }
+    }
+
+    #[test]
+    fn blocked_keeps_base_policy_and_replaces_each_dpi_route() {
+        let mut base = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
+        let blocked = builtin(Path::new("blocked.json")).unwrap();
+        for rule in base["routing"]["rules"].as_array_mut().unwrap() {
+            if rule["outbound"] == "dpi" {
+                rule["outbound"] = json!("vless");
+                // These destinations are interpreted by the local DPI broker.
+                rule.as_object_mut().unwrap().remove("override_address");
+            }
+        }
+        assert_eq!(blocked["routing"], base["routing"]);
+        assert_eq!(blocked["dns"], base["dns"]);
+        assert_eq!(blocked["fastRetry"], base["fastRetry"]);
+        assert!(winws_args(&blocked, 17).unwrap().is_empty());
+        assert_ne!(blocked["youtubeStartupRetry"], true);
     }
 
     #[test]

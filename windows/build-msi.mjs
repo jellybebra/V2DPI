@@ -32,7 +32,7 @@ export function buildMsi(bundle, stage, version) {
     <ServiceControl Id="RemoveNetworkService" Name="V2DPINetwork" Stop="both" Remove="uninstall" Wait="yes" />`);
   const directories = ['network', 'profiles', 'licenses', 'sources'].map((name) =>
     `<Directory Id="${id(name)}" Name="${name}">${folder(name)}</Directory>`).join('\n');
-  const files = ['v2dpi-desktop.exe', 'v2dpi-update.exe', 'version.txt', 'LICENSE.txt', 'THIRD_PARTY_NOTICES.txt'].map((name) => file(name, name)).join('\n');
+  const files = ['v2dpi-agent.exe', 'v2dpi-desktop.exe', 'v2dpi-update.exe', 'version.txt', 'LICENSE.txt', 'THIRD_PARTY_NOTICES.txt'].map((name) => file(name, name)).join('\n');
   const source = join(stage, 'network.wxs');
   const output = join(stage, 'V2DPI-windows-x64.msi');
   writeFileSync(source, `<?xml version="1.0" encoding="UTF-8"?>

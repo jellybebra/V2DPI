@@ -6,6 +6,13 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+v2dpi-profile = { path = "../v2dpi-profile" }
+getrandom = "0.4"
+url = "2"
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

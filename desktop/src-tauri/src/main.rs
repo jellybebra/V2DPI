@@ -7,7 +7,7 @@ mod bridge;
 mod profile_files;
 
 use profile_files::{
-    copy_text, export_connection_report, export_profile_file, import_profile_file, read_pasted_text,
+    copy_text, export_connection_report, export_profile_file, import_profile_file, prepare_profile_for_agent, read_pasted_text,
 };
 
 use bridge::NativeBridge;
@@ -127,6 +127,7 @@ fn main() {
             finder_options,
             import_profile_file,
             export_profile_file,
+            prepare_profile_for_agent,
             copy_text,
             read_pasted_text,
             connection_report,

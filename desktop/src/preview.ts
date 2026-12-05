@@ -1,3 +1,7 @@
+import fullProfile from "../../profiles/all-vless.json?raw"
+import splitProfile from "../../profiles/all-except-ru-vless.json?raw"
+import zapretProfile from "../../profiles/youtube-3ggl-direct.json?raw"
+import blockedProfile from "../../profiles/blocked.json?raw"
 import type { Action, FinderOptions, Snapshot } from "./types"
 
 const cities = [
@@ -17,8 +21,10 @@ export function createPreview(): Snapshot {
     showInDock: navigator.platform.includes("Mac") ? localStorage.getItem("preview-show-in-dock") === "true" : undefined,
     servers: cities.map(([name, id, , latency], i) => ({ id, name, group: i ? "example.com" : null, groupId: i ? "feed":null, latency, address: id + ".example.com:443" })),
     profiles: [
-      { id: "split", name: "Всё, кроме РФ", detail: "Российские ресурсы и локальная сеть доступны напрямую", recommended: true },
-      { id: "full", name: "Всё", detail: "Весь публичный трафик через выбранный сервер", recommended: true },
+      { id: "blocked", name: "Заблокированное", document: blockedProfile, recommended: true },
+      { id: "zapret", name: "Заблокированное + zapret", document: zapretProfile, recommended: true },
+      { id: "split", document: splitProfile, name: "Всё, кроме РФ", detail: "Российские ресурсы и локальная сеть доступны напрямую", recommended: true },
+      { id: "full", document: fullProfile, name: "Всё", detail: "Весь публичный трафик через выбранный сервер", recommended: true },
       { id: "personal", name: "Рабочий", detail: "Личный профиль" },
     ],
     catalogUpdate: { available: true, busy: false },
@@ -204,8 +210,8 @@ export function getPreviewProfileDocument(name: string) {
       name: name || "Новый профиль",
       fastRetry: false,
       routing: { rules: [], final: "direct" },
-      dns: { servers: [{ type: "local", tag: "local" }], final: "local" },
-      dpiArguments: [],
+      dns: { servers: [{ type: "tcp", tag: "direct-doh", server: "127.0.0.1" }], final: "direct-doh", rules: [] },
+      dpiArguments: ["--filter-tcp=443", "--skip"],
       lists: {},
     },
     null,

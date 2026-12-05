@@ -5262,6 +5262,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "v2dpi-agent"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
+ "v2dpi-profile",
+ "v2dpi-windows-network",
+]
+
+[[package]]
 name = "v2dpi-desktop"
 version = "0.1.0"
 dependencies = [
@@ -5295,6 +5308,7 @@ dependencies = [
  "percent-encoding",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "url",
 ]
 
@@ -6399,12 +6413,19 @@ name = "zapret-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytes",
+ "getrandom 0.4.3",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "libc",
  "serde",
  "serde_json",
  "socket2",
  "tokio",
  "tokio-rustls",
+ "url",
+ "v2dpi-profile",
  "webpki-roots",
  "windows-sys 0.61.2",
 ]

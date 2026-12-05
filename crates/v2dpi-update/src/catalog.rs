@@ -56,6 +56,7 @@ pub fn bundled() -> Catalog {
             .parse()
             .expect("catalog revision"),
         profiles: vec![
+            entry!("blocked"),
             entry!("youtube-3ggl-direct"),
             entry!("discord-vless"),
             entry!("all-except-ru-vless"),

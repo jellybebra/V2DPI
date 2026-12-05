@@ -9,6 +9,7 @@ license.workspace = true
 crate-type = ["rlib", "staticlib"]
 
 [dependencies]
+sha2 = "0.10"
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

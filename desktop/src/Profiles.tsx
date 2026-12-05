@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import {
+  Bot,
   ClipboardCopy,
   Copy,
   Download,
@@ -10,7 +11,7 @@ import {
   Plus,
   Trash2,
 } from "lucide-react"
-import { invoke } from "@tauri-apps/api/core"
+import { invoke, isTauri } from "@tauri-apps/api/core"
 import { SortableList } from "./SortableList"
 import { getPreviewProfileDocument } from "./preview"
 import { copyText, saveTextFile } from "./profileFiles"
@@ -65,13 +66,16 @@ export function Profiles({
       document.removeEventListener("visibilitychange", check)
     }
   }, [preview])
-  async function share(item: Profile, copy: boolean) {
+  async function share(item: Profile, mode: "agent" | "copy" | "export") {
     setShareStatus("")
     try {
       const json = preview
         ? (item.document ?? getPreviewProfileDocument(item.name))
         : await invoke<string>("profile_document", { id: item.id })
-      if (copy) {
+      if (mode === "agent") {
+        await invoke("prepare_profile_for_agent", { json })
+        setShareStatus("Скопировано. Вставьте сообщение в чат с агентом и укажите проблемный сайт.")
+      } else if (mode === "copy") {
         await copyText(json)
         setShareStatus("JSON профиля скопирован")
       } else {
@@ -144,10 +148,15 @@ export function Profiles({
                         </Tool>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
-                        <DropdownMenuItem onSelect={() => void share(item, false)}>
+                        {isTauri() && (
+                          <DropdownMenuItem onSelect={() => void share(item, "agent")}>
+                            <Bot /> Передать агенту
+                          </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem onSelect={() => void share(item, "export")}>
                           <Download /> Экспортировать файл…
                         </DropdownMenuItem>
-                        <DropdownMenuItem onSelect={() => void share(item, true)}>
+                        <DropdownMenuItem onSelect={() => void share(item, "copy")}>
                           <ClipboardCopy /> Скопировать JSON
                         </DropdownMenuItem>
                         {!rec && (

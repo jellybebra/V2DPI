@@ -85,6 +85,43 @@ pub fn copy_text(text: String) -> Result<(), String> {
         .map_err(|e| format!("Не удалось скопировать текст. {e}"))
 }
 
+#[tauri::command]
+pub fn prepare_profile_for_agent(json: String) -> Result<(), String> {
+    if json.len() > MAX_BYTES {
+        return Err("Размер профиля превышает 2 МиБ.".into());
+    }
+    let exe = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name(if cfg!(windows) {
+            "v2dpi-agent.exe"
+        } else {
+            "v2dpi-agent"
+        });
+    if !exe.is_file() {
+        return Err("В этой сборке отсутствует v2dpi-agent.".into());
+    }
+    let dir = tempfile::Builder::new()
+        .prefix("V2DPI-profile-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    for name in ["original.json", "candidate.json"] {
+        std::fs::write(dir.path().join(name), &json).map_err(|e| e.to_string())?;
+    }
+    let prompt = format!(
+        "Помоги проверить и исправить мой профиль V2DPI.\n\nЛокальный инструмент V2DPI\n{}\n\nРабочая папка профиля\n{}\n\n\
+         Запусти инструмент с аргументом help. В рабочей папке лежат original.json и candidate.json. \
+         Изменяй candidate.json. Желательно сначала попытаться подобрать стратегию zapret так, чтобы заработало. Если не получилось, только тогда пускать в VLESS. \
+         Для подбора zapret используй zapret-test и сравни с контрольным запросом. Сравни маршрут и ответ проблемного сайта до и после изменения командами trace и test. \
+         Верни путь к готовому JSON для импорта в V2DPI и укажи, какой HTTP-код вернул сайт. \
+         Оставь текущее подключение включённым.\n\nИсходный код V2DPI\nhttps://github.com/jellybebra/V2DPI",
+        exe.display(),
+        dir.path().display()
+    );
+    copy_text(prompt)?;
+    let _ = dir.keep();
+    Ok(())
+}
+
 async fn save_text(
     window: tauri::Window,
     text: &str,
