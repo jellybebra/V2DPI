@@ -74,7 +74,7 @@
     "--dpi-desync-hostfakesplit-mod=host=www.google.com",
     "--wssize-ramp",
     "--new",
-    "--filter-tcp=443,2053,2083,2087,2096,8443",
+    "--filter-tcp=2053,2083,2087,2096,8443",
     "--hostlist-domains=discord.media",
     "--new",
     "--filter-tcp=443",
@@ -83,7 +83,7 @@
     "--dpi-desync-split-pos=1,midsld",
     "--new",
     "--filter-tcp=443",
-    "--hostlist-domains=^discord.com,^updates.discord.com,^discord.gg,^gateway.discord.gg,^discordapp.com,^cdn.discordapp.com,^media.discordapp.net,^images-ext-1.discordapp.net,^images-ext-2.discordapp.net,x.com,twitter.com",
+    "--hostlist-domains=^discord.com,^updates.discord.com,^discord.gg,^gateway.discord.gg,^discordapp.com,^cdn.discordapp.com,^media.discordapp.net,^images-ext-1.discordapp.net,^images-ext-2.discordapp.net,x.com,twitter.com,discord.media",
     "--dpi-desync=multisplit",
     "--dpi-desync-split-seqovl=568",
     "--dpi-desync-split-pos=1",
@@ -256,7 +256,7 @@
       },
       {
         "domain_suffix": "githubassets.com",
-        "outbound": "vless"
+        "outbound": "direct"
       },
       {
         "action": "reject",
@@ -292,6 +292,23 @@
         "outbound": "vless"
       },
       {
+        "domain_suffix": "fluxer.media",
+        "network": "tcp",
+        "outbound": "vless",
+        "port": 443
+      },
+      {
+        "domain_suffix": "fluxer.media",
+        "network": "udp",
+        "outbound": "direct"
+      },
+      {
+        "domain_suffix": "fluxer.media",
+        "network": "tcp",
+        "outbound": "direct",
+        "port": 7881
+      },
+      {
         "domain": [
           "usher.ttvnw.net",
           "gql.twitch.tv"
@@ -305,14 +322,6 @@
           "jtvnw.net"
         ],
         "outbound": "direct"
-      },
-      {
-        "domain_regex": [
-          "^rr[^.]*---sn-gvnuxaxjvh-3ggl\\.googlevideo\\.com$"
-        ],
-        "network": "tcp",
-        "outbound": "direct",
-        "port": 443
       },
       {
         "action": "reject",
@@ -338,7 +347,7 @@
       },
       {
         "domain_suffix": "githubassets.com",
-        "outbound": "vless"
+        "outbound": "direct"
       },
       {
         "action": "reject",
@@ -399,10 +408,6 @@
       },
       {
         "ip_is_private": true,
-        "outbound": "direct"
-      },
-      {
-        "domain_suffix": "githubassets.com",
         "outbound": "direct"
       },
       {
