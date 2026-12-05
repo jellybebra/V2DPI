@@ -1,7 +1,7 @@
+use crate::policy;
 use anyhow::{ensure, Context, Result};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
-use crate::policy;
 
 pub const PAYLOADS: &[&str] = &[
     "ACTIVE_DISCORD_UDP.bin",

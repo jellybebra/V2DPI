@@ -403,7 +403,9 @@ fn run() -> Result<(Value, bool)> {
         println!("{HELP}");
         std::process::exit(0);
     }
-    if command == "zapret-test" { return zapret::run(&args[1..]); }
+    if command == "zapret-test" {
+        return zapret::run(&args[1..]);
+    }
     if command == "__engine" {
         run_engine()?;
         std::process::exit(0);

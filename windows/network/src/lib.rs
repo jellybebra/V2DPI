@@ -10,9 +10,9 @@ mod probe;
 #[cfg(windows)]
 mod session;
 #[cfg(windows)]
-mod trial;
-#[cfg(windows)]
 mod stage;
+#[cfg(windows)]
+mod trial;
 #[cfg(windows)]
 mod xray;
 #[cfg(windows)]

@@ -1,10 +1,10 @@
 //! Root helper with a deliberately small local API. Never modifies
 //! other PF anchors or unrelated processes. The owned TUN handles system routing.
 mod custom;
-mod trial;
 mod network;
 mod policy;
 mod strategies;
+mod trial;
 use strategies::Selection;
 use v2dpi_profile::probe::ProbeTransport;
 
