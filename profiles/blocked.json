@@ -83,7 +83,7 @@
       },
       {
         "domain_suffix": "githubassets.com",
-        "outbound": "vless"
+        "outbound": "direct"
       },
       {
         "action": "reject",
@@ -119,6 +119,23 @@
         "outbound": "vless"
       },
       {
+        "domain_suffix": "fluxer.media",
+        "network": "tcp",
+        "outbound": "vless",
+        "port": 443
+      },
+      {
+        "domain_suffix": "fluxer.media",
+        "network": "udp",
+        "outbound": "direct"
+      },
+      {
+        "domain_suffix": "fluxer.media",
+        "network": "tcp",
+        "outbound": "direct",
+        "port": 7881
+      },
+      {
         "domain": [
           "usher.ttvnw.net",
           "gql.twitch.tv"
@@ -132,14 +149,6 @@
           "jtvnw.net"
         ],
         "outbound": "direct"
-      },
-      {
-        "domain_regex": [
-          "^rr[^.]*---sn-gvnuxaxjvh-3ggl\\.googlevideo\\.com$"
-        ],
-        "network": "tcp",
-        "outbound": "direct",
-        "port": 443
       },
       {
         "action": "reject",
@@ -165,7 +174,7 @@
       },
       {
         "domain_suffix": "githubassets.com",
-        "outbound": "vless"
+        "outbound": "direct"
       },
       {
         "action": "reject",
@@ -221,10 +230,6 @@
       },
       {
         "ip_is_private": true,
-        "outbound": "direct"
-      },
-      {
-        "domain_suffix": "githubassets.com",
         "outbound": "direct"
       },
       {
