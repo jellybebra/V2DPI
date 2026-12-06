@@ -599,6 +599,10 @@ pub fn start(
         &log,
     )?);
     if let Some(pool) = pool {
+        // Unlike the Windows launcher, launch_private returns before Xray binds.
+        for port in pool.socks_ports {
+            wait_listener(port, runtime)?;
+        }
         runtime.priority = Some(launch_private(
             &dns_exe,
             &["-priority", "-interface", &net.interface],

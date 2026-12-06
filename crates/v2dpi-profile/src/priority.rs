@@ -46,6 +46,7 @@ impl Route {
 
 pub struct PoolConfig {
     pub port: u16,
+    pub socks_ports: Vec<u16>,
     pub xray: Value,
     pub gateway: Value,
 }
@@ -106,6 +107,7 @@ impl PoolConfig {
         }
         Ok(Self {
             port: ports[0],
+            socks_ports: ports[1..].iter().step_by(2).copied().collect(),
             xray: json!({"log":{"loglevel":"warning"},"inbounds":inbounds,"outbounds":outbounds,"routing":{"rules":rules}}),
             gateway: json!({"listen":ports[0],"members":members,"fast":fast}),
         })

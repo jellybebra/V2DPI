@@ -37,20 +37,22 @@ function Picker({ title, placeholder, selected, disabled, choices, choose }: Pic
 }
 export function Connection({ state: s, locked, act, reordering }: ScreenProps & { reordering: boolean }) {
   const label = s.busy ? "Подождите…" : s.enabled ? "Отключить" : "Подключить"
+  const waitingForServer = s.enabled && s.auto && !s.selectedServer
   const servers = s.servers.length >= 2 ? [{ id: "#auto", name: "Автопереключение" }, ...s.servers] : s.servers
   return (
     <aside aria-label="Подключение" className="connection-panel" data-reordering={reordering && !s.busy || undefined}>
       <div className="power-area">
         <Button
-          variant={s.enabled ? "default" : "outline"}
+          variant={s.enabled && !waitingForServer ? "default" : "outline"}
           className="size-36 flex-col gap-3 rounded-full ring-[6px] ring-muted focus-visible:ring-ring/50"
           aria-pressed={s.enabled}
           disabled={locked}
           onClick={() => act({ type: "toggle" })}
         >
-          {s.busy ? <Spinner className="size-9" /> : <Power className="size-9" strokeWidth={1.75} />}
+          {s.busy || waitingForServer ? <Spinner className="size-9" /> : <Power className="size-9" strokeWidth={1.75} />}
           {label}
         </Button>
+        {waitingForServer && <p role="status" className="mt-3 text-center text-sm">Ожидание сервера</p>}
       </div>
       <FieldGroup>
         <Picker

@@ -442,11 +442,12 @@ private struct ManagementView: View {
     }
 
     private var connectionPanel: some View {
-        VStack(spacing: 0) {
+        let waitingForServer = model.isConnected && model.cascade.enabled && model.activeReserveID == nil
+        return VStack(spacing: 0) {
             Spacer()
             Button { model.isConnected.toggle() } label: {
                 VStack(spacing: 10) {
-                    if model.working {
+                    if model.working || waitingForServer {
                         ProgressView().controlSize(.regular).frame(height: 32)
                     } else {
                         Image(systemName: "power").font(.system(size: 32, weight: .medium))
@@ -464,6 +465,7 @@ private struct ManagementView: View {
             }
             .buttonStyle(.plain).disabled(model.working).allowsHitTesting(!model.busy)
             .accessibilityLabel(model.isConnected ? "Отключить" : "Подключить")
+            if waitingForServer { Text("Ожидание сервера").font(.callout).foregroundStyle(.secondary) }
             Spacer()
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
