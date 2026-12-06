@@ -102,6 +102,15 @@
       },
       {
         "domain": [
+          "ecs.office.com",
+          "officecdn.microsoft.com",
+          "f.c2r.ts.cdn.office.net",
+          "mrodevicemgr.officeapps.live.com"
+        ],
+        "outbound": "vless"
+      },
+      {
+        "domain": [
           "daily-cloudcode-pa.googleapis.com",
           "cloudcode-pa.googleapis.com",
           "aicode.googleapis.com",
