@@ -250,6 +250,8 @@ impl Desktop {
         let ink = ui.visuals().text_color();
         let fill = ui.visuals().extreme_bg_color;
         let on = self.model.enabled;
+        let waiting_for_server =
+            on && self.model.settings.cascade.enabled && self.model.priority_index.is_none();
         let label = if self.model.show_busy() {
             "Подождите…"
         } else if on {
@@ -279,7 +281,7 @@ impl Desktop {
             ),
         );
         let origin = center - vec2(0., 10.);
-        if self.model.show_busy() {
+        if self.model.show_busy() || waiting_for_server {
             Spinner::new()
                 .size(28.)
                 .paint_at(ui, Rect::from_center_size(origin, Vec2::splat(28.)));
@@ -296,6 +298,15 @@ impl Desktop {
             FontId::new(13., FontFamily::Name("Semibold".into())),
             ink,
         );
+        if waiting_for_server {
+            painter.text(
+                center + vec2(0., 44.),
+                Align2::CENTER_CENTER,
+                "Ожидание сервера",
+                FontId::proportional(11.),
+                ink,
+            );
+        }
         if response.clicked() && !self.model.busy {
             self.model.toggle();
         }

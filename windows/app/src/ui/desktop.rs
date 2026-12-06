@@ -341,12 +341,13 @@ impl Desktop {
                    "detail": if recommended { "Из каталога" } else { "Свой профиль" }})
             })
             .collect();
-        let selected = self
-            .model
-            .priority_index
-            .filter(|_| settings.cascade.enabled)
-            .and_then(|rank| settings.priority_indices().get(rank).copied())
-            .or(settings.selected);
+        let selected = if settings.cascade.enabled {
+            self.model
+                .priority_index
+                .and_then(|rank| settings.priority_indices().get(rank).copied())
+        } else {
+            settings.selected
+        };
         let progress = self.updater.progress();
         let refreshed_until: std::collections::HashMap<_, _> = self
             .model

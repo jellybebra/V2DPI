@@ -257,18 +257,67 @@ func (h healthTargets) healthy(port uint16) bool {
 	return false
 }
 
-func monitorPool(ctx context.Context, members []poolMember, check func(uint16) bool, active *atomic.Int32) {
+// Keep connections arriving during the first health check long enough to use
+// its result. Once that check finishes, an empty pool rejects new traffic.
+type poolRoute struct {
+	active      atomic.Int32
+	startupDone chan struct{}
+	waiters     chan struct{}
+}
+
+func newPoolRoute() *poolRoute {
+	return &poolRoute{startupDone: make(chan struct{}), waiters: make(chan struct{}, 128)}
+}
+
+func (r *poolRoute) selected() int32 {
+	if index := r.active.Load(); index != 0 {
+		return index
+	}
+	select {
+	case r.waiters <- struct{}{}:
+		defer func() { <-r.waiters }()
+	case <-r.startupDone:
+		return r.active.Load()
+	default:
+		return 0
+	}
+	<-r.startupDone
+	return r.active.Load()
+}
+
+func monitorPool(ctx context.Context, members []poolMember, check func(uint16) bool, route *poolRoute) {
 	policy := priorityPolicy{members: make([]memberHealth, len(members))}
 	ticks := time.NewTicker(10 * time.Second)
 	defer ticks.Stop()
+	finishStartup := sync.OnceFunc(func() { close(route.startupDone) })
+	defer finishStartup()
+	hasConnected := false
 	for {
-		results := make([]bool, len(members))
-		var group sync.WaitGroup
+		// Probe concurrently but consume results in priority order. A slow
+		// lower-ranked backup cannot hold up a confirmed primary at startup.
+		results := make([]chan bool, len(members))
 		for i, m := range members {
-			group.Go(func() { results[i] = check(m.Socks) })
+			result := make(chan bool, 1)
+			results[i] = result
+			go func() { result <- check(m.Socks) }()
 		}
-		group.Wait()
-		active.Store(int32(policy.choose(time.Now(), results)))
+		healthy := make([]bool, len(members))
+		for i, result := range results {
+			select {
+			case <-ctx.Done():
+				return
+			case healthy[i] = <-result:
+			}
+			if !hasConnected && healthy[i] {
+				hasConnected = true
+				policy.active = i + 1
+				policy.members[i].eligible = true
+				route.active.Store(int32(policy.active))
+				finishStartup()
+			}
+		}
+		route.active.Store(int32(policy.choose(time.Now(), healthy)))
+		finishStartup()
 		select {
 		case <-ctx.Done():
 			return
@@ -277,15 +326,15 @@ func monitorPool(ctx context.Context, members []poolMember, check func(uint16) b
 	}
 }
 
-func routeClient(c net.Conn, members []poolMember, active *atomic.Int32) {
+func routeClient(c net.Conn, members []poolMember, route *poolRoute) {
 	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	var first [1]byte
 	if _, err := io.ReadFull(c, first[:]); err != nil {
 		return
 	}
 	_ = c.SetReadDeadline(time.Time{})
-	selected := active.Load()
 	if first[0] == 0xfe {
+		selected := route.active.Load()
 		if selected < 0xff {
 			_, _ = c.Write([]byte{byte(selected)})
 		} else {
@@ -293,7 +342,11 @@ func routeClient(c net.Conn, members []poolMember, active *atomic.Int32) {
 		}
 		return
 	}
-	if first[0] != 5 || selected == 0 {
+	if first[0] != 5 {
+		return
+	}
+	selected := route.selected()
+	if selected == 0 {
 		return
 	}
 	up, err := net.DialTimeout("tcp4", loopback(members[selected-1].Socks), time.Second)
@@ -345,11 +398,11 @@ func servePool(ctx context.Context, iface string, conf poolConfig, check func(ui
 		peer := &physicalPeer{member: m, dialer: physicalDialer(dev.Index), dns: resolver, fast: conf.Fast}
 		go func() { errorsCh <- serveLocal(l, peer.relay) }()
 	}
-	var active atomic.Int32
+	route := newPoolRoute()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	go monitorPool(ctx, conf.Members, check, &active)
-	go func() { errorsCh <- serveLocal(main, func(c net.Conn) { routeClient(c, conf.Members, &active) }) }()
+	go monitorPool(ctx, conf.Members, check, route)
+	go func() { errorsCh <- serveLocal(main, func(c net.Conn) { routeClient(c, conf.Members, route) }) }()
 	fmt.Fprintln(os.Stderr, "V2DPI priority ready")
 	select {
 	case err := <-errorsCh:

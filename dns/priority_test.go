@@ -15,7 +15,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,6 +42,96 @@ func TestPriorityRecovery(t *testing.T) {
 	}
 }
 
+func TestPriorityStartup(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		primary, backup bool
+		want            int32
+	}{
+		{"prefer primary even if backup replies first", true, true, 1},
+		{"use confirmed backup after primary fails", false, true, 2},
+		{"no healthy route", false, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			primary := make(chan bool)
+			backup := make(chan bool)
+			last := make(chan bool)
+			replies := []chan bool{primary, backup, last}
+			route := newPoolRoute()
+			go monitorPool(ctx, []poolMember{{Socks: 1}, {Socks: 2}, {Socks: 3}}, func(port uint16) bool {
+				select {
+				case ok := <-replies[port-1]:
+					return ok
+				case <-ctx.Done():
+					return false
+				}
+			}, route)
+
+			waiter := make(chan int32, 1)
+			go func() { waiter <- route.selected() }()
+			backup <- tc.backup
+			select {
+			case <-route.startupDone:
+				t.Fatal("selected backup before primary finished")
+			default:
+			}
+			primary <- tc.primary
+			if tc.want == 0 {
+				last <- false
+			}
+			select {
+			case got := <-waiter:
+				if got != tc.want || route.active.Load() != tc.want {
+					t.Fatalf("got %d, want %d", got, tc.want)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("startup waited for a lower-ranked backup or another round")
+			}
+		})
+	}
+}
+
+func TestFirstSOCKSHandshakeSurvivesStartup(t *testing.T) {
+	upstream, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upstream.Close()
+	go func() {
+		c, err := upstream.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		var hello [3]byte
+		if _, err := io.ReadFull(c, hello[:]); err == nil && hello == [3]byte{5, 1, 0} {
+			c.Write([]byte{5, 0})
+		}
+	}()
+
+	route := newPoolRoute()
+	members := []poolMember{{Socks: uint16(upstream.Addr().(*net.TCPAddr).Port)}}
+	client, gateway := net.Pipe()
+	defer client.Close()
+	client.SetDeadline(time.Now().Add(2 * time.Second))
+	go func() { defer gateway.Close(); routeClient(gateway, members, route) }()
+	// net.Pipe.Write returns only after the gateway consumes the version byte.
+	if _, err := client.Write([]byte{5}); err != nil {
+		t.Fatal(err)
+	}
+	route.active.Store(1)
+	close(route.startupDone)
+	if _, err := client.Write([]byte{1, 0}); err != nil {
+		t.Fatal(err)
+	}
+	var reply [2]byte
+	if _, err := io.ReadFull(client, reply[:]); err != nil || reply != [2]byte{5, 0} {
+		t.Fatalf("first handshake: reply %x, err %v", reply, err)
+	}
+}
+
 func TestPriorityStatusEncoding(t *testing.T) {
 	for _, sample := range []struct {
 		index int32
@@ -51,10 +140,10 @@ func TestPriorityStatusEncoding(t *testing.T) {
 		{0, []byte{0}}, {4, []byte{4}}, {254, []byte{254}},
 		{255, []byte{255, 0, 0, 0, 255}}, {256, []byte{255, 0, 0, 1, 0}},
 	} {
-		var active atomic.Int32
-		active.Store(sample.index)
+		route := newPoolRoute()
+		route.active.Store(sample.index)
 		client, server := net.Pipe()
-		go func() { defer server.Close(); routeClient(server, nil, &active) }()
+		go func() { defer server.Close(); routeClient(server, nil, route) }()
 		client.SetDeadline(time.Now().Add(time.Second))
 		if _, err := client.Write([]byte{0xfe}); err != nil {
 			t.Fatal(err)
@@ -175,6 +264,23 @@ func TestXrayPriorityPool(t *testing.T) {
 			break
 		}
 	}
+	// Production starts the priority gateway after Xray has bound its inbounds.
+	for _, port := range []uint16{uint16(ports[0]), uint16(ports[1]), gateway.Members[0].Socks, gateway.Members[1].Socks} {
+		started := false
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+			c, err := net.DialTimeout("tcp4", loopback(port), 200*time.Millisecond)
+			if err == nil {
+				c.Close()
+				started = true
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !started {
+			t.Fatalf("Xray did not open port %d", port)
+		}
+	}
+	startedAt := time.Now()
 	done := make(chan error, 1)
 	go func() { done <- servePool(ctx, iface, gateway, targets.healthy) }()
 	defer func() {
@@ -208,8 +314,9 @@ func TestXrayPriorityPool(t *testing.T) {
 			t.Fatalf("gateway HTTPS + UDP = %v, want %v", got, want)
 		}
 	}
-	wait(1, 38*time.Second)
+	wait(1, 5*time.Second)
 	forward(true)
+	t.Logf("cold start through first successful HTTPS and UDP requests: %s", time.Since(startedAt))
 	primary()
 	wait(2, 38*time.Second)
 	forward(true)
