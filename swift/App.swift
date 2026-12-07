@@ -442,7 +442,8 @@ private struct ManagementView: View {
     }
 
     private var connectionPanel: some View {
-        let waitingForServer = model.isConnected && model.cascade.enabled && model.activeReserveID == nil
+        let needsVless = model.state.selection.custom?.usesExit("vless") ?? true
+        let waitingForServer = needsVless && model.isConnected && model.cascade.enabled && model.activeReserveID == nil
         return VStack(spacing: 0) {
             Spacer()
             Button { model.isConnected.toggle() } label: {

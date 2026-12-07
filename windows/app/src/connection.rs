@@ -49,7 +49,9 @@ impl Request {
         if (41000..=42023).contains(&self.port) {
             return Err("Порты 41000–42023 используются V2DPI".into());
         }
-        self.uri.parse().map_err(|e| e.to_string())?;
+        if !matches!(self.uri, ServerRoute::WithoutServer) {
+            self.uri.parse().map_err(|e| e.to_string())?;
+        }
         v2dpi_windows_network::validate_profile(&self.profile)
     }
 }

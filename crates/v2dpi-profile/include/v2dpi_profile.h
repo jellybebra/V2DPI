@@ -1,5 +1,6 @@
 #ifndef V2DPI_PROFILE_H
 #define V2DPI_PROFILE_H
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -16,6 +17,7 @@ char *v2dpi_outbound_identity(const uint8_t *json, size_t length);
 char *v2dpi_finder_source_text(const uint8_t *json, size_t length);
 // Returns NULL when valid, otherwise a message owned by the caller.
 char *v2dpi_finder_source_error(const uint8_t *text, size_t length);
+bool v2dpi_uses_exit(const uint8_t *json, size_t length, const char *tag);
 void v2dpi_free_string(char *text);
 
 #endif

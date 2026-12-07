@@ -44,6 +44,7 @@ pub struct Profile {
 pub struct Settings {
     pub theme: AppTheme,
     pub hide_on_startup: bool,
+    pub warp_accepted: bool,
     pub servers: Vec<Server>,
     pub selected: Option<usize>,
     pub cascade: Cascade,
@@ -94,6 +95,7 @@ impl Default for Settings {
         Self {
             theme: AppTheme::System,
             hide_on_startup: true,
+            warp_accepted: false,
             servers: Vec::new(),
             selected: None,
             cascade: Cascade::default(),
@@ -171,12 +173,17 @@ impl Settings {
 
     pub fn route(&self) -> Result<v2dpi_windows_network::ServerRoute, String> {
         use v2dpi_windows_network::ServerRoute;
+        if let Some(p) = self.current_profile() {
+            if !v2dpi_windows_network::uses_exit(&p.json, "vless")? {
+                return Ok(ServerRoute::WithoutServer);
+            }
+        }
         if !self.cascade.enabled {
-            return self
+            return Ok(self
                 .selected
                 .and_then(|i| self.servers.get(i))
                 .map(|s| ServerRoute::Single(s.uri.clone()))
-                .ok_or_else(|| "Добавьте VLESS-сервер в меню «Управление серверами»".into());
+                .unwrap_or(ServerRoute::WithoutServer));
         }
         let route = ServerRoute::Priority(
             self.priority_indices()
@@ -191,7 +198,19 @@ impl Settings {
     pub fn load() -> io::Result<Self> {
         let data = match fs::read(path()?) {
             Ok(data) => data,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let mut fresh = Self::default();
+                let key = "recommended:direct-zapret".to_owned();
+                let json = v2dpi_windows_network::builtin_profile("direct-zapret.json")
+                    .map_err(io::Error::other)?;
+                fresh.profiles.push(Profile {
+                    key: key.clone(),
+                    name: "Напрямую + zapret".into(),
+                    json,
+                });
+                fresh.profile = key;
+                return Ok(fresh);
+            }
             Err(e) => return Err(e),
         };
         Self::from_data(&protect(&data, false)?)
@@ -572,6 +591,15 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn serverless_route_survives_worker_ipc() {
+        let settings = Settings::default();
+        let data = serde_json::to_string(&settings.route().unwrap()).unwrap();
+        assert!(matches!(
+            serde_json::from_str::<v2dpi_windows_network::ServerRoute>(&data).unwrap(),
+            v2dpi_windows_network::ServerRoute::WithoutServer
+        ));
+    }
     #[test]
     fn retired_recommendation_preserves_the_selected_snapshot_and_personal_copies() {
         let retired = "recommended:githubassets-vless";

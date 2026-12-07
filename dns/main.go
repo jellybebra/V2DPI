@@ -134,7 +134,16 @@ func main() {
 	name := flag.String("resolve", "", "resolve an endpoint before starting TUN")
 	priority := flag.Bool("priority", false, "serve ordered VLESS pool on loopback")
 	udpPort := flag.Uint("check-udp", 0, "check UDP through a local SOCKS server")
+	warpFile := flag.String("warp-config", "", "emit private MASQUE configuration for the network worker")
+	dpi := flag.Int("dpi-port", 0, "local DPI broker port")
 	flag.Parse()
+	if *warpFile != "" {
+		if err := warpConfig(*warpFile, *dpi, int(*port), os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *udpPort != 0 {
 		if *udpPort <= 65535 {
 			for _, resolver := range publicChecks.udp {

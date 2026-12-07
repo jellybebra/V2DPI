@@ -69,7 +69,7 @@ struct ServerLibrary: Codable, Equatable, Sendable {
             let nodes = try priorityServers.map { try JSONSerialization.jsonObject(with: $0.outbound) }
             return try JSONSerialization.data(withJSONObject: ["priority": nodes])
         }
-        guard let selected else { throw ProxyError("Для подключения нужен VLESS-сервер") }
+        guard let selected else { return Data(#"{"serverless":true}"#.utf8) }
         return selected.outbound
     }
 

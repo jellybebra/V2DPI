@@ -15,6 +15,8 @@ pub struct ProbeTransport {
     pub trial: Option<TrialEndpoint>,
     pub interface: String,
     pub vless: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warp: Option<u16>,
     pub dpi: u16,
     pub dns: Option<u16>,
     pub dpi_policy: Option<String>,

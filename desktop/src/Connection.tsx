@@ -5,7 +5,16 @@ import type { ScreenProps } from "./types"
 import { Button } from "./components/ui/button"
 import { Spinner } from "./components/ui/spinner"
 import { Field, FieldGroup, FieldLabel } from "./components/ui/field"
-import { useId } from "react"
+import { useId, useMemo } from "react"
+import { getPreviewProfileDocument } from "./preview"
+
+function usesVless(json: string) {
+  const doc = JSON.parse(json)
+  const check = (r: {outbound?: string; rules?: typeof doc.routing.rules}): boolean =>
+    r.outbound === "vless" || !!r.rules?.some(check)
+  return doc.routing.final === "vless" || doc.routing.rules.some(check) ||
+    doc.dns.servers.some((s: {detour?: string}) => s.detour === "vless")
+}
 
 interface PickerProps {
   title: string
@@ -35,9 +44,14 @@ function Picker({ title, placeholder, selected, disabled, choices, choose }: Pic
     </Field>
   )
 }
-export function Connection({ state: s, locked, act, reordering }: ScreenProps & { reordering: boolean }) {
+export function Connection({ state: s, locked, act, reordering, preview }: ScreenProps & { reordering: boolean }) {
   const label = s.busy ? "Подождите…" : s.enabled ? "Отключить" : "Подключить"
-  const waitingForServer = s.enabled && s.auto && !s.selectedServer
+  const selected = s.profiles.find(p => p.id === s.selectedProfile)
+  const needsVless = useMemo(() => {
+    if (!preview) return !!s.needsVless
+    return !!selected && usesVless(selected.document ?? getPreviewProfileDocument(selected.name))
+  }, [selected, preview, s.needsVless])
+  const waitingForServer = needsVless && s.enabled && s.auto && !s.selectedServer
   const servers = s.servers.length >= 2 ? [{ id: "#auto", name: "Автопереключение" }, ...s.servers] : s.servers
   return (
     <aside aria-label="Подключение" className="connection-panel" data-reordering={reordering && !s.busy || undefined}>
@@ -52,6 +66,7 @@ export function Connection({ state: s, locked, act, reordering }: ScreenProps & 
           {s.busy || waitingForServer ? <Spinner className="size-9" /> : <Power className="size-9" strokeWidth={1.75} />}
           {label}
         </Button>
+        {needsVless && !s.auto && !s.selectedServer && <p role="status" className="mt-3 text-center text-sm">Для правил VLESS нужен сервер</p>}
         {waitingForServer && <p role="status" className="mt-3 text-center text-sm">Ожидание сервера</p>}
       </div>
       <FieldGroup>

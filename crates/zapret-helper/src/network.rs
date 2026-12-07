@@ -173,7 +173,7 @@ fn sing(interface: &str, source: Ipv4Addr, tun: &str, dpi: u16, ports: &Ports) -
         {"type":"direct","tag":"system-dns","listen":"127.0.0.1","listen_port":ports.resolver}],
       "outbounds":[{"type":"direct","tag":"direct","bind_interface":interface,"inet4_bind_address":source},
         {"type":"socks","tag":"dpi","server":"127.0.0.1","server_port":dpi,"version":"5"},
-        {"type":"socks","tag":"vless","server":"127.0.0.1","server_port":ports.vless,"version":"5"}],
+        v2dpi_profile::transport::outbound("vless", ports.vless)],
       "route":{"default_domain_resolver":"direct-doh","final":"direct","rules":[
         {"inbound":"system-dns","action":"hijack-dns"},{"port":53,"action":"hijack-dns"},{"ip_version":6,"action":"reject"},
         instagram_udp,{"action":"sniff","timeout":"300ms"},instagram_udp,
@@ -267,6 +267,10 @@ pub(super) fn check_custom(
         },
     );
     custom.apply(&mut config);
+    config["outbounds"]
+        .as_array_mut()
+        .unwrap()
+        .push(v2dpi_profile::transport::outbound("warp", 49960));
     let file = stage.join("check.json");
     atomic_write(&file, &serde_json::to_vec(&config)?, 0o600)?;
     checked(
@@ -525,13 +529,18 @@ pub fn start(
     stage: &Path,
     net: &Network,
     dpi: u16,
-    route: &Route,
+    route: Option<&Route>,
     rules: &[super::strategies::DomainRule],
     custom: Option<&super::custom::CustomPolicy>,
 ) -> Result<()> {
     let bin = Path::new(INSTALL).join("network");
     let mut ports = Ports::available()?;
-    let node = &route.first;
+    let needs = |tag: &str| {
+        custom.map_or(tag == "vless", |p| {
+            v2dpi_profile::transport::uses(&p.routing, &p.dns, tag)
+        })
+    };
+    let fast_retry = route.is_some_and(|r| r.first.fast_connect_retry);
     let log = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -558,60 +567,95 @@ pub fn start(
         }
     }
     // Xray consumes a data-only config from a pipe and runs as nobody.
-    let pool = if route.reserves.is_empty() {
-        None
-    } else {
-        Some(PoolConfig::new(route, node.fast_connect_retry)?)
-    };
-    let config = if let Some(pool) = &pool {
-        ports.vless = pool.port;
-        pool.xray.clone()
-    } else {
-        let ip = if let Ok(ip) = node.host.parse::<Ipv4Addr>() {
-            ip
+    if let Some(route) = route.filter(|_| needs("vless")) {
+        let node = &route.first;
+        let pool = if route.reserves.is_empty() {
+            None
         } else {
-            let cache = Path::new(INSTALL).join("last-endpoint.json");
-            let answer = checked(
-                dns_exe.to_str().unwrap(),
-                &["-interface", &net.interface, "-resolve", &node.host],
-                None,
-            );
-            match answer.and_then(|s| Ok(s.trim().parse::<Ipv4Addr>()?)) {
-                Ok(ip) => {
-                    atomic_write(&cache, &serde_json::to_vec(&(&node.host, ip))?, 0o600)?;
-                    ip
-                }
-                Err(e) => {
-                    let old = read_regular(&cache, true, 2048)
-                        .ok()
-                        .and_then(|v| serde_json::from_slice::<(String, Ipv4Addr)>(&v).ok())
-                        .filter(|(host, _)| host == &node.host);
-                    old.context(e)?.1
-                }
-            }
+            Some(PoolConfig::new(route, node.fast_connect_retry)?)
         };
-        xray_config(node, ip, ports.vless, &net.interface)
-    };
-    runtime.xray = Some(launch_private(
-        &bin.join("xray"),
-        &["run", "-c", "stdin:"],
-        &config,
-        &log,
-    )?);
-    if let Some(pool) = pool {
-        // Unlike the Windows launcher, launch_private returns before Xray binds.
-        for port in pool.socks_ports {
-            wait_listener(port, runtime)?;
-        }
-        runtime.priority = Some(launch_private(
-            &dns_exe,
-            &["-priority", "-interface", &net.interface],
-            &pool.gateway,
+        let config = if let Some(pool) = &pool {
+            ports.vless = pool.port;
+            pool.xray.clone()
+        } else {
+            let ip = if let Ok(ip) = node.host.parse::<Ipv4Addr>() {
+                ip
+            } else {
+                let cache = Path::new(INSTALL).join("last-endpoint.json");
+                let answer = checked(
+                    dns_exe.to_str().unwrap(),
+                    &["-interface", &net.interface, "-resolve", &node.host],
+                    None,
+                );
+                match answer.and_then(|s| Ok(s.trim().parse::<Ipv4Addr>()?)) {
+                    Ok(ip) => {
+                        atomic_write(&cache, &serde_json::to_vec(&(&node.host, ip))?, 0o600)?;
+                        ip
+                    }
+                    Err(e) => {
+                        let old = read_regular(&cache, true, 2048)
+                            .ok()
+                            .and_then(|v| serde_json::from_slice::<(String, Ipv4Addr)>(&v).ok())
+                            .filter(|(host, _)| host == &node.host);
+                        old.context(e)?.1
+                    }
+                }
+            };
+            xray_config(node, ip, ports.vless, &net.interface)
+        };
+        runtime.xray = Some(launch_private(
+            &bin.join("xray"),
+            &["run", "-c", "stdin:"],
+            &config,
             &log,
         )?);
-        runtime.priority_port = Some(pool.port);
+        if let Some(pool) = pool {
+            // Unlike the Windows launcher, launch_private returns before Xray binds.
+            for port in pool.socks_ports {
+                wait_listener(port, runtime)?;
+            }
+            runtime.priority = Some(launch_private(
+                &dns_exe,
+                &["-priority", "-interface", &net.interface],
+                &pool.gateway,
+                &log,
+            )?);
+            runtime.priority_port = Some(pool.port);
+        }
+        wait_listener(ports.vless, runtime)?;
+    } else {
+        ports.vless = 0;
     }
-    wait_listener(ports.vless, runtime)?;
+    let warp = if needs("warp") {
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
+            .local_addr()?
+            .port();
+        let state = Path::new(INSTALL).join("warp-device.json");
+        let (status, config, error) = run_bounded(
+            dns_exe.to_str().context("cudy-dns")?,
+            &[
+                "-warp-config",
+                state.to_str().context("WARP device")?,
+                "-dpi-port",
+                &dpi.to_string(),
+                "-port",
+                &port.to_string(),
+            ],
+            None,
+            Duration::from_secs(30),
+        )?;
+        ensure!(status.success(), "Регистрация WARP: {}", error.trim());
+        runtime.warp = Some(launch_private(
+            &bin.join("xray"),
+            &["run", "-c", "stdin:"],
+            &serde_json::from_str(&config)?,
+            &log,
+        )?);
+        wait_listener(port, runtime)?;
+        Some(port)
+    } else {
+        None
+    };
     // Failure to open the diagnostic listener must not interrupt the connection.
     runtime.trial = super::trial::start(net.clone()).ok();
     runtime.probe = Some(super::ProbeTransport {
@@ -621,7 +665,8 @@ pub fn start(
         dpi,
         dns: runtime.dns.as_ref().map(|_| ports.doh),
         dpi_policy: custom.map(|p| v2dpi_profile::probe::dpi_signature(&json!(p))),
-        fast_retry: node.fast_connect_retry,
+        fast_retry,
+        warp,
     });
     let capture = Capture {
         stage,
@@ -636,9 +681,10 @@ pub fn start(
     for stack in ["mixed", "gvisor"] {
         capture.start(runtime, stack)?;
         // A pool with no eligible server must keep the TUN and its VLESS rules in place.
-        if runtime
-            .priority_port
-            .is_some_and(|p| v2dpi_profile::priority::active_index(p).is_none())
+        if (ports.vless == 0 && needs("vless"))
+            || runtime
+                .priority_port
+                .is_some_and(|p| v2dpi_profile::priority::active_index(p).is_none())
         {
             return Ok(());
         }
@@ -696,6 +742,14 @@ impl Capture<'_> {
         if let Some(custom) = custom {
             custom.apply(&mut policy);
         }
+        if ports.vless == 0 {
+            v2dpi_profile::dns::without_vless(&mut policy["dns"]);
+        }
+        let warp = runtime.probe.as_ref().and_then(|p| p.warp).unwrap_or(0);
+        policy["outbounds"]
+            .as_array_mut()
+            .unwrap()
+            .push(v2dpi_profile::transport::outbound("warp", warp));
         // Validate before launching or modifying system routing.
         let check = stage.join("check.json");
         atomic_write(&check, &serde_json::to_vec(&policy)?, 0o600)?;
@@ -753,9 +807,10 @@ impl Capture<'_> {
                         servers.iter().any(|server| server["detour"] == "vless")
                     });
                     if uses_vless
-                        && runtime
-                            .priority_port
-                            .is_some_and(|p| v2dpi_profile::priority::active_index(p).is_none())
+                        && (ports.vless == 0
+                            || runtime.priority_port.is_some_and(|p| {
+                                v2dpi_profile::priority::active_index(p).is_none()
+                            }))
                     {
                         // An upstream DNS policy can itself require VLESS. Keep the local
                         // resolver and capture installed while every reserve is unreachable.

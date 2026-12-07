@@ -1,3 +1,5 @@
+import directProfile from "../../profiles/direct-zapret.json?raw"
+import warpProfile from "../../profiles/warp-zapret.json?raw"
 import fullProfile from "../../profiles/all-vless.json?raw"
 import splitProfile from "../../profiles/all-except-ru-vless.json?raw"
 import zapretProfile from "../../profiles/youtube-3ggl-direct.json?raw"
@@ -21,6 +23,8 @@ export function createPreview(): Snapshot {
     showInDock: navigator.platform.includes("Mac") ? localStorage.getItem("preview-show-in-dock") === "true" : undefined,
     servers: cities.map(([name, id, , latency], i) => ({ id, name, group: i ? "example.com" : null, groupId: i ? "feed":null, latency, address: id + ".example.com:443" })),
     profiles: [
+      { id:"direct-zapret", name:"Напрямую + zapret", document:directProfile, recommended:true },
+      { id:"warp-zapret", name:"WARP + zapret", document:warpProfile, recommended:true },
       { id: "blocked", name: "Заблокированное", document: blockedProfile, recommended: true },
       { id: "zapret", name: "Заблокированное + zapret", document: zapretProfile, recommended: true },
       { id: "split", document: splitProfile, name: "Всё, кроме РФ", detail: "Российские ресурсы и локальная сеть доступны напрямую", recommended: true },
@@ -71,7 +75,7 @@ export function previewAction(current: Snapshot, action: Action): Snapshot {
     case "setShowInDock": s.showInDock = action.enabled; localStorage.setItem("preview-show-in-dock", String(action.enabled)); break
     case "importProfile": return previewAction(current, {type: "saveProfile", id: action.id ?? "", json: action.json})
     case "toggle":
-      if (!s.enabled && (!s.selectedProfile || !s.selectedServer)) throw Error("Сначала выберите сервер и профиль")
+      if (!s.enabled && !s.selectedProfile) throw Error("Сначала выберите профиль")
       s.enabled = !s.enabled
       break
     case "selectServer": s.selectedServer = action.id; s.auto = false; break
@@ -119,7 +123,6 @@ export function previewAction(current: Snapshot, action: Action): Snapshot {
       s.servers = s.servers.filter(x => x.id !== action.id)
       if (s.selectedServer === action.id) s.selectedServer = s.servers[0]?.id ?? null
       if (s.servers.length < 2) s.auto = false
-      if (!s.selectedServer) s.enabled = false
       break
     case "editServer":
       if(!action.value) {

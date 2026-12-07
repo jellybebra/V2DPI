@@ -114,21 +114,23 @@ pub struct Session {
     dpi: Option<Engine>,
     broker: zapret_core::WindowsBroker,
     dns: Option<Engine>,
-    xray: crate::xray::Client,
+    warp: Option<Engine>,
+    xray: Option<crate::xray::Client>,
     uplink: UplinkMonitor,
     _stage: Option<Stage>,
 }
 
 impl Session {
     pub fn active_index(&self) -> Option<usize> {
-        self.xray.active_index()
+        self.xray.as_ref().and_then(|x| x.active_index())
     }
     pub fn failure(&mut self) -> Option<String> {
         self.tunnel
             .failure()
             .or_else(|| self.dpi.as_mut().and_then(Engine::failure))
             .or_else(|| self.broker.failure())
-            .or_else(|| self.xray.failure())
+            .or_else(|| self.xray.as_mut().and_then(|x| x.failure()))
+            .or_else(|| self.warp.as_mut().and_then(Engine::failure))
             .or_else(|| self.dns.as_mut().and_then(Engine::failure))
             .or_else(|| self.uplink.failure(Instant::now(), Endpoint::current))
     }
@@ -274,7 +276,12 @@ impl Endpoint {
 
 fn start_session(uri: &ServerRoute, json: &str, port: u16, app: &Path) -> Result<Session> {
     let policy = validation::parse(json)?;
-    let route = uri.parse()?;
+    let needs = |tag| v2dpi_profile::transport::uses(&policy["routing"], &policy["dns"], tag);
+    let route = if matches!(uri, ServerRoute::WithoutServer) || !needs("vless") {
+        None
+    } else {
+        Some(uri.parse()?)
+    };
     ensure!(
         port >= 1024 && !(41000..=42023).contains(&port),
         "Недопустимый локальный порт"
@@ -286,7 +293,7 @@ fn start_session(uri: &ServerRoute, json: &str, port: u16, app: &Path) -> Result
 
     let network = app.join("network");
     contain_worker()?;
-    let endpoint = if route.reserves.is_empty() {
+    let endpoint = if let Some(route) = route.as_ref().filter(|r| r.reserves.is_empty()) {
         Endpoint::resolve(&route.first.host, &network)?
     } else {
         // Obtain the physical interface independently of any candidate's DNS or availability.
@@ -299,11 +306,17 @@ fn start_session(uri: &ServerRoute, json: &str, port: u16, app: &Path) -> Result
         port,
     )?;
     let fast = policy["fastRetry"] == true;
-    let xray = if route.reserves.is_empty() {
-        crate::xray::Client::start(route.first.outbound(), &endpoint, fast, &network)?
-    } else {
-        crate::xray::Client::pool(&route, &endpoint, fast, &network)?
+    let xray = match route {
+        Some(r) if r.reserves.is_empty() => Some(crate::xray::Client::start(
+            r.first.outbound(),
+            &endpoint,
+            fast,
+            &network,
+        )?),
+        Some(r) => Some(crate::xray::Client::pool(&r, &endpoint, fast, &network)?),
+        None => None,
     };
+    let vless = xray.as_ref().map_or(0, |x| x.port);
     let needs_dns = v2dpi_profile::dns::uses_local_dns(&policy["dns"]);
     let dns_port = std::net::TcpListener::bind(("127.0.0.1", 0))?
         .local_addr()?
@@ -325,17 +338,12 @@ fn start_session(uri: &ServerRoute, json: &str, port: u16, app: &Path) -> Result
     } else {
         None
     };
-    let config = serde_json::to_vec(&profile::sing_config(
-        &policy,
-        xray.port,
-        broker.port,
-        dns_port,
-    )?)?;
-    let dpi_args = profile::winws_args(&policy, endpoint.interface)?;
+    let engine_profile = profile::engine_profile(&policy)?;
+    let dpi_args = profile::winws_args(&engine_profile, endpoint.interface)?;
     let stage = if dpi_args.is_empty() {
         None
     } else {
-        Some(Stage::new(&policy, &network, true)?)
+        Some(Stage::new(&engine_profile, &network, true)?)
     };
     let dpi = if let Some(files) = &stage {
         Some(launch(
@@ -349,6 +357,49 @@ fn start_session(uri: &ServerRoute, json: &str, port: u16, app: &Path) -> Result
     } else {
         None
     };
+    let mut config = profile::sing_config(&policy, vless, broker.port, dns_port)?;
+    let mut warp_port = None;
+    let warp = if needs("warp") {
+        let local = std::net::TcpListener::bind(("127.0.0.1", 0))?
+            .local_addr()?
+            .port();
+        let output = Command::new(network.join("cudy-dns.exe"))
+            .arg("-warp-config")
+            .arg(crate::stage::warp_device()?)
+            .args([
+                "-dpi-port",
+                &broker.port.to_string(),
+                "-port",
+                &local.to_string(),
+            ])
+            .stdin(Stdio::null())
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "Регистрация WARP: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        let engine = launch(
+            &network,
+            &network,
+            "xray.exe",
+            &["run".into(), "-c".into(), "stdin:".into()],
+            Some(&output.stdout),
+            " started",
+        )?;
+        let exit = config["outbounds"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|o| o["tag"] == "warp")
+            .unwrap();
+        *exit = v2dpi_profile::transport::outbound("warp", local);
+        warp_port = Some(local);
+        Some(engine)
+    } else {
+        None
+    };
+    let config = serde_json::to_vec(&config)?;
     let tunnel = launch(
         &network,
         &network,
@@ -362,7 +413,8 @@ fn start_session(uri: &ServerRoute, json: &str, port: u16, app: &Path) -> Result
         probe: v2dpi_profile::probe::ProbeTransport {
             trial: trial.as_ref().map(|s| s.endpoint.clone()),
             interface: endpoint.alias.clone(),
-            vless: xray.port,
+            vless,
+            warp: warp_port,
             dpi: broker.port,
             dns: needs_dns.then_some(dns_port),
             dpi_policy: Some(v2dpi_profile::probe::dpi_signature(&policy)),
@@ -373,6 +425,7 @@ fn start_session(uri: &ServerRoute, json: &str, port: u16, app: &Path) -> Result
         broker,
         dns,
         xray,
+        warp,
         uplink: UplinkMonitor::new(endpoint),
         _stage: stage,
         _trial: trial,
@@ -399,7 +452,8 @@ pub fn check_profile(json: &str, app: &Path) -> Result<(), String> {
         let profile = validation::parse(json)?;
         let network = app.join("network");
         let conf = profile::sing_config(&profile, 49880, 49222, 49223)?;
-        let args = profile::winws_args(&profile, 1)?;
+        let engine_profile = profile::engine_profile(&profile)?;
+        let args = profile::winws_args(&engine_profile, 1)?;
         let mut child = Command::new(network.join("sing-box.exe"))
             .args(["check", "-c", "stdin"])
             .current_dir(&network)
@@ -420,7 +474,7 @@ pub fn check_profile(json: &str, app: &Path) -> Result<(), String> {
             String::from_utf8_lossy(&output.stderr).trim()
         );
         if !args.is_empty() {
-            let stage = Stage::new(&profile, &network, false)?;
+            let stage = Stage::new(&engine_profile, &network, false)?;
             let out = Command::new(network.join("winws.exe"))
                 .arg("--dry-run")
                 .args(args)

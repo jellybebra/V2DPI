@@ -73,7 +73,7 @@ final class FakeHelper: @unchecked Sendable {
 
     static func send(_ fd: Int32, running: Bool = false, ok: Bool = true, port: Int = 49946, policy: [String: Any]? = nil, networkKey: String? = nil, version: String = "0.1.0") {
         var value: [String: Any] = ["ok": ok, "running": running, "port": port,
-            "version": version, "protocolVersion": 29, "error": ok ? NSNull() : "Network changed" as Any]
+            "version": version, "protocolVersion": 30, "error": ok ? NSNull() : "Network changed" as Any]
         if let policy { value["policy"] = policy }
         if let networkKey { value["networkKey"] = networkKey; value["networkInterface"] = "en0" }
         var data = try! JSONSerialization.data(withJSONObject: value)
@@ -317,6 +317,34 @@ struct LifecycleTests {
         print("PASS: independent server catalog, migration, TLS/REALITY links, active deletion and persistence")
     }
 
+    static func checkFirstConnectionWithoutServer() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("settings.json")
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("profiles/direct-zapret.json")
+        let document = try JSONDecoder().decode(EditableProfileConfiguration.self, from: Data(contentsOf: fixture))
+        let catalog = RecommendedCatalog(revision: 12, profiles: [RecommendedProfile(id: "direct-zapret", document: document)])
+        let port = freePort()
+        let fake = try FakeHelper { command, request, fd in
+            if command == "start" {
+                precondition((request["node"] as? [String:Any])?["serverless"] as? Bool == true)
+            }
+            FakeHelper.send(fd, running: command == "start", port: Int(port),
+                            policy: command == "policy" ? ["strategy":"general-exp","entries":[]] : nil)
+            return true
+        }
+        let service = ProxyService(settingsURL: url, profile: { throw ProxyError("Unexpected VLESS dependency") },
+                                   checkTunnel: {}, clientFactory: { try HelperClient(path: fake.path, expectedUID: getuid()) })
+        let initial = await service.prepareInitialProfile(catalog)
+        precondition(initial.selectedProfileID == "recommended:direct-zapret")
+        _ = await service.setPort(port)
+        let active = await service.setEnabled(true)
+        precondition(active.error == nil && active.running)
+        _ = await service.setEnabled(false)
+        print("PASS: new installation selects the direct profile and connects without reading a server")
+    }
+
     static func checkRecommendedSelection() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -476,7 +504,7 @@ struct LifecycleTests {
         let keyA = String(repeating: "a", count: 64), keyB = String(repeating: "b", count: 64)
         let policy = PolicySnapshot(strategy: "general-exp", entries: [])
         var selection = StrategySelection()
-        selection.custom = CustomPolicyConfiguration(routing: .object(["rules": .array([]), "final": .string("direct")]),
+        selection.custom = CustomPolicyConfiguration(routing: .object(["rules": .array([.object(["domain": .string("work.example.com"), "outbound": .string("vless")])]), "final": .string("direct")]),
             dns: .object(["servers": .array([]), "rules": .array([])]), dpiArguments: [], lists: ["test.txt": "example.com\n"])
         let base = ProfileConfiguration(key: "default", name: "Default", fastRetry: false, selection: selection, policy: policy)
         let a = base.copied(to: keyA, name: "Office")
@@ -945,6 +973,7 @@ struct LifecycleTests {
         _ = try policyClient.request("status")
         policyClient.disconnect(); policyHelper.finish()
         print("PASS: full policy IPC, large lists, Unicode search and session reuse")
+        try await checkFirstConnectionWithoutServer()
         try await checkRecommendedSelection()
         try await checkNetworkProfiles()
         try await checkNetworkProfileRollback()

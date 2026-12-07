@@ -28,7 +28,7 @@ zapret-test https://example.com/ [ПРОФИЛЬ.json ...] [--ip IPv4] [--repeat
   старые секции через --new и проверь через trace, что routing отправляет этот сайт в dpi.
 
 Работай с копией JSON. В routing.rules важен порядок. Первое применимое конечное
-действие выбирает direct (напрямую), dpi (zapret), vless или reject. sniff и resolve
+действие выбирает direct (напрямую), dpi (zapret), warp (Cloudflare MASQUE), vless или reject. sniff и resolve
 продолжают обработку. routing.final задаёт маршрут по умолчанию. dns задаёт резолверы
 и правила DNS. dpiArguments и lists задают обработку zapret. fastRetry относится к VLESS,
 youtubeStartupRetry — к локальному брокеру. Для переноса одного сайта в VLESS добавь

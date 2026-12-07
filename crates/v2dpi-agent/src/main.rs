@@ -119,16 +119,20 @@ fn config(
     let socks = |tag, port| json!({"tag":tag,"type":"socks","server":"127.0.0.1","server_port":port,"version":"5"});
     let mut servers = profile["dns"].clone();
     let mut direct = socks("direct", sink);
+    let mut warp = socks("warp", sink);
     let mut vless = socks("vless", sink);
     let mut dpi = socks("dpi", sink);
+    if live.is_some_and(|t| t.vless == 0) {
+        dns::without_vless(&mut servers);
+    }
     let entries = servers["servers"].as_array_mut().context("dns.servers")?;
     if let Some(t) = live {
         ensure!(
-            !t.interface.is_empty() && t.vless != 0 && t.dpi != 0,
+            !t.interface.is_empty() && t.dpi != 0,
             "Некорректный транспорт"
         );
         ensure!(
-            profile["fastRetry"] == t.fast_retry,
+            t.vless == 0 || profile["fastRetry"] == t.fast_retry,
             "Для сетевого теста fastRetry должен совпадать с активным подключением"
         );
         if dns::uses_local_dns(&profile["dns"]) {
@@ -149,7 +153,8 @@ fn config(
             }
         }
         direct = json!({"type":"direct","tag":"direct","bind_interface":t.interface});
-        vless = socks("vless", t.vless);
+        vless = v2dpi_profile::transport::outbound("vless", t.vless);
+        warp = v2dpi_profile::transport::outbound("warp", t.warp.unwrap_or(0));
         if t.dpi_policy.as_deref() == Some(&dpi_signature(profile)) {
             dpi = socks("dpi", t.dpi);
         }
@@ -170,7 +175,7 @@ fn config(
         "log":{"level":"debug"}, "route":routing, "dns":servers,
         "inbounds":[{"type":"direct","tag":"tun","listen":"127.0.0.1","listen_port":input,
             "network":"tcp","override_address":host,"override_port":port}],
-        "outbounds":[direct,dpi,vless]
+        "outbounds":[direct,dpi,vless,warp]
     }))
 }
 
@@ -380,6 +385,8 @@ fn probe(
         let ok = reply.status.success() && status.is_some() && route.is_some();
         if !ok {
             result["error"] = json!(match route {
+                Some("vless") if t.vless == 0 => "Для этого маршрута нужен VLESS-сервер".into(),
+                Some("warp") if t.warp.is_none() => "В активном профиле нет туннеля WARP".into(),
                 Some("reject") => "Профиль отклонил запрос".to_owned(),
                 Some("dpi") if t.dpi_policy.as_deref() != Some(&dpi_signature(profile)) =>
                     "Параметры zapret отличаются от активной сессии. Проверьте новую стратегию командой zapret-test".into(),

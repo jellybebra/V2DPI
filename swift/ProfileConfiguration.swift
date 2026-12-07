@@ -68,6 +68,15 @@ struct CustomPolicyConfiguration: Codable, Equatable, Sendable {
     var lists: [String: String]
 }
 
+extension CustomPolicyConfiguration {
+    func usesExit(_ tag: String) -> Bool {
+        guard let data = try? JSONEncoder().encode(["routing":routing, "dns":dns]) else { return false }
+        return data.withUnsafeBytes { bytes in
+            v2dpi_uses_exit(bytes.bindMemory(to: UInt8.self).baseAddress, data.count, tag)
+        }
+    }
+}
+
 struct EditableProfileConfiguration: Codable, Equatable, Sendable {
     var youtubeStartupRetry: Bool? = nil
     var name: String

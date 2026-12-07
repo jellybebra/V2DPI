@@ -7,7 +7,7 @@ on:
 permissions:
   contents: write
 concurrency:
-  group: recommended-profiles-v1
+  group: recommended-profiles-v2
 jobs:
   publish:
     if: github.ref == 'refs/heads/main'
@@ -25,10 +25,10 @@ jobs:
         run: |
           release=$(gh api graphql -F owner="${GITHUB_REPOSITORY%/*}" -F repo="${GITHUB_REPOSITORY#*/}" -f query='
             query($owner: String!, $repo: String!) {
-              repository(owner: $owner, name: $repo) { release(tagName: "profiles-v1") { id } }
+              repository(owner: $owner, name: $repo) { release(tagName: "profiles-v2") { id } }
             }' --jq '.data.repository.release.id // "absent"')
           if [ "$release" != absent ]; then
-            gh release download profiles-v1 --pattern catalog.json --output previous.json
+            gh release download profiles-v2 --pattern catalog.json --output previous.json
           fi
           node scripts/sign-catalog.mjs
       - name: Publish catalog
@@ -36,7 +36,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ -f previous.json ]; then
-            gh release upload profiles-v1 catalog.json --clobber
+            gh release upload profiles-v2 catalog.json --clobber
           else
-            gh release create profiles-v1 catalog.json --target "$(git rev-parse HEAD)" --prerelease --latest=false --title 'Каталог профилей' --notes 'Обновление из раздела «Рекомендуемые» в V2DPI.'
+            gh release create profiles-v2 catalog.json --target "$(git rev-parse HEAD)" --prerelease --latest=false --title 'Каталог профилей' --notes 'Обновление из раздела «Рекомендуемые» в V2DPI.'
           fi

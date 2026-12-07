@@ -112,7 +112,7 @@ final class HelperClient {
         let reply = try JSONDecoder().decode(HelperReply.self, from: line)
         pending.removeSubrange(...end)
         guard reply.version == (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"),
-              reply.protocolVersion == 29 else {
+              reply.protocolVersion == 30 else {
             throw OutdatedHelper()
         }
         completed = true

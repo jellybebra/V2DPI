@@ -14,6 +14,8 @@ pub(crate) fn builtin(path: &Path) -> Result<Value> {
     }
     let data = match path.file_name().and_then(|s| s.to_str()) {
         Some("youtube-3ggl-direct.json") => profile!("youtube-3ggl-direct"),
+        Some("direct-zapret.json") => profile!("direct-zapret"),
+        Some("warp-zapret.json") => profile!("warp-zapret"),
         Some("blocked.json") => profile!("blocked"),
         Some("discord-vless.json") => profile!("discord-vless"),
         Some("all-vless.json") => profile!("all-vless"),
@@ -35,6 +37,9 @@ pub(crate) fn sing_config(
     let rules = route["rules"].as_array_mut().context("routing.rules")?;
     rules.retain(|r| r["inbound"] != "system-dns");
     let mut dns = profile["dns"].clone();
+    if xray_port == 0 {
+        v2dpi_profile::dns::without_vless(&mut dns);
+    }
     v2dpi_profile::dns::set_local_dns_port(
         dns["servers"].as_array_mut().context("dns.servers")?,
         dns_port,
@@ -46,9 +51,21 @@ pub(crate) fn sing_config(
         "inbounds":[{"type":"tun","tag":"tun","interface_name":"V2DPI",
             "address":["172.30.253.1/30","fd25:2d:91::1/126"], "mtu":1500,
             "auto_route":true,"strict_route":true,"stack":"system"}],
-        "outbounds":[{"type":"direct","tag":"direct"},{"type":"socks","tag":"dpi","server":"127.0.0.1","server_port":broker_port,"version":"5"}, {"type":"socks","tag":"vless","server":"127.0.0.1","server_port":xray_port,"version":"5"}],
+        "outbounds":[{"type":"direct","tag":"direct"},{"type":"socks","tag":"dpi","server":"127.0.0.1","server_port":broker_port,"version":"5"}, v2dpi_profile::transport::outbound("vless",xray_port),v2dpi_profile::transport::outbound("warp",0)],
         "dns":dns, "route":route
     }))
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn engine_profile(profile: &Value) -> Result<Value> {
+    let mut effective = profile.clone();
+    let site: Vec<String> = serde_json::from_value(profile["dpiArguments"].clone())?;
+    effective["dpiArguments"] = json!(v2dpi_profile::transport::dpi_arguments(
+        &profile["routing"],
+        &profile["dns"],
+        &site
+    ));
+    Ok(effective)
 }
 
 #[cfg(any(windows, test))]
@@ -104,7 +121,9 @@ mod tests {
     #[cfg(windows)]
     use std::path::PathBuf;
 
-    const PROFILES: [&str; 5] = [
+    const PROFILES: [&str; 7] = [
+        "direct-zapret.json",
+        "warp-zapret.json",
         "blocked.json",
         "all-vless.json",
         "discord-vless.json",

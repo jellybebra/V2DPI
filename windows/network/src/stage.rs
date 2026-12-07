@@ -119,6 +119,18 @@ fn secure_directory() -> Result<PathBuf> {
         guid.data3,
         u64::from_ne_bytes(guid.data4)
     ));
+    create_private_directory(dest, false)
+}
+
+// The system directory is administrator-controlled, including the parent of the stable path.
+pub(super) fn warp_device() -> Result<PathBuf> {
+    Ok(
+        create_private_directory(windows_directory()?.join("V2DPI-WARP"), true)?
+            .join("device.json"),
+    )
+}
+
+fn create_private_directory(dest: PathBuf, existing: bool) -> Result<PathBuf> {
     let wide: Vec<_> = dest.as_os_str().encode_wide().chain(Some(0)).collect();
     let acl: Vec<_> = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)\0"
         .encode_utf16()
@@ -142,7 +154,7 @@ fn secure_directory() -> Result<PathBuf> {
         let created = CreateDirectoryW(wide.as_ptr(), &access);
         let error = io::Error::last_os_error();
         LocalFree(descriptor);
-        if created == 0 {
+        if created == 0 && !(existing && error.kind() == io::ErrorKind::AlreadyExists) {
             return Err(error).context("Не удалось создать закрытую папку сессии");
         }
     }

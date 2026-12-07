@@ -61,6 +61,7 @@ export interface Snapshot {
   finder: Finder
   servers: Server[]
   profiles: Profile[]
+  needsVless?: boolean
   selectedServer: string | null
   selectedProfile: string | null
   enabled: boolean

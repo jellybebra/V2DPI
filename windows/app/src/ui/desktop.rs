@@ -366,6 +366,7 @@ impl Desktop {
             "finder": self.finder.snapshot(&self.model),
             "port": settings.port, "autostart": self.model.autostart(),
             "selectedServer": selected.and_then(|i| servers.get(i)).map(|s| &s["id"]),
+            "needsVless": settings.current_profile().is_some_and(|p| v2dpi_windows_network::uses_exit(&p.json, "vless").unwrap_or(false)),
             "selectedProfile": (!settings.profile.is_empty()).then_some(&settings.profile),
             "servers": servers, "profiles": profiles,
             "catalogUpdate": {"available": self.model.catalog_update_available(),

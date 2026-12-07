@@ -11,8 +11,8 @@ use std::{
 };
 
 const LIMIT: u64 = 6_000_000;
-const INSTALLED: &str = "recommended-v1.json";
-const PENDING: &str = "recommended-pending-v1.json";
+const INSTALLED: &str = "recommended-v2.json";
+const PENDING: &str = "recommended-pending-v2.json";
 pub const MANAGED_PREFIX: &str = "recommended:";
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -56,6 +56,8 @@ pub fn bundled() -> Catalog {
             .parse()
             .expect("catalog revision"),
         profiles: vec![
+            entry!("direct-zapret"),
+            entry!("warp-zapret"),
             entry!("blocked"),
             entry!("youtube-3ggl-direct"),
             entry!("discord-vless"),
@@ -122,7 +124,7 @@ pub fn local(directory: &Path) -> Catalog {
 }
 
 fn download() -> Result<Option<Vec<u8>>> {
-    let url = format!("{}/download/profiles-v1/catalog.json", release_url());
+    let url = format!("{}/download/profiles-v2/catalog.json", release_url());
     fetch_bytes(&url, LIMIT, true, None)
 }
 

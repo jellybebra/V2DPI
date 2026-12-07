@@ -25,12 +25,14 @@ pub use stage::prepare_worker_environment;
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum ServerRoute {
+    WithoutServer,
     Single(String),
     Priority(Vec<String>),
 }
 impl ServerRoute {
     pub fn parse(&self) -> anyhow::Result<v2dpi_profile::priority::Route> {
         let links = match self {
+            Self::WithoutServer => anyhow::bail!("VLESS-сервер не выбран"),
             Self::Single(link) => std::slice::from_ref(link),
             Self::Priority(links) => {
                 anyhow::ensure!(
@@ -59,6 +61,16 @@ pub fn validate_profile(json: &str) -> Result<(), String> {
     validation::parse(json)
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+pub fn uses_exit(json: &str, tag: &str) -> Result<bool, String> {
+    #[derive(serde::Deserialize)]
+    struct Policy {
+        routing: serde_json::Value,
+        dns: serde_json::Value,
+    }
+    let p: Policy = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    Ok(v2dpi_profile::transport::uses(&p.routing, &p.dns, tag))
 }
 
 pub fn server_identity(uri: &str) -> Result<String, String> {

@@ -277,7 +277,29 @@ impl Model {
         self.persist(next)
     }
 
+    fn accept_warp(settings: &mut Settings) -> Result<(), String> {
+        if !settings.warp_accepted
+            && network::uses_exit(
+                &settings.current_profile().ok_or("Выберите профиль")?.json,
+                "warp",
+            )?
+        {
+            if !crate::ui::confirm_warp() {
+                return Err("Регистрация WARP отменена".into());
+            }
+            settings.warp_accepted = true;
+        }
+        Ok(())
+    }
+
     fn connect(&mut self) -> Result<(), String> {
+        if !self.settings.warp_accepted {
+            let mut next = self.settings.clone();
+            Self::accept_warp(&mut next)?;
+            if next.warp_accepted {
+                self.persist(next)?;
+            }
+        }
         let uri = self.settings.route()?;
         let profile = self.settings.current_profile().ok_or("Выберите профиль")?;
         network::validate_profile(&profile.json)?;
@@ -320,10 +342,11 @@ impl Model {
     }
     // The worker keeps the old session configuration until it can restore it or
     // acknowledge a successful switch. The user sees the check mark move at ACK.
-    fn apply(&mut self, next: Settings) -> Result<(), String> {
+    fn apply(&mut self, mut next: Settings) -> Result<(), String> {
         if !self.enabled {
             return self.persist(next);
         }
+        Self::accept_warp(&mut next)?;
         let c = self.connection.as_ref().ok_or("Подключение завершилось")?;
         let uri = next.route()?;
         let config = &next.current_profile().ok_or("Выберите профиль")?.json;

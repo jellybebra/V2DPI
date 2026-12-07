@@ -1,6 +1,7 @@
 pub mod dns;
 pub mod policy;
 pub mod probe;
+pub mod transport;
 pub mod validation;
 pub mod vless;
 

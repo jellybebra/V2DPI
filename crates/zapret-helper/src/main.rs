@@ -138,7 +138,7 @@ impl Response {
             error: None,
             version: VERSION.into(),
             selection: Selection::default(),
-            protocol_version: 29,
+            protocol_version: 30,
             priority_port: None,
             probe: None,
             priority_index: None,
@@ -198,7 +198,7 @@ impl Network {
 struct WorkerInput {
     #[serde(default)]
     network_key: Option<String>,
-    node: network::Route,
+    node: Option<network::Route>,
     selection: Selection,
 }
 
@@ -815,6 +815,7 @@ struct Runtime {
     system_dns: Option<Child>,
     dns: Option<Child>,
     xray: Option<Child>,
+    warp: Option<Child>,
     tun: Option<Child>,
     engine: Option<Child>,
     broker: Option<Child>,
@@ -829,6 +830,7 @@ impl Runtime {
             system_dns: None,
             dns: None,
             xray: None,
+            warp: None,
             tun: None,
             engine: None,
             broker: None,
@@ -841,6 +843,7 @@ impl Runtime {
             &mut self.tun,
             &mut self.dns,
             &mut self.xray,
+            &mut self.warp,
             &mut self.engine,
             &mut self.broker,
         ]
@@ -858,6 +861,7 @@ impl Runtime {
             &mut self.system_dns,
             &mut self.tun,
             &mut self.xray,
+            &mut self.warp,
             &mut self.dns,
             &mut self.broker,
             &mut self.engine,
@@ -961,6 +965,7 @@ fn worker(
     port: u16,
     selection: Selection,
     node: Option<network::Route>,
+    capture: bool,
     expected_network: Option<String>,
 ) -> Result<()> {
     root_required()?;
@@ -980,7 +985,7 @@ fn worker(
     } else {
         original
     };
-    if node.is_some() {
+    if capture {
         network::check_tun()?;
     }
     let network = preflight(port, &directory, true, &selection)?;
@@ -1108,13 +1113,13 @@ fn worker(
         thread::sleep(Duration::from_millis(100));
     }
     ensure!(ready, "Local SOCKS5 proxy failed its readiness check");
-    if let Some(node) = node {
+    if capture {
         network::start(
             &mut runtime,
             stage.path(),
             &network,
             port,
-            &node,
+            node.as_ref(),
             rules,
             selection.custom.as_ref(),
         )?;
@@ -1155,7 +1160,7 @@ impl WorkerProcess {
     fn start(
         port: u16,
         selection: &Selection,
-        node: &network::Route,
+        node: Option<&network::Route>,
         network_key: Option<&str>,
     ) -> Result<Self> {
         let mut child = Command::new(Path::new(INSTALL).join("zapret-helper"))
@@ -1395,13 +1400,14 @@ impl Controller {
         let node = match req
             .node
             .as_ref()
-            .context("Нет профиля VLESS")
-            .and_then(network::Route::import)
+            .filter(|node| node.get("serverless") != Some(&serde_json::Value::Bool(true)))
+            .map(network::Route::import)
+            .transpose()
         {
             Ok(value) => value,
             Err(e) => return self.reject(e),
         };
-        match WorkerProcess::start(port, &selection, &node, req.network_key.as_deref()) {
+        match WorkerProcess::start(port, &selection, node.as_ref(), req.network_key.as_deref()) {
             Ok(worker) => {
                 let probe = worker.probe.clone();
                 self.worker = Some(worker);
@@ -1671,13 +1677,13 @@ fn main_inner() -> Result<()> {
         Some("--serve") => serve()?,
         Some("--uninstall") => uninstall()?,
         #[cfg(debug_assertions)]
-        Some("--probe-dpi") => worker(port, selection, None, None)?,
+        Some("--probe-dpi") => worker(port, selection, None, false, None)?,
         Some("--worker") => {
             let mut data = String::new();
             std::io::stdin().lock().take(1_200_000).read_line(&mut data)?;
             let input: WorkerInput = serde_json::from_str(&data)?;
             input.selection.validate()?;
-            worker(port, input.selection, Some(input.node), input.network_key)?
+            worker(port, input.selection, input.node, true, input.network_key)?
         },
         Some("--broker") => broker(value(&args, "--interface")?.context("Missing interface")?, value(&args, "--source-ip")?.context("Missing source IP")?.parse()?, port, args.iter().any(|a| a == "--youtube-startup-retry"))?,
         Some("--check") => {

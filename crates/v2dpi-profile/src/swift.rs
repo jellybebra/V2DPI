@@ -103,3 +103,19 @@ pub unsafe extern "C" fn v2dpi_finder_source_error(text: *const u8, len: usize) 
         .map(|e| CString::new(e.to_string()).unwrap_or_default().into_raw())
         .unwrap_or(ptr::null_mut())
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn v2dpi_uses_exit(data: *const u8, len: usize, tag: *const c_char) -> bool {
+    if data.is_null() || tag.is_null() {
+        return false;
+    }
+    let Ok(tag) = unsafe { std::ffi::CStr::from_ptr(tag) }.to_str() else {
+        return false;
+    };
+    let Ok(p) =
+        serde_json::from_slice::<serde_json::Value>(unsafe { slice::from_raw_parts(data, len) })
+    else {
+        return false;
+    };
+    crate::transport::uses(&p["routing"], &p["dns"], tag)
+}

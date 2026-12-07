@@ -25,6 +25,16 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK},
 };
 
+pub fn confirm_warp() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO,
+    };
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(),
+            wide("V2DPI зарегистрирует устройство в Cloudflare. Принять условия WARP и подключиться?\nhttps://www.cloudflare.com/application/terms/").as_ptr(),
+            wide("Cloudflare WARP").as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES
+    }
+}
 pub fn show_error(hwnd: HWND, message: &str) {
     unsafe {
         MessageBoxW(

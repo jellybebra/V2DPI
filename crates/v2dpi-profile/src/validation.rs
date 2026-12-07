@@ -47,7 +47,7 @@ fn rules(v: &Value, dns: bool) -> Result<()> {
         fields(rule, &format!("{common} {extra}"), "rules")?;
         if let Some(tag) = rule.get("outbound") {
             ensure!(
-                matches!(tag.as_str(), Some("direct" | "vless" | "dpi")),
+                matches!(tag.as_str(), Some("direct" | "vless" | "dpi" | "warp")),
                 "Неизвестный исходящий маршрут"
             );
         }
@@ -210,7 +210,7 @@ pub fn parse(text: &str) -> Result<Value> {
     ensure!(
         matches!(
             p["routing"]["final"].as_str(),
-            Some("direct" | "vless" | "dpi")
+            Some("direct" | "vless" | "dpi" | "warp")
         ),
         "Неизвестный основной маршрут"
     );
@@ -261,7 +261,7 @@ pub fn parse(text: &str) -> Result<Value> {
         );
         ensure!(
             srv.get("detour")
-                .is_none_or(|d| d == "direct" || d == "vless"),
+                .is_none_or(|d| matches!(d.as_str(), Some("direct" | "vless" | "dpi" | "warp"))),
             "Неизвестный маршрут DNS"
         );
     }

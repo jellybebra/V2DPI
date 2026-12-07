@@ -496,6 +496,13 @@
         ]
       },
       {
+        "domain": "youtubeembeddedplayer.googleapis.com",
+        "domain_suffix": "youtubekids.com",
+        "network": "tcp",
+        "outbound": "dpi",
+        "port": 443
+      },
+      {
         "domain_suffix": [
           "youtube.com",
           "youtu.be",

@@ -17,6 +17,7 @@ struct ProxySettings: Codable, Sendable {
     var defaultConfiguration: ProfileConfiguration? // Legacy Wi-Fi storage, removed during migration.
     var selectedProfileID: String?
     var configurations: [ProfileConfiguration]?
+    var warpAccepted: Bool?
     var lastEnabled = false
     var fastRetry: Bool?
     var selection: StrategySelection?
@@ -57,6 +58,21 @@ actor ProxyService {
     private let logger = Logger(subsystem: "com.jellybebra.zapret-cudy", category: "lifecycle")
     private var recoveryPending = false
     private var migrateSettings = false
+    private var freshInstall = false
+    func prepareInitialProfile(_ catalog: RecommendedCatalog) -> ProxyState {
+        guard freshInstall, settings.selectedProfileID == nil, (settings.configurations ?? []).isEmpty,
+              let entry = catalog.profiles.first(where: { $0.id == "direct-zapret" }) else { return state() }
+        do {
+            let blank = ProfileConfiguration(key: entry.key, name: entry.document.name, fastRetry: false,
+                selection: StrategySelection(), policy: PolicySnapshot(strategy: "", entries: []))
+            let config = try entry.document.updating(blank)
+            settings.configurations = [config]
+            settings.selectedProfileID = config.key
+            freshInstall = false
+            try save()
+        } catch { self.error = error.localizedDescription }
+        return state()
+    }
     private var settings = ProxySettings()
     private var client: HelperClient?
     private var activeConfiguration: ProfileConfiguration?
@@ -77,7 +93,8 @@ actor ProxyService {
         self.settingsURL = settingsURL ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("com.jellybebra.zapret-cudy", isDirectory: true)
             .appendingPathComponent("settings.json")
-        if FileManager.default.fileExists(atPath: self.settingsURL.path) {
+        freshInstall = !FileManager.default.fileExists(atPath: self.settingsURL.path)
+        if !freshInstall {
             do {
                 settings = try JSONDecoder().decode(ProxySettings.self, from: Data(contentsOf: self.settingsURL))
                 try Self.validatePort(settings.port)
@@ -167,18 +184,51 @@ actor ProxyService {
         throw ProxyError("Помощник не запустился после установки")
     }
 
+    @MainActor private static func confirmWarp() -> Bool {
+        let prompt = NSAlert()
+        prompt.messageText = "Подключить Cloudflare WARP?"
+        prompt.informativeText = "V2DPI зарегистрирует устройство в Cloudflare. Подключаясь, вы принимаете условия WARP."
+        prompt.addButton(withTitle: "Подключить")
+        prompt.addButton(withTitle: "Отмена")
+        prompt.addButton(withTitle: "Открыть условия")
+        NSApp.activate(ignoringOtherApps: true)
+        while true {
+            switch prompt.runModal() {
+            case .alertFirstButtonReturn: return true
+            case .alertThirdButtonReturn: NSWorkspace.shared.open(URL(string: "https://www.cloudflare.com/application/terms/")!)
+            default: return false
+            }
+        }
+    }
+
     private func start(allowInstall: Bool, upgradeOutdated: Bool = false, nodeOverride: Data? = nil) throws {
         if running { return }
         try connect(allowInstall: allowInstall, upgradeOutdated: upgradeOutdated)
         let configuration = selectedConfiguration
         if let config = configuration {
             let policy = try inspectPolicy(selection: config.selection, networkKey: nil)
-            guard policy.matchesSaved(config.policy) else {
+            if config.key == "recommended:direct-zapret" && config.policy.entries.isEmpty {
+                // Capture and validate the bundled rules on the first explicit connection.
+                let reply = try client!.request("validate", port: settings.port, selection: config.selection)
+                guard reply.ok else { throw ProxyError(reply.error ?? "Ошибка проверки профиля") }
+                if let index = settings.configurations?.firstIndex(where: { $0.key == config.key }) {
+                    settings.configurations?[index].policy = policy
+                    try save()
+                }
+            } else if !policy.matchesSaved(config.policy) {
                 throw ProxyError("Движок изменился: профиль «\(config.name)» требует проверки и повторного сохранения")
             }
         }
+        if configuration?.selection.custom?.usesExit("warp") == true && settings.warpAccepted != true {
+            let agreed = Thread.isMainThread ? MainActor.assumeIsolated { Self.confirmWarp() } : DispatchQueue.main.sync { Self.confirmWarp() }
+            guard agreed else { throw ProxyError("Регистрация WARP отменена") }
+            settings.warpAccepted = true
+            try save()
+        }
         let port = settings.port
-        let node = try VLESSProfile.connectionProfile(nodeOverride ?? profile(), fastRetry: configuration?.fastRetry ?? settings.fastRetry ?? false)
+        let usesVless = configuration?.selection.custom?.usesExit("vless") ?? true
+        let connection = usesVless ? try (nodeOverride ?? profile()) : Data(#"{"serverless":true}"#.utf8)
+        let node = try VLESSProfile.connectionProfile(connection, fastRetry: configuration?.fastRetry ?? settings.fastRetry ?? false)
         try checkTunnel()
         try checkPort(port)
         let reply = try client!.request("start", port: port, selection: configuration?.selection ?? settings.selection ?? StrategySelection(), node: node)
@@ -516,7 +566,9 @@ actor ProxyService {
             guard let config = settings.configurations?.first(where: { $0.key == key }) else { throw ProxyError("Профиль не найден") }
             if before.lastEnabled {
                 let policy = try inspectPolicy(selection: config.selection, networkKey: nil)
-                guard policy.matchesSaved(config.policy) else { throw ProxyError("Профиль требует проверки после обновления движка") }
+                if key == "recommended:direct-zapret" && config.policy.entries.isEmpty {
+                    if let index = settings.configurations?.firstIndex(where: { $0.key == key }) { settings.configurations?[index].policy = policy }
+                } else if !policy.matchesSaved(config.policy) { throw ProxyError("Профиль требует проверки после обновления движка") }
             }
             settings.selectedProfileID = key
             if before.lastEnabled { activationAttempted = true; try stop(); try start(allowInstall: false) }
@@ -973,7 +1025,7 @@ final class ProxyModel: ObservableObject {
         self.service = service
         history.record("Запуск V2DPI")
         Task {
-            do { try await loadCatalog(applyingUpdate: false) }
+            do { try await loadCatalog(applyingUpdate: false); update(await service.prepareInitialProfile(catalog)) }
             catch { catalogError = error.localizedDescription }
         }
         wakeObserver = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)

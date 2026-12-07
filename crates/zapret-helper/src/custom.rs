@@ -174,8 +174,8 @@ impl CustomPolicy {
             args.push(format!("--uid={ENGINE_UID}:{GROUP}"));
         }
         args.extend(
-            self.dpi_arguments
-                .iter()
+            v2dpi_profile::transport::dpi_arguments(&self.routing, &self.dns, &self.dpi_arguments)
+                .into_iter()
                 .map(|v| v.replace("[списки]", &directory.to_string_lossy())),
         );
         Ok(args)
