@@ -240,6 +240,47 @@ fn validate_interface(name: &str) -> Result<()> {
 fn run(program: &str, args: &[&str], input: Option<&str>) -> Result<(ExitStatus, String, String)> {
     run_bounded(program, args, input, Duration::from_secs(10))
 }
+
+// launchd can coalesce a background worker's short sleeps. Wait for the
+// kernel to signal child exit so each startup command can proceed immediately.
+fn wait_for_command(child: &mut Child, timeout: Duration) -> Result<Option<ExitStatus>> {
+    use rustix::event::kqueue::{kevent, kqueue, Event, EventFilter, EventFlags, ProcessEvents};
+    use rustix::{io::Errno, process::Pid};
+
+    let deadline = Instant::now() + timeout;
+    let queue = kqueue()?;
+    let change = Event::new(
+        EventFilter::Proc {
+            pid: Pid::from_child(child),
+            flags: ProcessEvents::EXIT,
+        },
+        EventFlags::ADD | EventFlags::ONESHOT,
+        std::ptr::null_mut(),
+    );
+    loop {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Ok(child.try_wait()?);
+        };
+        let mut events = [change];
+        // SAFETY: this filter references only our unreaped child PID and no fds.
+        let result = unsafe { kevent(&queue, &[change], &mut events, Some(remaining)) };
+        let error = match result {
+            Ok(0) => return Ok(child.try_wait()?),
+            Ok(_) if events[0].flags().contains(EventFlags::ERROR) => {
+                Errno::from_raw_os_error(events[0].data() as i32)
+            }
+            Ok(_) => return Ok(Some(child.wait()?)),
+            Err(error) => error,
+        };
+        match error {
+            Errno::INTR => continue,
+            // A short-lived command can exit before the filter is registered.
+            Errno::SRCH => return Ok(Some(child.wait()?)),
+            _ => return Err(error.into()),
+        }
+    }
+}
+
 fn run_bounded(
     program: &str,
     args: &[&str],
@@ -261,25 +302,20 @@ fn run_bounded(
         .stderr(err.try_clone()?)
         .spawn()
         .with_context(|| format!("Cannot run {program}"))?;
-    if let Some(text) = input {
-        child
-            .stdin
-            .take()
-            .context("Missing stdin")?
-            .write_all(text.as_bytes())?;
-    }
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
+    let status = (|| -> Result<ExitStatus> {
+        if let Some(text) = input {
+            child
+                .stdin
+                .take()
+                .context("Missing stdin")?
+                .write_all(text.as_bytes())?;
         }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("{program} timed out");
-        }
-        thread::sleep(Duration::from_millis(20));
-    };
+        wait_for_command(&mut child, timeout)?.with_context(|| format!("{program} timed out"))
+    })()
+    .inspect_err(|_| {
+        let _ = child.kill();
+        let _ = child.wait();
+    })?;
     out.seek(SeekFrom::Start(0))?;
     err.seek(SeekFrom::Start(0))?;
     let mut stdout = String::new();
@@ -717,7 +753,7 @@ fn install(owner: u32, source: &Path) -> Result<()> {
 <key>ProgramArguments</key><array><string>{INSTALL}/zapret-helper</string><string>--serve</string></array>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
 <key>ThrottleInterval</key><integer>5</integer>
-<key>ProcessType</key><string>Background</string>
+<key>ProcessType</key><string>Standard</string>
 <key>ExitTimeOut</key><integer>60</integer>
 <key>Umask</key><integer>63</integer>
 </dict></plist>
@@ -1376,6 +1412,8 @@ impl Controller {
                     selection,
                     ..Response::stopped(port)
                 };
+                // Include an already selected server in the reply to the Connect button.
+                self.refresh();
             }
             Err(error) => self.status = Response::failure(port, format!("{error:#}")),
         }
@@ -1670,6 +1708,48 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bounded_command_preserves_exit_status_and_output() {
+        let (status, out, err) = run(
+            "/bin/sh",
+            &["-c", "/bin/cat; echo diagnostic >&2; exit 7"],
+            Some("input"),
+        )
+        .unwrap();
+        assert_eq!(status.code(), Some(7));
+        assert_eq!(out, "input");
+        assert_eq!(err, "diagnostic\n");
+    }
+
+    #[test]
+    fn bounded_command_terminates_and_reaps_on_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("pid");
+        let error = run_bounded(
+            "/bin/sh",
+            &[
+                "-c",
+                "echo $$ > \"$1\"; exec /bin/sleep 60",
+                "sleep",
+                pidfile.to_str().unwrap(),
+            ],
+            None,
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("timed out"));
+        let pid = fs::read_to_string(pidfile)
+            .unwrap()
+            .trim()
+            .parse::<i32>()
+            .unwrap();
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+    }
+
     #[test]
     fn ipc_reports_build_version() {
         assert_eq!(Response::stopped(DEFAULT_PORT).version, VERSION);
