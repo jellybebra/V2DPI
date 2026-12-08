@@ -166,9 +166,37 @@ mod tests {
         }
     }
 
+    // Only the blocked + zapret profile skips these two direct YouTube caches.
+    // Compare the variants against the remaining shared policy.
+    fn base_without_direct_cache_exclusions() -> Value {
+        let mut base = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
+        let hosts = [
+            "rr4---sn-5goeen7y.googlevideo.com",
+            "rr5---sn-u14g55-5m.googlevideo.com",
+        ];
+        for (section, expected) in [
+            (
+                "dns",
+                json!({"domain": hosts, "action": "predefined", "rcode": "NXDOMAIN"}),
+            ),
+            (
+                "routing",
+                json!({"domain": hosts, "network": "tcp", "port": 443, "action": "reject", "no_drop": true}),
+            ),
+        ] {
+            let rules = base[section]["rules"].as_array_mut().unwrap();
+            let index = rules
+                .iter()
+                .position(|rule| *rule == expected)
+                .unwrap_or_else(|| panic!("missing direct YouTube cache exclusion in {section}"));
+            rules.remove(index);
+        }
+        base
+    }
+
     #[test]
     fn blocked_keeps_base_policy_and_replaces_each_dpi_route() {
-        let mut base = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
+        let mut base = base_without_direct_cache_exclusions();
         let blocked = builtin(Path::new("blocked.json")).unwrap();
         for rule in base["routing"]["rules"].as_array_mut().unwrap() {
             if rule["outbound"] == "dpi" {
@@ -215,7 +243,7 @@ mod tests {
 
     #[test]
     fn discord_vless_variant_keeps_the_rest_of_the_base_policy() {
-        let mut base = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
+        let mut base = base_without_direct_cache_exclusions();
         let mut variant = builtin(Path::new("discord-vless.json")).unwrap();
         assert_ne!(base["name"], variant["name"]);
         variant["name"] = base["name"].clone();
