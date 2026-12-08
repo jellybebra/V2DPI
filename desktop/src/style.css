@@ -88,7 +88,6 @@
 .management { @apply h-dvh min-w-[calc(41rem+1px)]; }
 .left-panel { @apply grid h-full min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] gap-0; }
 .tabs-bar { @apply border-b px-5 py-3; }
-.page { @apply min-h-0 min-w-0 space-y-4 overflow-auto p-5; container-type: inline-size; }
 .page-heading, .section-heading, .toolbar { @apply flex items-center gap-2; }
 .page-heading, .section-heading { @apply justify-between; }
 .section-heading { @apply mb-2; }
@@ -133,8 +132,21 @@ body:has([role=dialog]) .page > .error { display: none; }
 @media (forced-colors: active) {
   .tabs-bar [role=tab]:focus-visible::after { background: Highlight; forced-color-adjust: none; }
 }
-.page { @apply space-y-4 p-6; }
-.page-settings { @apply flex flex-col; }
+.page { @apply min-h-full space-y-4 p-6; container-type: inline-size; }
+.page-settings { @apply flex-col; }
+.page-scrollbar { @apply z-10 flex touch-none select-none p-1; }
+.page-scrollbar[data-orientation=vertical] { @apply w-3; }
+.page-scrollbar[data-orientation=horizontal] { @apply h-3 flex-col; }
+.page-scroll-thumb { @apply flex-1 rounded-full bg-muted-foreground/60; }
+@media (prefers-reduced-motion: no-preference) {
+  .page-scrollbar[data-state=visible] { animation: page-scroll-fade 100ms ease-out; }
+  .page-scrollbar[data-state=hidden] { animation: page-scroll-hide 180ms ease-in; }
+  @keyframes page-scroll-fade { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes page-scroll-hide { to { opacity: 0; } }
+}
+@media (forced-colors: active) {
+  .page-scroll-thumb { background: ButtonText; }
+}
 .settings-fields { @apply grid auto-rows-fr gap-0 px-4 py-1; }
 .settings-fields [data-slot=field] { @apply h-full min-h-12 py-1; }
 .settings-version { @apply order-last mt-auto shrink-0 pt-3 text-center text-xs text-muted-foreground tabular-nums; }

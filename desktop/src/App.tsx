@@ -1,5 +1,7 @@
 import { FileSliders, Server, Settings2 } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useEffect, useState, type ReactNode } from "react"
+import { ScrollArea } from "radix-ui"
+import type { Page } from "./types"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { ProfileImport, type ImportRequest } from "./ProfileImport"
@@ -22,6 +24,28 @@ const tabs = [
   ["profiles", "Профили", FileSliders],
   ["settings", "Настройки", Settings2],
 ] as const
+function PagePanel({ page, children }: { page: Page; children: ReactNode }) {
+  return (
+    <ScrollArea.Root type="scroll" className="min-h-0 min-w-0" scrollHideDelay={450}>
+      <TabsContent value={page === "finder" ? "servers" : page} asChild>
+        <ScrollArea.Viewport className="size-full" disableImplicitContentElement>
+          <ScrollArea.Content
+            className={`page page-${page}`}
+            style={{ display: page === "settings" ? "flex" : "block" }}
+          >
+            {children}
+          </ScrollArea.Content>
+        </ScrollArea.Viewport>
+      </TabsContent>
+      {(["vertical", "horizontal"] as const).map((orientation) => (
+        <ScrollArea.Scrollbar key={orientation} orientation={orientation} className="page-scrollbar">
+          <ScrollArea.Thumb className="page-scroll-thumb" />
+        </ScrollArea.Scrollbar>
+      ))}
+    </ScrollArea.Root>
+  )
+}
+
 export default function App() {
   const { snapshot, mode, page, setPage, act, pending, reordering, error, clearError, retry } =
     useDesktop()
@@ -209,11 +233,7 @@ export default function App() {
                 install={() => void act({ type: "installUpdate" })}
               />
             </div>
-            <TabsContent
-              key={page}
-              value={page === "finder" ? "servers" : page}
-              className={"page page-" + page}
-            >
+            <PagePanel key={page} page={page}>
               {snapshot.update?.error && <p className="error" role="alert">{snapshot.update.error}</p>}
               {page === "servers" && (
                 <Servers
@@ -256,7 +276,7 @@ export default function App() {
                   {snapshot.notice}
                 </p>
               )}
-            </TabsContent>
+            </PagePanel>
           </Tabs>
         </ResizablePanel>
         <ResizableHandle aria-label="Ширина левой панели" />
