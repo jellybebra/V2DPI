@@ -1,0 +1,51 @@
+name: Retry unavailable macOS release runner
+
+on:
+  workflow_run:
+    workflows: [V2DPI release]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt == 1 &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    concurrency: retry-macos-release-${{ github.event.workflow_run.id }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+    steps:
+      - name: Retry macOS if GitHub could not assign a runner
+        shell: bash
+        run: |
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
+          job=$(gh api "$run/attempts/1/jobs" --jq '
+            .jobs[] | select(.name == "macOS Apple Silicon"
+              and (.conclusion == "cancelled" or .conclusion == "failure")
+              and (.runner_name // "") == "" and (.steps | length) == 0) | [.id, .check_run_url] | @tsv')
+          if [[ -z "$job" ]]; then
+            echo "No macOS job was left without a runner."
+            exit 0
+          fi
+
+          read -r job_id check_run_url <<< "$job"
+          unavailable=$(gh api "$check_run_url/annotations" --jq '
+            any(.[]; .message | test("job was not acquired by Runner of type hosted"; "i"))')
+          if [[ "$unavailable" != true ]]; then
+            echo "GitHub did not report a runner allocation failure."
+            exit 0
+          fi
+
+          # A maintainer may already have retried the release since this event.
+          first_failure=$(gh api "$run" --jq '
+            .run_attempt == 1 and .status == "completed" and .conclusion == "failure"')
+          if [[ "$first_failure" == true ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/actions/jobs/$job_id/rerun"
+          fi
