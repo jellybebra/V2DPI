@@ -117,5 +117,10 @@ pub unsafe extern "C" fn v2dpi_uses_exit(data: *const u8, len: usize, tag: *cons
     else {
         return false;
     };
-    crate::transport::uses(&p["routing"], &p["dns"], tag)
+    crate::transport::uses(
+        &p["routing"],
+        &p["dns"],
+        p["telegramWsFallback"].as_str(),
+        tag,
+    )
 }

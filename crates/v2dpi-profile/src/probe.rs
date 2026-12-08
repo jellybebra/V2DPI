@@ -17,6 +17,10 @@ pub struct ProbeTransport {
     pub vless: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warp: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram_ws: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram_fallback: Option<String>,
     pub dpi: u16,
     pub dns: Option<u16>,
     pub dpi_policy: Option<String>,

@@ -115,6 +115,7 @@ pub struct Session {
     broker: zapret_core::WindowsBroker,
     dns: Option<Engine>,
     warp: Option<Engine>,
+    telegram_ws: Option<Engine>,
     xray: Option<crate::xray::Client>,
     uplink: UplinkMonitor,
     _stage: Option<Stage>,
@@ -130,6 +131,7 @@ impl Session {
             .or_else(|| self.dpi.as_mut().and_then(Engine::failure))
             .or_else(|| self.broker.failure())
             .or_else(|| self.xray.as_mut().and_then(|x| x.failure()))
+            .or_else(|| self.telegram_ws.as_mut().and_then(Engine::failure))
             .or_else(|| self.warp.as_mut().and_then(Engine::failure))
             .or_else(|| self.dns.as_mut().and_then(Engine::failure))
             .or_else(|| self.uplink.failure(Instant::now(), Endpoint::current))
@@ -276,7 +278,14 @@ impl Endpoint {
 
 fn start_session(uri: &ServerRoute, json: &str, port: u16, app: &Path) -> Result<Session> {
     let policy = validation::parse(json)?;
-    let needs = |tag| v2dpi_profile::transport::uses(&policy["routing"], &policy["dns"], tag);
+    let needs = |tag| {
+        v2dpi_profile::transport::uses(
+            &policy["routing"],
+            &policy["dns"],
+            policy["telegramWsFallback"].as_str(),
+            tag,
+        )
+    };
     let route = if matches!(uri, ServerRoute::WithoutServer) || !needs("vless") {
         None
     } else {
@@ -399,6 +408,46 @@ fn start_session(uri: &ServerRoute, json: &str, port: u16, app: &Path) -> Result
     } else {
         None
     };
+    let telegram_fallback = v2dpi_profile::transport::telegram_fallback(
+        &policy["routing"],
+        policy["telegramWsFallback"].as_str(),
+    );
+    let mut telegram_port = None;
+    let telegram_ws = if needs("telegram-ws") {
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
+            .local_addr()?
+            .port();
+        let settings = v2dpi_profile::transport::telegram_config(
+            port,
+            telegram_fallback,
+            broker.port,
+            vless,
+            warp_port,
+        );
+        let engine = launch(
+            &network,
+            &network,
+            "cudy-dns.exe",
+            &[
+                "-telegram-ws".into(),
+                "-interface".into(),
+                endpoint.alias.clone(),
+            ],
+            Some(&serde_json::to_vec(&settings)?),
+            "V2DPI Telegram ready",
+        )?;
+        let exit = config["outbounds"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|o| o["tag"] == "telegram-ws")
+            .unwrap();
+        *exit = v2dpi_profile::transport::outbound("telegram-ws", port);
+        telegram_port = Some(port);
+        Some(engine)
+    } else {
+        None
+    };
     let config = serde_json::to_vec(&config)?;
     let tunnel = launch(
         &network,
@@ -415,6 +464,8 @@ fn start_session(uri: &ServerRoute, json: &str, port: u16, app: &Path) -> Result
             interface: endpoint.alias.clone(),
             vless,
             warp: warp_port,
+            telegram_ws: telegram_port,
+            telegram_fallback: telegram_port.and(telegram_fallback).map(str::to_owned),
             dpi: broker.port,
             dns: needs_dns.then_some(dns_port),
             dpi_policy: Some(v2dpi_profile::probe::dpi_signature(&policy)),
@@ -426,6 +477,7 @@ fn start_session(uri: &ServerRoute, json: &str, port: u16, app: &Path) -> Result
         dns,
         xray,
         warp,
+        telegram_ws,
         uplink: UplinkMonitor::new(endpoint),
         _stage: stage,
         _trial: trial,

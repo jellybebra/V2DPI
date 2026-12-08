@@ -119,6 +119,7 @@ fn config(
     let socks = |tag, port| json!({"tag":tag,"type":"socks","server":"127.0.0.1","server_port":port,"version":"5"});
     let mut servers = profile["dns"].clone();
     let mut direct = socks("direct", sink);
+    let mut telegram_ws = socks("telegram-ws", sink);
     let mut warp = socks("warp", sink);
     let mut vless = socks("vless", sink);
     let mut dpi = socks("dpi", sink);
@@ -154,6 +155,14 @@ fn config(
         }
         direct = json!({"type":"direct","tag":"direct","bind_interface":t.interface});
         vless = v2dpi_profile::transport::outbound("vless", t.vless);
+        let fallback = v2dpi_profile::transport::telegram_fallback(
+            &profile["routing"],
+            profile["telegramWsFallback"].as_str(),
+        );
+        let port = t
+            .telegram_ws
+            .filter(|_| t.telegram_fallback.as_deref() == fallback);
+        telegram_ws = v2dpi_profile::transport::outbound("telegram-ws", port.unwrap_or(0));
         warp = v2dpi_profile::transport::outbound("warp", t.warp.unwrap_or(0));
         if t.dpi_policy.as_deref() == Some(&dpi_signature(profile)) {
             dpi = socks("dpi", t.dpi);
@@ -175,7 +184,7 @@ fn config(
         "log":{"level":"debug"}, "route":routing, "dns":servers,
         "inbounds":[{"type":"direct","tag":"tun","listen":"127.0.0.1","listen_port":input,
             "network":"tcp","override_address":host,"override_port":port}],
-        "outbounds":[direct,dpi,vless,warp]
+        "outbounds":[direct,dpi,vless,warp,telegram_ws]
     }))
 }
 
@@ -386,6 +395,7 @@ fn probe(
         if !ok {
             result["error"] = json!(match route {
                 Some("vless") if t.vless == 0 => "Для этого маршрута нужен VLESS-сервер".into(),
+                Some("telegram-ws") if t.telegram_ws.is_none() => "В активном профиле нет маршрута Telegram WebSocket".into(),
                 Some("warp") if t.warp.is_none() => "В активном профиле нет туннеля WARP".into(),
                 Some("reject") => "Профиль отклонил запрос".to_owned(),
                 Some("dpi") if t.dpi_policy.as_deref() != Some(&dpi_signature(profile)) =>

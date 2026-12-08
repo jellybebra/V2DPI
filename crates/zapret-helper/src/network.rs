@@ -271,6 +271,10 @@ pub(super) fn check_custom(
         .as_array_mut()
         .unwrap()
         .push(v2dpi_profile::transport::outbound("warp", 49960));
+    config["outbounds"]
+        .as_array_mut()
+        .unwrap()
+        .push(v2dpi_profile::transport::outbound("telegram-ws", 49961));
     let file = stage.join("check.json");
     atomic_write(&file, &serde_json::to_vec(&config)?, 0o600)?;
     checked(
@@ -537,7 +541,12 @@ pub fn start(
     let mut ports = Ports::available()?;
     let needs = |tag: &str| {
         custom.map_or(tag == "vless", |p| {
-            v2dpi_profile::transport::uses(&p.routing, &p.dns, tag)
+            v2dpi_profile::transport::uses(
+                &p.routing,
+                &p.dns,
+                p.telegram_ws_fallback.as_deref(),
+                tag,
+            )
         })
     };
     let fast_retry = route.is_some_and(|r| r.first.fast_connect_retry);
@@ -656,6 +665,31 @@ pub fn start(
     } else {
         None
     };
+    let telegram_fallback = custom.and_then(|p| {
+        v2dpi_profile::transport::telegram_fallback(&p.routing, p.telegram_ws_fallback.as_deref())
+    });
+    let telegram_ws = if needs("telegram-ws") {
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
+            .local_addr()?
+            .port();
+        let config = v2dpi_profile::transport::telegram_config(
+            port,
+            telegram_fallback,
+            dpi,
+            ports.vless,
+            warp,
+        );
+        runtime.telegram_ws = Some(launch_private(
+            &dns_exe,
+            &["-telegram-ws", "-interface", &net.interface],
+            &config,
+            &log,
+        )?);
+        wait_listener(port, runtime)?;
+        Some(port)
+    } else {
+        None
+    };
     // Failure to open the diagnostic listener must not interrupt the connection.
     runtime.trial = super::trial::start(net.clone()).ok();
     runtime.probe = Some(super::ProbeTransport {
@@ -667,6 +701,8 @@ pub fn start(
         dpi_policy: custom.map(|p| v2dpi_profile::probe::dpi_signature(&json!(p))),
         fast_retry,
         warp,
+        telegram_ws,
+        telegram_fallback: telegram_ws.and(telegram_fallback).map(str::to_owned),
     });
     let capture = Capture {
         stage,
@@ -750,6 +786,18 @@ impl Capture<'_> {
             .as_array_mut()
             .unwrap()
             .push(v2dpi_profile::transport::outbound("warp", warp));
+        let telegram_ws = runtime
+            .probe
+            .as_ref()
+            .and_then(|p| p.telegram_ws)
+            .unwrap_or(0);
+        policy["outbounds"]
+            .as_array_mut()
+            .unwrap()
+            .push(v2dpi_profile::transport::outbound(
+                "telegram-ws",
+                telegram_ws,
+            ));
         // Validate before launching or modifying system routing.
         let check = stage.join("check.json");
         atomic_write(&check, &serde_json::to_vec(&policy)?, 0o600)?;

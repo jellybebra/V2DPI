@@ -99,38 +99,48 @@ impl CurlFailure {
         Self { code, http, host }
     }
 
+    // macOS curl can return 56 instead of 22 for --fail on HTTP/2.
+    // Only classify it as an HTTP error when the server supplied an error status.
+    fn http_error(&self) -> Option<u16> {
+        self.http
+            .filter(|status| matches!(self.code, Some(22 | 56)) && (400..600).contains(status))
+    }
+
     fn transient(&self) -> bool {
         // DNS, connection, TLS handshake, timeout, or interrupted transfer.
-        matches!(
-            self.code,
-            Some(5..=7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 92)
-        )
+        self.http_error().is_none()
+            && matches!(
+                self.code,
+                Some(5..=7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 92)
+            )
     }
 }
 
 impl fmt::Display for CurlFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let host = self.host.as_deref().unwrap_or("GitHub");
-        match (self.code, self.http) {
-            (Some(22), Some(status)) => write!(
+        if let Some(status) = self.http_error() {
+            return write!(
                 f,
                 "Сервер {host} вернул HTTP {status} при загрузке обновления."
-            ),
-            (Some(35), _) => write!(
+            );
+        }
+        match self.code {
+            Some(35) => write!(
                 f,
                 "Не удалось установить защищённое соединение с {host} (TLS, код curl 35)."
             ),
-            (Some(28), _) => write!(f, "Истекло время ожидания загрузки с {host}."),
-            (Some(5..=7), _) => write!(f, "Не удалось подключиться к {host}."),
-            (Some(60), _) => write!(
+            Some(28) => write!(f, "Истекло время ожидания загрузки с {host}."),
+            Some(5..=7) => write!(f, "Не удалось подключиться к {host}."),
+            Some(60) => write!(
                 f,
                 "Не удалось проверить TLS-сертификат при загрузке с {host}."
             ),
-            (Some(code), _) => write!(
+            Some(code) => write!(
                 f,
                 "Не удалось завершить загрузку с {host} (код curl {code})."
             ),
-            (None, _) => write!(f, "Загрузка с {host} прервана."),
+            None => write!(f, "Загрузка с {host} прервана."),
         }
     }
 }
@@ -222,7 +232,7 @@ fn fetch(
     let out = child.wait_with_output()?;
     if !out.status.success() {
         let failure = CurlFailure::from_report(out.status.code(), &out.stderr);
-        if no_release_ok && failure.code == Some(22) && failure.http == Some(404) {
+        if no_release_ok && failure.http_error() == Some(404) {
             return Ok(false);
         }
         return Err(failure.into());
@@ -556,6 +566,9 @@ mod tests {
             (28, "000\nexample.com", 3),
             (60, "000\nexample.com", 1),
             (22, "404\nexample.com", 1),
+            (56, "404\nexample.com", 1),
+            (56, "200\nexample.com", 3),
+            (56, "000\nexample.com", 3),
         ] {
             let mut attempts = 0;
             let error = retry_transfer(|| {
@@ -565,7 +578,10 @@ mod tests {
             .unwrap_err();
             assert_eq!(attempts, expected);
             assert!(error.to_string().contains("example.com"));
-            assert_eq!(error.to_string().contains("HTTP"), code == 22);
+            assert_eq!(
+                error.to_string().contains("HTTP 404"),
+                report.starts_with("404")
+            );
         }
         let older_curl = CurlFailure::from_report(
             Some(22),

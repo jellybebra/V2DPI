@@ -1,14 +1,17 @@
 //! Translate profile exits to local transports. An unavailable exit always rejects.
 use serde_json::{json, Value};
 
-pub fn uses(routing: &Value, dns: &Value, tag: &str) -> bool {
+pub fn uses(routing: &Value, dns: &Value, fallback: Option<&str>, tag: &str) -> bool {
     fn matches(rule: &Value, tag: &str) -> bool {
         rule["outbound"] == tag
             || rule["rules"]
                 .as_array()
                 .is_some_and(|rs| rs.iter().any(|r| matches(r, tag)))
     }
-    if routing["final"] == tag || matches(routing, tag) {
+    if routing["final"] == tag
+        || matches(routing, tag)
+        || (fallback == Some(tag) && matches(routing, "telegram-ws"))
+    {
         return true;
     }
     let Some(servers) = dns["servers"].as_array() else {
@@ -52,6 +55,31 @@ pub fn uses(routing: &Value, dns: &Value, tag: &str) -> bool {
     false
 }
 
+pub fn telegram_fallback<'a>(routing: &'a Value, configured: Option<&'a str>) -> Option<&'a str> {
+    configured.or_else(|| routing["final"].as_str())
+}
+
+/// At setup failure, use the configured fallback. An unavailable tunnel stays closed.
+pub fn telegram_config(
+    port: u16,
+    fallback_tag: Option<&str>,
+    dpi: u16,
+    vless: u16,
+    warp: Option<u16>,
+) -> Value {
+    let fallback = match fallback_tag {
+        Some("direct") => "direct".to_owned(),
+        Some("dpi") if dpi != 0 => dpi.to_string(),
+        Some("vless") if vless != 0 => vless.to_string(),
+        Some("warp") => warp
+            .filter(|&port| port != 0)
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "block".to_owned()),
+        _ => "block".to_owned(),
+    };
+    json!({"port":port, "fallback":fallback})
+}
+
 pub fn outbound(tag: &str, port: u16) -> Value {
     if port == 0 {
         json!({"tag":tag, "type":"block"})
@@ -62,9 +90,14 @@ pub fn outbound(tag: &str, port: u16) -> Value {
 
 // WARP's outer connection also needs DPI handling when the user's profile
 // contains no site-specific zapret strategy. Limit both sections to its SNI.
-pub fn dpi_arguments<'a>(routing: &Value, dns: &Value, site: &'a [String]) -> Vec<&'a str> {
+pub fn dpi_arguments<'a>(
+    routing: &Value,
+    dns: &Value,
+    fallback: Option<&str>,
+    site: &'a [String],
+) -> Vec<&'a str> {
     let mut args = Vec::new();
-    if uses(routing, dns, "warp") {
+    if uses(routing, dns, fallback, "warp") {
         args.extend([
             "--filter-tcp=443",
             "--hostlist-domains=api.cloudflareclient.com",
@@ -104,12 +137,45 @@ mod tests {
         let route = json!({"final":"direct","rules":[]});
         let mut dns =
             json!({"final":"local","servers":[{"tag":"local"},{"tag":"private","detour":"warp"}]});
-        assert!(!uses(&route, &dns, "warp"));
+        assert!(!uses(&route, &dns, None, "warp"));
         dns["servers"][0]["domain_resolver"] = json!("private");
-        assert!(uses(&route, &dns, "warp"));
+        assert!(uses(&route, &dns, None, "warp"));
         dns["servers"][0]["domain_resolver"] = json!("local");
-        assert!(!uses(&route, &dns, "warp"));
+        assert!(!uses(&route, &dns, None, "warp"));
     }
+    #[test]
+    fn telegram_fallback_activates_only_for_profiles_with_a_ws_rule() {
+        let mut routing = json!({"final":"direct","rules":[]});
+        let dns = json!({"servers":[]});
+        assert!(!uses(&routing, &dns, Some("vless"), "vless"));
+        routing["rules"] = json!([{"network":"tcp","outbound":"telegram-ws"}]);
+        assert!(uses(&routing, &dns, Some("vless"), "vless"));
+        assert!(!uses(&routing, &dns, None, "vless"));
+        assert_eq!(telegram_fallback(&routing, None), Some("direct"));
+        assert_eq!(telegram_fallback(&routing, Some("vless")), Some("vless"));
+    }
+
+    #[test]
+    fn telegram_fallback_uses_the_selected_transport() {
+        for (tag, fallback) in [
+            ("direct", "direct"),
+            ("warp", "32104"),
+            ("dpi", "32102"),
+            ("vless", "32103"),
+        ] {
+            assert_eq!(
+                telegram_config(32101, Some(tag), 32102, 32103, Some(32104))["fallback"],
+                fallback
+            );
+            if tag != "direct" {
+                assert_eq!(
+                    telegram_config(32101, Some(tag), 0, 0, None)["fallback"],
+                    "block"
+                );
+            }
+        }
+    }
+
     #[test]
     fn serverless_presets_have_no_vless_dependencies() {
         for (text, warp) in [
@@ -117,9 +183,10 @@ mod tests {
             (include_str!("../../../profiles/warp-zapret.json"), true),
         ] {
             let p: Value = serde_json::from_str(text).unwrap();
-            assert!(!uses(&p["routing"], &p["dns"], "vless"));
-            assert_eq!(uses(&p["routing"], &p["dns"], "warp"), warp);
-            assert!(uses(&p["routing"], &p["dns"], "dpi"));
+            assert!(!uses(&p["routing"], &p["dns"], None, "vless"));
+            assert_eq!(uses(&p["routing"], &p["dns"], None, "warp"), warp);
+            assert!(uses(&p["routing"], &p["dns"], None, "dpi"));
+            assert_eq!(uses(&p["routing"], &p["dns"], None, "telegram-ws"), !warp);
         }
     }
 }

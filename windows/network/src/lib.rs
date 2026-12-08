@@ -66,11 +66,18 @@ pub fn validate_profile(json: &str) -> Result<(), String> {
 pub fn uses_exit(json: &str, tag: &str) -> Result<bool, String> {
     #[derive(serde::Deserialize)]
     struct Policy {
+        #[serde(rename = "telegramWsFallback")]
+        telegram_ws_fallback: Option<String>,
         routing: serde_json::Value,
         dns: serde_json::Value,
     }
     let p: Policy = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    Ok(v2dpi_profile::transport::uses(&p.routing, &p.dns, tag))
+    Ok(v2dpi_profile::transport::uses(
+        &p.routing,
+        &p.dns,
+        p.telegram_ws_fallback.as_deref(),
+        tag,
+    ))
 }
 
 pub fn server_identity(uri: &str) -> Result<String, String> {

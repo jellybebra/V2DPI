@@ -4,6 +4,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -136,7 +137,24 @@ func main() {
 	udpPort := flag.Uint("check-udp", 0, "check UDP through a local SOCKS server")
 	warpFile := flag.String("warp-config", "", "emit private MASQUE configuration for the network worker")
 	dpi := flag.Int("dpi-port", 0, "local DPI broker port")
+	telegram := flag.Bool("telegram-ws", false, "serve Telegram MTProto over WebSocket")
+
 	flag.Parse()
+	if *telegram {
+		var conf struct {
+			Port     uint16
+			Fallback string
+		}
+		if err := json.NewDecoder(os.Stdin).Decode(&conf); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if err := runTelegram(*iface, conf.Port, conf.Fallback); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *warpFile != "" {
 		if err := warpConfig(*warpFile, *dpi, int(*port), os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)

@@ -7,6 +7,8 @@ use v2dpi_profile::policy as portable;
 pub struct CustomPolicy {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub youtube_startup_retry: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram_ws_fallback: Option<String>,
     pub routing: Value,
     pub dns: Value,
     pub dpi_arguments: Vec<String>,
@@ -15,6 +17,13 @@ pub struct CustomPolicy {
 
 impl CustomPolicy {
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            matches!(
+                self.telegram_ws_fallback.as_deref(),
+                None | Some("direct" | "vless" | "warp" | "dpi")
+            ),
+            "Неизвестный запасной маршрут Telegram"
+        );
         ensure!(
             self.routing.is_object() && self.routing["rules"].is_array(),
             "routing.rules must be an array"
@@ -174,9 +183,14 @@ impl CustomPolicy {
             args.push(format!("--uid={ENGINE_UID}:{GROUP}"));
         }
         args.extend(
-            v2dpi_profile::transport::dpi_arguments(&self.routing, &self.dns, &self.dpi_arguments)
-                .into_iter()
-                .map(|v| v.replace("[списки]", &directory.to_string_lossy())),
+            v2dpi_profile::transport::dpi_arguments(
+                &self.routing,
+                &self.dns,
+                self.telegram_ws_fallback.as_deref(),
+                &self.dpi_arguments,
+            )
+            .into_iter()
+            .map(|v| v.replace("[списки]", &directory.to_string_lossy())),
         );
         Ok(args)
     }
@@ -246,6 +260,7 @@ mod tests {
         let snapshot = network::inspect_policy(&[]);
         CustomPolicy {
             youtube_startup_retry: false,
+            telegram_ws_fallback: None,
             routing: snapshot["route"].clone(),
             dns: snapshot["dns"].clone(),
             dpi_arguments: vec![

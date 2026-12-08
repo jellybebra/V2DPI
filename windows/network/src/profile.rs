@@ -17,6 +17,7 @@ pub(crate) fn builtin(path: &Path) -> Result<Value> {
         Some("direct-zapret.json") => profile!("direct-zapret"),
         Some("warp-zapret.json") => profile!("warp-zapret"),
         Some("blocked.json") => profile!("blocked"),
+        Some("telegram-ws.json") => profile!("telegram-ws"),
         Some("discord-vless.json") => profile!("discord-vless"),
         Some("all-vless.json") => profile!("all-vless"),
         Some("all-except-ru-vless.json") => profile!("all-except-ru-vless"),
@@ -51,7 +52,7 @@ pub(crate) fn sing_config(
         "inbounds":[{"type":"tun","tag":"tun","interface_name":"V2DPI",
             "address":["172.30.253.1/30","fd25:2d:91::1/126"], "mtu":1500,
             "auto_route":true,"strict_route":true,"stack":"system"}],
-        "outbounds":[{"type":"direct","tag":"direct"},{"type":"socks","tag":"dpi","server":"127.0.0.1","server_port":broker_port,"version":"5"}, v2dpi_profile::transport::outbound("vless",xray_port),v2dpi_profile::transport::outbound("warp",0)],
+        "outbounds":[{"type":"direct","tag":"direct"},{"type":"socks","tag":"dpi","server":"127.0.0.1","server_port":broker_port,"version":"5"}, v2dpi_profile::transport::outbound("vless",xray_port),v2dpi_profile::transport::outbound("warp",0),v2dpi_profile::transport::outbound("telegram-ws",0)],
         "dns":dns, "route":route
     }))
 }
@@ -63,6 +64,7 @@ pub(crate) fn engine_profile(profile: &Value) -> Result<Value> {
     effective["dpiArguments"] = json!(v2dpi_profile::transport::dpi_arguments(
         &profile["routing"],
         &profile["dns"],
+        profile["telegramWsFallback"].as_str(),
         &site
     ));
     Ok(effective)
@@ -121,12 +123,13 @@ mod tests {
     #[cfg(windows)]
     use std::path::PathBuf;
 
-    const PROFILES: [&str; 7] = [
+    const PROFILES: [&str; 8] = [
         "direct-zapret.json",
         "warp-zapret.json",
         "blocked.json",
         "all-vless.json",
         "discord-vless.json",
+        "telegram-ws.json",
         "youtube-3ggl-direct.json",
         "all-except-ru-vless.json",
     ];
@@ -154,7 +157,7 @@ mod tests {
             assert_eq!(config["dns"]["servers"][0]["server_port"], 49223);
             assert_eq!(config["route"]["final"], profile["routing"]["final"]);
             assert_eq!(config["outbounds"][1]["server_port"], 49222);
-            let args = winws_args(&profile, 17).unwrap();
+            let args = winws_args(&engine_profile(&profile).unwrap(), 17).unwrap();
             assert_eq!(
                 args.is_empty(),
                 matches!(
@@ -239,6 +242,34 @@ mod tests {
             .find(|section| section.iter().any(|arg| arg == "--filter-udp=*"))
             .unwrap();
         assert!(strategy.iter().any(|arg| arg == "--filter-l7=discord,stun"));
+    }
+
+    #[test]
+    fn telegram_variant_preserves_the_base_rules_and_uses_vless_on_failure() {
+        let base = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
+        let mut variant = builtin(Path::new("telegram-ws.json")).unwrap();
+        assert_eq!(
+            variant["name"],
+            "Заблокированное + zapret · Telegram через WS"
+        );
+        variant["name"] = base["name"].clone();
+        let fallback = variant
+            .as_object_mut()
+            .unwrap()
+            .remove("telegramWsFallback")
+            .unwrap();
+        assert_eq!(fallback, "vless");
+        let routes = variant["routing"]["rules"].as_array_mut().unwrap();
+        let index = routes
+            .iter()
+            .position(|r| r["outbound"] == "telegram-ws")
+            .unwrap();
+        let ws = routes.remove(index);
+        assert_eq!(ws["network"], "tcp");
+        assert_eq!(ws["port"], json!([80, 443, 5222]));
+        assert_eq!(ws["ip_cidr"], routes[index]["ip_cidr"]);
+        assert_eq!(routes[index]["outbound"], "vless");
+        assert_eq!(variant, base);
     }
 
     #[test]

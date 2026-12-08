@@ -47,7 +47,10 @@ fn rules(v: &Value, dns: bool) -> Result<()> {
         fields(rule, &format!("{common} {extra}"), "rules")?;
         if let Some(tag) = rule.get("outbound") {
             ensure!(
-                matches!(tag.as_str(), Some("direct" | "vless" | "dpi" | "warp")),
+                matches!(
+                    tag.as_str(),
+                    Some("direct" | "vless" | "dpi" | "warp" | "telegram-ws")
+                ),
                 "Неизвестный исходящий маршрут"
             );
         }
@@ -183,7 +186,7 @@ pub fn parse(text: &str) -> Result<Value> {
     let p: Value = serde_json::from_str(text)?;
     fields(
         &p,
-        "name fastRetry youtubeStartupRetry routing dns dpiArguments lists",
+        "name fastRetry youtubeStartupRetry telegramWsFallback routing dns dpiArguments lists",
         "Профиль",
     )?;
     ensure!(
@@ -196,6 +199,12 @@ pub fn parse(text: &str) -> Result<Value> {
         p["fastRetry"].is_boolean(),
         "fastRetry должен быть true или false"
     );
+    if let Some(fallback) = p.get("telegramWsFallback") {
+        ensure!(
+            matches!(fallback.as_str(), Some("direct" | "vless" | "warp" | "dpi")),
+            "Неизвестный запасной маршрут Telegram"
+        );
+    }
     if let Some(retry) = p.get("youtubeStartupRetry") {
         ensure!(
             retry.is_boolean(),
