@@ -31,6 +31,7 @@ pub struct Model {
     catalog_request: Option<Receiver<Result<CatalogReply, String>>>,
     pub enabled: bool,
     pub busy: bool,
+    pub recovering: bool,
     pub checking: bool,
     pub priority_index: Option<usize>,
     pub pending_server: Option<usize>,
@@ -97,6 +98,7 @@ impl Model {
             catalog_request: None,
             enabled: false,
             busy: false,
+            recovering: false,
             checking: false,
             priority_index: None,
             pending_server: None,
@@ -318,8 +320,12 @@ impl Model {
             self.remember_error(result);
         }
     }
+    pub fn can_toggle(&self) -> bool {
+        !self.exiting && (!self.busy || self.recovering)
+    }
+
     pub fn toggle(&mut self) {
-        if self.ready().is_err() {
+        if !self.can_toggle() {
             return;
         }
         if self.connection.is_some() {
@@ -338,6 +344,7 @@ impl Model {
             let _ = c.stop.send(());
             self.busy = true;
             self.stopping = true;
+            self.recovering = false;
         }
     }
     // The worker keeps the old session configuration until it can restore it or
@@ -474,9 +481,20 @@ impl Model {
             };
             match event {
                 Update::Priority(index) if !self.stopping => self.priority_index = index,
+                Update::Recovering if !self.stopping => {
+                    self.recovering = true;
+                    self.enabled = false;
+                    self.busy = true;
+                    self.priority_index = None;
+                    if self.validating_server {
+                        self.validating_server = false;
+                        self.pending_server = None;
+                    }
+                }
                 Update::Connected if !self.stopping => {
+                    self.recovering = false;
                     self.enabled = true;
-                    self.busy = false;
+                    self.busy = self.candidate.is_some();
                     if !self.settings.enabled {
                         let mut next = self.settings.clone();
                         next.enabled = true;
@@ -487,7 +505,7 @@ impl Model {
                     }
                 }
                 Update::Changed(result) if !self.stopping => {
-                    self.busy = false;
+                    self.busy = self.recovering;
                     self.pending_server = None;
                     if result.is_ok() {
                         self.priority_index = None;
@@ -518,6 +536,7 @@ impl Model {
                     self.busy = false;
                     self.enabled = false;
                     self.stopping = false;
+                    self.recovering = false;
                     if !self.exiting {
                         if let Err(err) = result {
                             self.notice = Some(err);

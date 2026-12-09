@@ -18,6 +18,7 @@ use windows_sys::Win32::{
 };
 
 const NAME: &str = "V2DPINetwork";
+static RESUMED: AtomicBool = AtomicBool::new(false);
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
 struct Handle(SC_HANDLE);
@@ -109,9 +110,18 @@ pub fn stopping() -> bool {
     STOPPING.load(Ordering::Acquire)
 }
 
-unsafe extern "system" fn control(code: u32, _: u32, _: *mut c_void, _: *mut c_void) -> u32 {
+pub fn take_resume() -> bool {
+    RESUMED.swap(false, Ordering::AcqRel)
+}
+
+unsafe extern "system" fn control(code: u32, event: u32, _: *mut c_void, _: *mut c_void) -> u32 {
     match code {
         SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => STOPPING.store(true, Ordering::Release),
+        SERVICE_CONTROL_POWEREVENT => {
+            if event == windows_sys::Win32::UI::WindowsAndMessaging::PBT_APMRESUMEAUTOMATIC {
+                RESUMED.store(true, Ordering::Release);
+            }
+        }
         SERVICE_CONTROL_INTERROGATE => (),
         _ => return ERROR_CALL_NOT_IMPLEMENTED,
     }
@@ -123,7 +133,7 @@ fn report(handle: SERVICE_STATUS_HANDLE, state: u32, error: u32) -> bool {
         dwServiceType: SERVICE_WIN32_OWN_PROCESS,
         dwCurrentState: state,
         dwControlsAccepted: if state == SERVICE_RUNNING {
-            SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN
+            SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_POWEREVENT
         } else {
             0
         },

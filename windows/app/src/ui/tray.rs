@@ -146,13 +146,15 @@ impl TrayMenu {
             .append(MF_GRAYED, 0, &format!("V2DPI {}", crate::update::VERSION))?;
         menu.command(
             root,
-            if model.enabled {
+            if model.recovering {
+                "Отменить переподключение"
+            } else if model.enabled {
                 "Выключить прокси"
             } else {
                 "Включить прокси"
             },
             Choice::Toggle,
-            ready,
+            model.can_toggle(),
             false,
         )?;
         menu.root.append(MF_SEPARATOR, 0, "")?;

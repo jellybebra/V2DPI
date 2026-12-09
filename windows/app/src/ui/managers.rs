@@ -252,14 +252,18 @@ impl Desktop {
         let on = self.model.enabled;
         let waiting_for_server =
             on && self.model.settings.cascade.enabled && self.model.priority_index.is_none();
-        let label = if self.model.show_busy() {
+        let label = if self.model.recovering {
+            "Отменить"
+        } else if self.model.show_busy() {
             "Подождите…"
         } else if on {
             "Отключить"
         } else {
             "Подключить"
         };
-        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, !self.model.busy, label));
+        response.widget_info(|| {
+            WidgetInfo::labeled(WidgetType::Button, self.model.can_toggle(), label)
+        });
         let painter = ui.painter();
         let accent = if on { accent(ui) } else { ink };
         painter.circle_filled(
@@ -298,16 +302,20 @@ impl Desktop {
             FontId::new(13., FontFamily::Name("Semibold".into())),
             ink,
         );
-        if waiting_for_server {
+        if self.model.recovering || waiting_for_server {
             painter.text(
                 center + vec2(0., 44.),
                 Align2::CENTER_CENTER,
-                "Ожидание сервера",
+                if self.model.recovering {
+                    "Восстановление сети"
+                } else {
+                    "Ожидание сервера"
+                },
                 FontId::proportional(11.),
                 ink,
             );
         }
-        if response.clicked() && !self.model.busy {
+        if response.clicked() && self.model.can_toggle() {
             self.model.toggle();
         }
     }
