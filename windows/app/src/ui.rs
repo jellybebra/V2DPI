@@ -202,6 +202,7 @@ impl Desktop {
     }
     fn open_native(&mut self, ctx: &Context, m: Manager) {
         self.select_page(m);
+        ctx.send_viewport_cmd_to(Manager::window_id(), ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd_to(Manager::window_id(), ViewportCommand::Focus);
         ctx.request_repaint();
     }
@@ -256,9 +257,7 @@ impl Desktop {
     fn poll(&mut self, ctx: &Context) {
         while let Ok(event) = self.tray.events.try_recv() {
             match event {
-                Event::Select(Choice::Manage) => {
-                    self.open(ctx, Some(self.page.unwrap_or(Manager::Servers)))
-                }
+                Event::Select(Choice::Manage) => self.open(ctx, None),
                 Event::Select(Choice::Toggle) => self.model.toggle(),
                 Event::Select(Choice::Update) => {
                     if !self.updater.working() {

@@ -429,7 +429,7 @@ unsafe extern "system" fn procedure(
         let _ = state.tx.send(event);
         state.ctx.request_repaint();
     };
-    if msg == OPEN_MENU || (msg == MESSAGE && matches!(l as u32, WM_LBUTTONUP | WM_RBUTTONUP)) {
+    if msg == OPEN_MENU || (msg == MESSAGE && l as u32 == WM_RBUTTONUP) {
         if state.tracking_menu.replace(true) {
             EndMenu();
             return 0;
@@ -461,7 +461,7 @@ unsafe extern "system" fn procedure(
     if msg == WM_SETTINGCHANGE {
         icon(hwnd, NIM_MODIFY);
     }
-    if msg == state.reopen {
+    if msg == state.reopen || (msg == MESSAGE && l as u32 == WM_LBUTTONUP) {
         if state.tracking_menu.get() {
             EndMenu();
         }
@@ -532,6 +532,42 @@ impl Drop for Tray {
 mod tests {
     use super::*;
     use windows_sys::Win32::Graphics::Gdi::{GetObjectW, DIBSECTION};
+
+    #[test]
+    fn left_click_opens_management_and_right_click_requests_the_menu() {
+        let (tx, events) = mpsc::channel();
+        let state = State {
+            tx,
+            ctx: egui::Context::default(),
+            created: 0,
+            reopen: 0,
+            tracking_menu: Cell::new(false),
+        };
+        let data = &state as *const State as usize;
+        // Without a UI model, the menu handler posts OPEN_MENU for a later attempt.
+        // A null HWND routes that message to this test thread's queue.
+        let hwnd = std::ptr::null_mut();
+        let mut msg = MSG::default();
+        unsafe {
+            PeekMessageW(&mut msg, hwnd, OPEN_MENU, OPEN_MENU, PM_NOREMOVE);
+            procedure(hwnd, MESSAGE, 1, WM_LBUTTONUP as isize, 1, data);
+            assert!(matches!(
+                events.try_recv(),
+                Ok(Event::Select(Choice::Manage))
+            ));
+            assert_eq!(
+                PeekMessageW(&mut msg, hwnd, OPEN_MENU, OPEN_MENU, PM_REMOVE),
+                0
+            );
+
+            procedure(hwnd, MESSAGE, 1, WM_RBUTTONUP as isize, 1, data);
+            assert_ne!(
+                PeekMessageW(&mut msg, hwnd, OPEN_MENU, OPEN_MENU, PM_REMOVE),
+                0
+            );
+            assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        }
+    }
 
     #[test]
     fn native_menu_bitmap_scales_and_preserves_flag_colors() {
