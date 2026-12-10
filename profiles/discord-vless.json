@@ -58,6 +58,13 @@
     "--ipcache-hostname=1",
     "--ipcache-lifetime=1800",
     "--filter-tcp=443",
+    "--hostlist-domains=^pbs.twimg.com",
+    "--dpi-desync=multisplit",
+    "--dpi-desync-split-seqovl=568",
+    "--dpi-desync-split-pos=1",
+    "--dpi-desync-split-seqovl-pattern=[списки]/tls_clienthello_4pda_to.bin",
+    "--new",
+    "--filter-tcp=443",
     "--ip-id=zero",
     "--dpi-desync=hostfakesplit",
     "--dpi-desync-fooling=ts",
@@ -418,8 +425,16 @@
       },
       {
         "domain": "pbs.twimg.com",
+        "network": "tcp",
         "outbound": "dpi",
         "override_address": "pbs.twimg.com",
+        "port": 443
+      },
+      {
+        "action": "reject",
+        "domain": "pbs.twimg.com",
+        "network": "udp",
+        "no_drop": true,
         "port": 443
       },
       {

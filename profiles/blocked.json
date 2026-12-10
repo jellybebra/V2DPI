@@ -208,7 +208,15 @@
       },
       {
         "domain": "pbs.twimg.com",
+        "network": "tcp",
         "outbound": "vless",
+        "port": 443
+      },
+      {
+        "action": "reject",
+        "domain": "pbs.twimg.com",
+        "network": "udp",
+        "no_drop": true,
         "port": 443
       },
       {
