@@ -121,20 +121,55 @@ pub struct Session {
     _stage: Option<Stage>,
 }
 
+pub enum SessionError {
+    Network(String),
+    Other(String),
+}
+
+impl SessionError {
+    pub fn message(self) -> String {
+        match self {
+            Self::Network(message) | Self::Other(message) => message,
+        }
+    }
+}
+
+// Mark only failures that a returning uplink or DNS service can resolve.
+#[derive(Debug)]
+struct NetworkUnavailable;
+impl std::fmt::Display for NetworkUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Исходящая сеть недоступна")
+    }
+}
+
 impl Session {
     pub fn active_index(&self) -> Option<usize> {
         self.xray.as_ref().and_then(|x| x.active_index())
     }
     pub fn failure(&mut self) -> Option<String> {
-        self.tunnel
+        self.check().map(SessionError::message)
+    }
+    pub fn check(&mut self) -> Option<SessionError> {
+        let engine_error = self
+            .tunnel
             .failure()
             .or_else(|| self.dpi.as_mut().and_then(Engine::failure))
             .or_else(|| self.broker.failure())
             .or_else(|| self.xray.as_mut().and_then(|x| x.failure()))
             .or_else(|| self.telegram_ws.as_mut().and_then(Engine::failure))
             .or_else(|| self.warp.as_mut().and_then(Engine::failure))
-            .or_else(|| self.dns.as_mut().and_then(Engine::failure))
-            .or_else(|| self.uplink.failure(Instant::now(), Endpoint::current))
+            .or_else(|| self.dns.as_mut().and_then(Engine::failure));
+        // An engine can exit before the next scheduled route check after sleep.
+        if let Some(error) = engine_error {
+            return Some(match self.uplink.check(Endpoint::current) {
+                Some(reason) => SessionError::Network(reason),
+                None => SessionError::Other(error),
+            });
+        }
+        self.uplink
+            .failure(Instant::now(), Endpoint::current)
+            .map(SessionError::Network)
     }
 }
 
@@ -204,7 +239,7 @@ pub(super) fn launch(
 
 impl Endpoint {
     pub fn resolve(host: &str, network: &Path) -> Result<Self> {
-        let (interface, alias) = crate::probe::physical_interface()?;
+        let (interface, alias) = crate::probe::physical_interface().context(NetworkUnavailable)?;
         let remote = if let Ok(ip) = host.parse::<Ipv4Addr>() {
             ip
         } else {
@@ -215,21 +250,23 @@ impl Endpoint {
                 .stdin(Stdio::null())
                 .output()
                 .context("Не удалось запустить DNS-селектор")?;
-            ensure!(
-                output.status.success(),
-                "Не удалось определить IPv4-адрес VLESS-сервера"
-            );
+            if !output.status.success() {
+                return Err(anyhow::anyhow!(
+                    "Не удалось определить IPv4-адрес VLESS-сервера"
+                ))
+                .context(NetworkUnavailable);
+            }
             std::str::from_utf8(&output.stdout)?
                 .trim()
                 .parse::<Ipv4Addr>()
                 .context("Неверный IPv4-адрес VLESS")?
         };
-        Self::on_interface(interface, alias, remote)
+        Self::on_interface(interface, alias, remote).context(NetworkUnavailable)
     }
 
     fn current(remote: Ipv4Addr) -> Result<Self> {
-        let (interface, alias) = crate::probe::physical_interface()?;
-        Self::on_interface(interface, alias, remote)
+        let (interface, alias) = crate::probe::physical_interface().context(NetworkUnavailable)?;
+        Self::on_interface(interface, alias, remote).context(NetworkUnavailable)
     }
 
     fn on_interface(interface: u32, alias: String, remote: Ipv4Addr) -> Result<Self> {
@@ -495,7 +532,22 @@ pub fn start_route(
     port: u16,
     app: &Path,
 ) -> Result<Session, String> {
-    start_session(uri, json, port, app).map_err(|e| format!("{e:#}"))
+    try_start_route(uri, json, port, app).map_err(SessionError::message)
+}
+
+pub fn try_start_route(
+    uri: &ServerRoute,
+    json: &str,
+    port: u16,
+    app: &Path,
+) -> Result<Session, SessionError> {
+    start_session(uri, json, port, app).map_err(|e| {
+        if e.is::<NetworkUnavailable>() {
+            SessionError::Network(format!("{e:#}"))
+        } else {
+            SessionError::Other(format!("{e:#}"))
+        }
+    })
 }
 
 /// Run in the ordinary UI, without enabling any adapter or loading a driver.

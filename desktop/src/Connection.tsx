@@ -44,8 +44,8 @@ function Picker({ title, placeholder, selected, disabled, choices, choose }: Pic
     </Field>
   )
 }
-export function Connection({ state: s, locked, act, reordering, preview }: ScreenProps & { reordering: boolean }) {
-  const label = s.busy ? "Подождите…" : s.enabled ? "Отключить" : "Подключить"
+export function Connection({ state: s, locked, act, reordering, preview, pending }: ScreenProps & { reordering: boolean; pending: boolean }) {
+  const label = s.recovering ? "Отменить" : s.busy ? "Подождите…" : s.enabled ? "Отключить" : "Подключить"
   const selected = s.profiles.find(p => p.id === s.selectedProfile)
   const needsVless = useMemo(() => {
     if (!preview) return !!s.needsVless
@@ -60,13 +60,14 @@ export function Connection({ state: s, locked, act, reordering, preview }: Scree
           variant={s.enabled && !waitingForServer ? "default" : "outline"}
           className="size-36 flex-col gap-3 rounded-full ring-[6px] ring-muted focus-visible:ring-ring/50"
           aria-pressed={s.enabled}
-          disabled={locked}
+          disabled={s.recovering ? pending : locked}
           onClick={() => act({ type: "toggle" })}
         >
           {s.busy || waitingForServer ? <Spinner className="size-9" /> : <Power className="size-9" strokeWidth={1.75} />}
           {label}
         </Button>
         {needsVless && !s.auto && !s.selectedServer && <p role="status" className="mt-3 text-center text-sm">Для правил VLESS нужен сервер</p>}
+        {s.recovering && <p role="status" className="mt-3 text-center text-sm">Восстановление сети…</p>}
         {waitingForServer && <p role="status" className="mt-3 text-center text-sm">Ожидание сервера</p>}
       </div>
       <FieldGroup>

@@ -18,7 +18,9 @@ mod xray;
 #[cfg(windows)]
 pub use probe::{finder, probe, system_curl};
 #[cfg(windows)]
-pub use session::{check_profile, start_profile, start_route, Session};
+pub use session::{
+    check_profile, start_profile, start_route, try_start_route, Session, SessionError,
+};
 #[cfg(windows)]
 pub use stage::prepare_worker_environment;
 

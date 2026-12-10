@@ -32,7 +32,7 @@ use windows_sys::Win32::{
     },
 };
 
-use v2dpi_windows_network::ServerRoute;
+use v2dpi_windows_network::{ServerRoute, SessionError};
 
 #[derive(Serialize, Deserialize)]
 struct Request {
@@ -59,6 +59,7 @@ impl Request {
 #[derive(Serialize, Deserialize)]
 pub enum Update {
     Connected,
+    Recovering,
     Probe(v2dpi_windows_network::ProbeTransport),
     Priority(Option<usize>),
     Changed(Result<(), String>),
@@ -263,6 +264,10 @@ fn supervise(
                             probe_file = publish_probe(&info).ok();
                         }
                     }
+                    Update::Recovering => {
+                        drop(probe_file.take());
+                        let _ = updates.send(update);
+                    }
                     Update::Priority(_) => {
                         let _ = updates.send(update);
                     }
@@ -365,8 +370,19 @@ fn verify_parent(pid: u32, installed: &Path) -> Result<OwnedHandle, String> {
 fn run_session(pipe: &mut File, directory: &Path) -> Result<(), String> {
     serve(
         pipe,
-        |r| v2dpi_windows_network::start_route(&r.uri, &r.profile, r.port, directory),
-        v2dpi_windows_network::Session::failure,
+        |r| {
+            // A new session already resolves the post-resume interface. A wake
+            // during startup is still observed by the next health check.
+            service::take_resume();
+            v2dpi_windows_network::try_start_route(&r.uri, &r.profile, r.port, directory)
+        },
+        |s| {
+            if service::take_resume() {
+                Some(SessionError::Network("Windows вышла из сна".into()))
+            } else {
+                s.check()
+            }
+        },
         v2dpi_windows_network::Session::active_index,
         |s| Some(s.probe.clone()),
     )
@@ -374,15 +390,15 @@ fn run_session(pipe: &mut File, directory: &Path) -> Result<(), String> {
 
 fn serve<S>(
     pipe: &mut File,
-    mut start: impl FnMut(&Request) -> Result<S, String>,
-    failure: impl Fn(&mut S) -> Option<String>,
+    mut start: impl FnMut(&Request) -> Result<S, SessionError>,
+    failure: impl Fn(&mut S) -> Option<SessionError>,
     active: impl Fn(&S) -> Option<usize>,
     probe: impl Fn(&S) -> Option<v2dpi_windows_network::ProbeTransport>,
 ) -> Result<(), String> {
     let mut request: Request =
         serde_json::from_slice(&read_frame(pipe)?).map_err(|e| e.to_string())?;
     request.validate()?;
-    let mut session = start(&request)?;
+    let mut session = start(&request).map_err(SessionError::message)?;
     let mut previous = None;
     let mut checked = None::<Instant>;
     let publish = |pipe: &mut File, session: &S| -> Result<(), String> {
@@ -427,10 +443,26 @@ fn serve<S>(
                         }
                         return Err("Некорректная команда во время переключения".into());
                     }
-                    session = start(&request)
-                        .map_err(|restore| format!("{error}. Восстановление: {restore}"))?;
-                    publish(pipe, &session)?;
-                    write_json(pipe, &Update::Changed(Err(error)))?;
+                    let error = error.message();
+                    match start(&request) {
+                        Ok(restored) => {
+                            session = restored;
+                            publish(pipe, &session)?;
+                            write_json(pipe, &Update::Changed(Err(error)))?;
+                        }
+                        Err(SessionError::Other(restore)) => {
+                            return Err(format!("{error}. Восстановление: {restore}"));
+                        }
+                        Err(SessionError::Network(_)) => {
+                            write_json(pipe, &Update::Changed(Err(error)))?;
+                            let Some(restored) = recover(pipe, &request, &mut start)? else {
+                                return Ok(());
+                            };
+                            session = restored;
+                            publish(pipe, &session)?;
+                            write_json(pipe, &Update::Connected)?;
+                        }
+                    }
                 }
             }
         }
@@ -444,13 +476,60 @@ fn serve<S>(
                 previous = Some(next);
             }
         }
-        if let Some(message) = failure(&mut session) {
-            return Err(message);
+        match failure(&mut session) {
+            Some(SessionError::Network(_)) => {
+                drop(session);
+                let Some(restored) = recover(pipe, &request, &mut start)? else {
+                    return Ok(());
+                };
+                session = restored;
+                previous = None;
+                checked = None;
+                publish(pipe, &session)?;
+                write_json(pipe, &Update::Connected)?;
+            }
+            Some(SessionError::Other(error)) => return Err(error),
+            None => (),
         }
         thread::sleep(POLL);
     }
     drop(session);
     Ok(())
+}
+
+// Keep the control pipe open after releasing the old tunnel. The GUI can
+// cancel while Windows is restoring Wi-Fi, DHCP or DNS.
+fn recover<S>(
+    pipe: &mut File,
+    request: &Request,
+    start: &mut impl FnMut(&Request) -> Result<S, SessionError>,
+) -> Result<Option<S>, String> {
+    write_json(pipe, &Update::Recovering)?;
+    let mut next_try = Instant::now() + Duration::from_secs(2);
+    while !service::stopping() {
+        if available(pipe)? >= 4 {
+            let frame = read_frame(pipe)?;
+            if frame == b"stop" {
+                break;
+            }
+            // A profile switch can cross the Recovering notification in transit.
+            let _: Request = serde_json::from_slice(&frame).map_err(|e| e.to_string())?;
+            write_json(
+                pipe,
+                &Update::Changed(Err("Дождитесь восстановления сети".into())),
+            )?;
+            continue;
+        }
+        if Instant::now() >= next_try {
+            match start(request) {
+                Ok(session) => return Ok(Some(session)),
+                Err(SessionError::Network(_)) => next_try = Instant::now() + Duration::from_secs(3),
+                Err(SessionError::Other(error)) => return Err(error),
+            }
+        }
+        thread::sleep(POLL);
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -487,7 +566,7 @@ mod tests {
                 |r| {
                     starts.push(r.port);
                     if r.port == 52002 {
-                        return Err("занято".into());
+                        return Err(SessionError::Other("занято".into()));
                     }
                     Ok(())
                 },
@@ -518,6 +597,66 @@ mod tests {
         assert!(matches!(update(&mut pipe), Update::Changed(Err(e)) if e == "занято"));
         write_frame(&mut pipe, b"stop").unwrap();
         assert_eq!(client.join().unwrap(), [52000, 52001, 52002, 52001]);
+    }
+
+    fn check_recovery(cancel: bool) {
+        let pipe_id = std::process::id() | if cancel { 1 << 29 } else { 1 << 30 };
+        let mut pipe = create_pipe(pipe_id).unwrap();
+        let client = thread::spawn(move || {
+            let mut end = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(pipe_name(pipe_id))
+                .unwrap();
+            let mut attempts = 0;
+            serve(
+                &mut end,
+                |r| {
+                    assert_eq!(r.port, 52000);
+                    assert!(matches!(r.uri, ServerRoute::WithoutServer));
+                    attempts += 1;
+                    match attempts {
+                        2 => Err(SessionError::Network("Маршрут временно недоступен".into())),
+                        n => Ok(n),
+                    }
+                },
+                |attempt| (*attempt == 1).then(|| SessionError::Network("Потерян Wi-Fi".into())),
+                |_| None,
+                |_| None,
+            )
+            .unwrap();
+            attempts
+        });
+        wait_for_client(&pipe);
+        let mut r = Request {
+            uri: ServerRoute::WithoutServer,
+            profile: include_str!("../../network/src/legacy-default.json").into(),
+            port: 52000,
+        };
+        write_json(&mut pipe, &r).unwrap();
+        let update =
+            |p: &mut File| serde_json::from_slice::<Update>(&read_frame(p).unwrap()).unwrap();
+        assert!(matches!(update(&mut pipe), Update::Connected));
+        assert!(matches!(update(&mut pipe), Update::Recovering));
+        if !cancel {
+            // A late switch must not replace the last acknowledged configuration.
+            r.port = 52001;
+            write_json(&mut pipe, &r).unwrap();
+            assert!(matches!(update(&mut pipe), Update::Changed(Err(_))));
+            assert!(matches!(update(&mut pipe), Update::Connected));
+        }
+        write_frame(&mut pipe, b"stop").unwrap();
+        assert_eq!(client.join().unwrap(), if cancel { 1 } else { 3 });
+    }
+
+    #[test]
+    fn lost_network_reconnects_with_the_committed_request_when_the_route_returns() {
+        check_recovery(false);
+    }
+
+    #[test]
+    fn disconnect_while_offline_cancels_the_reconnect() {
+        check_recovery(true);
     }
 
     #[test]

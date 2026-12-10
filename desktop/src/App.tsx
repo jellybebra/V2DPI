@@ -281,7 +281,7 @@ export default function App() {
         </ResizablePanel>
         <ResizableHandle aria-label="Ширина левой панели" />
         <ResizablePanel id="connection" defaultSize="42%" minSize="14.5rem">
-          <Connection {...props} reordering={reordering} />
+          <Connection {...props} reordering={reordering} pending={pending} />
         </ResizablePanel>
       </ResizablePanelGroup>
       {importRequest && (

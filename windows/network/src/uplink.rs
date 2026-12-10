@@ -34,16 +34,19 @@ impl UplinkMonitor {
             return None;
         }
         self.next_check = now + Duration::from_secs(2);
+        self.check(current)
+    }
+
+    pub(super) fn check(
+        &self,
+        current: impl FnOnce(Ipv4Addr) -> Result<Endpoint>,
+    ) -> Option<String> {
         // Reuse the resolved VLESS IP. Checking local route and address tables
         // does not generate traffic or depend on an external DNS/HTTPS service.
         match current(self.bound.remote) {
             Ok(active) if active == self.bound => None,
-            Ok(_) => {
-                Some("Сетевой интерфейс или его IPv4-адрес изменился. Подключитесь снова.".into())
-            }
-            Err(error) => Some(format!(
-                "Исходящая сеть недоступна: {error}. Подключитесь снова."
-            )),
+            Ok(_) => Some("Сетевой интерфейс или его IPv4-адрес изменился.".into()),
+            Err(error) => Some(format!("Исходящая сеть недоступна: {error}.")),
         }
     }
 }

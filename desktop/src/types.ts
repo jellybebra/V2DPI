@@ -65,6 +65,7 @@ export interface Snapshot {
   selectedServer: string | null
   selectedProfile: string | null
   enabled: boolean
+  recovering?: boolean
   busy: boolean
   checking: boolean
   auto: boolean

@@ -373,7 +373,7 @@ impl Desktop {
                               "busy": self.model.checking_catalog(), "error": self.model.catalog_error},
             "refreshingGroup": self.model.refreshing_subscription().map(server_id),
             "refreshedUntil": refreshed_until,
-            "enabled": self.model.enabled, "busy": self.model.busy || self.model.downloading(),
+            "enabled": self.model.enabled, "recovering": self.model.recovering, "busy": self.model.busy || self.model.downloading(),
             "checking": self.model.checking, "auto": settings.cascade.enabled,
             "priority": settings.priority_indices().into_iter().map(|i| &servers[i]["id"]).collect::<Vec<_>>(),
             "update": {"version": crate::update::VERSION, "status": self.updater.status,
@@ -441,6 +441,7 @@ impl Desktop {
             StopFinder => self.finder.stop(),
             CheckProfiles => self.model.request_catalog(CatalogRequest::Check),
             RefreshProfiles => self.model.request_catalog(CatalogRequest::Apply),
+            Toggle => self.model.toggle(),
             _ if self.model.busy => return Err("Дождитесь завершения переключения".into()),
             SetPort { port } => self.model.set_port(port, hwnd)?,
             SetAutostart { enabled } => self.model.set_autostart(enabled)?,
@@ -487,7 +488,6 @@ impl Desktop {
                 )?)?;
             }
             SaveFinderOptions { options } => self.finder.save_options(&mut self.model, options)?,
-            Toggle => self.model.toggle(),
             Check => self.model.check_servers(|_| true),
             SelectServer { id } => self.model.choose_server(self.server_index(&id)?, hwnd),
             SelectProfile { id } => {
