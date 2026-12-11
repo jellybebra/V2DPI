@@ -1,10 +1,10 @@
-import { Power } from "lucide-react"
+import { Plus, Power } from "lucide-react"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./components/ui/select"
 import type { ScreenProps } from "./types"
 
 import { Button } from "./components/ui/button"
 import { Spinner } from "./components/ui/spinner"
-import { Field, FieldGroup, FieldLabel } from "./components/ui/field"
+import { Field, FieldGroup, FieldLabel, FieldTitle } from "./components/ui/field"
 import { useId, useMemo } from "react"
 import { getPreviewProfileDocument } from "./preview"
 
@@ -44,7 +44,11 @@ function Picker({ title, placeholder, selected, disabled, choices, choose }: Pic
     </Field>
   )
 }
-export function Connection({ state: s, locked, act, reordering, preview, pending }: ScreenProps & { reordering: boolean; pending: boolean }) {
+export function Connection({ state: s, locked, act, reordering, preview, pending, addServer }: ScreenProps & {
+  reordering: boolean
+  pending: boolean
+  addServer: () => void
+}) {
   const label = s.recovering ? "Отменить" : s.busy ? "Подождите…" : s.enabled ? "Отключить" : "Подключить"
   const selected = s.profiles.find(p => p.id === s.selectedProfile)
   const needsVless = useMemo(() => {
@@ -52,6 +56,7 @@ export function Connection({ state: s, locked, act, reordering, preview, pending
     return !!selected && usesVless(selected.document ?? getPreviewProfileDocument(selected.name))
   }, [selected, preview, s.needsVless])
   const waitingForServer = needsVless && s.enabled && s.auto && !s.selectedServer
+  const serverTitle = needsVless && !s.auto && !s.selectedServer ? "Сервер для VLESS" : "Сервер"
   const servers = s.servers.length >= 2 ? [{ id: "#auto", name: "Автопереключение" }, ...s.servers] : s.servers
   return (
     <aside aria-label="Подключение" className="connection-panel" data-reordering={reordering && !s.busy || undefined}>
@@ -66,21 +71,30 @@ export function Connection({ state: s, locked, act, reordering, preview, pending
           {s.busy || waitingForServer ? <Spinner className="size-9" /> : <Power className="size-9" strokeWidth={1.75} />}
           {label}
         </Button>
-        {needsVless && !s.auto && !s.selectedServer && <p role="status" className="mt-3 text-center text-sm">Для правил VLESS нужен сервер</p>}
         {s.recovering && <p role="status" className="mt-3 text-center text-sm">Восстановление сети…</p>}
         {waitingForServer && <p role="status" className="mt-3 text-center text-sm">Ожидание сервера</p>}
       </div>
       <FieldGroup>
-        <Picker
-          title="Сервер"
-          placeholder={s.servers.length ? "Выбрать сервер" : "Нет серверов"}
-          selected={s.auto ? "#auto" : (s.selectedServer ?? "")}
-          disabled={locked || !s.servers.length}
-          choices={servers}
-          choose={(id) =>
-            act(id === "#auto" ? { type: "setAuto", enabled: true } : { type: "selectServer", id })
-          }
-        />
+        {s.servers.length ? (
+          <Picker
+            title={serverTitle}
+            placeholder="Выбрать сервер"
+            selected={s.auto ? "#auto" : (s.selectedServer ?? "")}
+            disabled={locked}
+            choices={servers}
+            choose={(id) =>
+              act(id === "#auto" ? { type: "setAuto", enabled: true } : { type: "selectServer", id })
+            }
+          />
+        ) : (
+          <Field>
+            <FieldTitle>{serverTitle}</FieldTitle>
+            <Button variant="outline" className="justify-start border-dashed" disabled={locked} onClick={addServer}>
+              <Plus aria-hidden="true" />
+              Добавить сервер
+            </Button>
+          </Field>
+        )}
         <Picker
           title="Профиль"
           placeholder="Выбрать профиль"

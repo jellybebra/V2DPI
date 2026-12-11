@@ -100,7 +100,7 @@ body:has([role=dialog]) .page > .error { display: none; }
 .connection-panel { @apply flex h-full min-w-0 flex-col bg-muted/20 p-6; }
 .connection-panel[data-reordering] .power-area button:disabled,
 .connection-panel[data-reordering] [data-has-options]:disabled { opacity: 1; }
-.power-area { @apply grid flex-1 place-content-center; }
+.power-area { @apply grid flex-1 place-content-center justify-items-center; }
 .loading { @apply grid h-dvh place-content-center gap-3; }
 @container (max-width: 35rem) {
   .toolbar > :not(:last-child) .tool-label { @apply sr-only; }

@@ -10,7 +10,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "./componen
 import { Spinner } from "./components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./components/ui/tabs"
 import { Connection } from "./Connection"
-import { Servers } from "./Servers"
+import { Servers, ServerDialog, type ServerForm } from "./Servers"
 import { Profiles } from "./Profiles"
 import { Settings } from "./Settings"
 import { AppUpdateControl } from "./AppUpdateControl"
@@ -50,6 +50,11 @@ export default function App() {
   const { snapshot, mode, page, setPage, act, pending, reordering, error, clearError, retry } =
     useDesktop()
   const [importRequest, setImportRequest] = useState<ImportRequest | null>(null)
+  const [serverForm, setServerForm] = useState<ServerForm | null>(null)
+  function openServerForm(form: ServerForm) {
+    clearError()
+    setServerForm(form)
+  }
   const theme = snapshot?.theme ?? "system"
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
     id: "management-panels",
@@ -238,6 +243,7 @@ export default function App() {
               {page === "servers" && (
                 <Servers
                   {...props}
+                  openForm={openServerForm}
                   finderOptionsPending={finderOptions.dirty}
                   configure={() => {
                     clearError()
@@ -281,9 +287,12 @@ export default function App() {
         </ResizablePanel>
         <ResizableHandle aria-label="Ширина левой панели" />
         <ResizablePanel id="connection" defaultSize="42%" minSize="14.5rem">
-          <Connection {...props} reordering={reordering} pending={pending} />
+          <Connection {...props} reordering={reordering} pending={pending} addServer={() => openServerForm({ type: "add" })} />
         </ResizablePanel>
       </ResizablePanelGroup>
+      {serverForm && (
+        <ServerDialog {...props} form={serverForm} onClose={() => { setServerForm(null); clearError() }} />
+      )}
       {importRequest && (
         <ProfileImport
           {...props}

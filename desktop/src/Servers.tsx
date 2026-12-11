@@ -37,9 +37,9 @@ import { SortableList } from "./SortableList"
 import { FinderResults } from "./Finder"
 import type { ScreenProps, Server } from "./types"
 
-type Form =
+export type ServerForm =
   { type: "add" } | { type: "edit" | "delete"; item: Server; groupId?: string } | { type: "priority" }
-type Props = ScreenProps & { finderOptionsPending: boolean; configure: () => void; error: string; clearError: () => void }
+type Props = ScreenProps & { finderOptionsPending: boolean; configure: () => void; openForm: (form: ServerForm) => void; error: string; clearError: () => void }
 
 function SubscriptionRefreshButton({ name, loading, until = 0, disabled, refresh }: {
   name: string
@@ -67,11 +67,7 @@ function SubscriptionRefreshButton({ name, loading, until = 0, disabled, refresh
 }
 
 export function Servers(props: Props) {
-  const { state: s, locked, act, configure, error, clearError } = props
-  const [form, setForm] = useState<Form | null>(null)
-  const [name, setName] = useState(""),
-    [link, setLink] = useState("")
-  const [draft, setDraft] = useState<string[]>([])
+  const { state: s, locked, act, configure, openForm } = props
   const [collapsed, setCollapsed] = useState(new Set<string>())
   const groups =
     s.groups ??
@@ -90,36 +86,6 @@ export function Servers(props: Props) {
       else next.add(id)
       return next
     })
-  }
-  function open(next: Form) {
-    clearError()
-    setName(next.type === "edit" ? next.item.name : "")
-    setLink("")
-    if (next.type === "priority") setDraft(s.priority ?? s.servers.map((x) => x.id))
-    setForm(next)
-  }
-  async function submit() {
-    let ok = false
-    switch (form?.type) {
-      case "priority":
-        ok = await act({ type: "setPriority", ids: draft })
-        break
-      case "delete":
-        ok = await act({ type: "removeServer", id: form.item.id, groupId: form.groupId })
-        break
-      case "add":
-        ok = await act({ type: "addServer", name: name.trim(), value: link.trim() })
-        break
-      case "edit":
-        ok = await act({ type: "editServer", id: form.item.id, name: name.trim(), value: link.trim() })
-        break
-    }
-    if (ok) setForm(null)
-  }
-  function move(i: number, dir: number) {
-    const copy = [...draft]
-    ;[copy[i], copy[i + dir]] = [copy[i + dir], copy[i]]
-    setDraft(copy)
   }
   function row(item: Server, groupId?: string, alias = item.name) {
     const rank = s.priority?.indexOf(item.id) ?? -1
@@ -150,13 +116,13 @@ export function Servers(props: Props) {
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               {(!groupId || item.groupId === groupId || (!item.groupId && item.group === groupId)) && (
-                <DropdownMenuItem onSelect={() => open({ type: "edit", item })}>
+                <DropdownMenuItem onSelect={() => openForm({ type: "edit", item })}>
                   <Pencil />
                   Редактировать…
                 </DropdownMenuItem>
               )}
               <DropdownMenuItem
-                onSelect={() => open({ type: "delete", item, groupId })}
+                onSelect={() => openForm({ type: "delete", item, groupId })}
               >
                 <Trash2 />
                 Удалить…
@@ -167,7 +133,6 @@ export function Servers(props: Props) {
       </>
     )
   }
-  const inUse = form?.type === "edit" && s.enabled && (s.auto || s.selectedServer === form.item.id)
   return (
     <>
       <header className="page-heading">
@@ -187,7 +152,7 @@ export function Servers(props: Props) {
             <DropdownMenuContent align="end">
               <DropdownMenuItem
                 disabled={locked || s.servers.length < 2}
-                onSelect={() => open({ type: "priority" })}
+                onSelect={() => openForm({ type: "priority" })}
               >
                 <ListOrdered />
                 Порядок автопереключения
@@ -205,7 +170,7 @@ export function Servers(props: Props) {
             size="sm"
             disabled={locked}
             aria-label="Добавить сервер"
-            onClick={() => open({ type: "add" })}
+            onClick={() => openForm({ type: "add" })}
           >
             <Plus />
             Добавить
@@ -281,117 +246,141 @@ export function Servers(props: Props) {
         </GroupBar>
       ))}
       <FinderResults {...props} configure={configure} />
-      <Dialog
-        open={!!form}
-        onOpenChange={(v) => {
-          if (!v && !locked) {
-            setForm(null)
-            clearError()
-          }
-        }}
-      >
-        {form && (
-          <DialogContent className={form.type === "delete" ? "management-dialog compact-dialog" : "management-dialog"}>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault()
-                void submit()
-              }}
-            >
-              <DialogHeader>
-                <DialogTitle>
-                  {
-                    {
-                      add: "Добавить сервер или подписку",
-                      edit: "Изменить сервер",
-                      delete: "Удалить сервер?",
-                      priority: "Порядок автопереключения",
-                    }[form.type]
-                  }
-                </DialogTitle>
-                <DialogDescription className={form.type === "delete" || form.type === "priority" ? "" : "sr-only"}>
-                  {form.type === "delete"
-                    ? form.item.name
-                    : form.type === "priority"
-                      ? "Этот порядок действует только в режиме «Автопереключение». Если текущий сервер перестанет отвечать, V2DPI переключится на первый доступный сервер в списке."
-                      : "Параметры сервера"}
-                </DialogDescription>
-              </DialogHeader>
-              <div className="dialog-body">
-                {(form.type === "add" || form.type === "edit") && (
-                  <FieldGroup>
-                    <Field>
-                      <FieldLabel htmlFor="server-name">Название сервера</FieldLabel>
-                      <Input id="server-name" value={name} onChange={(e) => setName(e.target.value)} />
-                    </Field>
-                    {!inUse && (
-                      <Field>
-                        <FieldLabel htmlFor="server-link">
-                          {form.type === "add" ? "Ссылка VLESS или подписки" : "Новая ссылка VLESS"}
-                        </FieldLabel>
-                        <Input
-                          id="server-link"
-                          type="password"
-                          autoComplete="off"
-                          required={form.type === "add"}
-                          value={link}
-                          placeholder="vless://…"
-                          onChange={(e) => setLink(e.target.value)}
-                        />
-                        {form.type === "edit" && (
-                          <FieldDescription>
-                            Оставьте ссылку пустой, чтобы изменить только название.
-                          </FieldDescription>
-                        )}
-                      </Field>
-                    )}
-                  </FieldGroup>
-                )}
-                {form.type === "priority" && (
-                  <ItemGroup
-                    className="divide-y rounded-md border"
-                    aria-label="Порядок автопереключения"
-                  >
-                    {draft.map((id, i) => (
-                      <Item role="listitem" size="sm" key={id} className="flex-nowrap">
-                        <ItemMedia>{i + 1}</ItemMedia>
-                        <ItemContent className="min-w-0">
-                          <ItemTitle className="block truncate">{byId.get(id)?.name}</ItemTitle>
-                        </ItemContent>
-                        <ItemActions>
-                          <Tool label="Выше" disabled={!i} onClick={() => move(i, -1)}>
-                            <ArrowUp />
-                          </Tool>
-                          <Tool label="Ниже" disabled={i === draft.length - 1} onClick={() => move(i, 1)}>
-                            <ArrowDown />
-                          </Tool>
-                        </ItemActions>
-                      </Item>
-                    ))}
-                  </ItemGroup>
-                )}
-                {error && <FieldError>{error}</FieldError>}
-              </div>
-              <DialogFooter>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={locked}
-                  onClick={() => {
-                    setForm(null)
-                    clearError()
-                  }}
-                >
-                  Отмена
-                </Button>
-                <Button disabled={locked}>
-                  {form.type === "delete" ? "Удалить" : "Сохранить"}
-                </Button>
-              </DialogFooter>
-            </form>
-          </DialogContent>
-        )}
-      </Dialog>
     </>
+  )
+}
+
+export function ServerDialog({ form, state: s, locked, act, error, onClose }: ScreenProps & {
+  form: ServerForm
+  error: string
+  onClose: () => void
+}) {
+  const [name, setName] = useState(form.type === "edit" ? form.item.name : "")
+  const [link, setLink] = useState("")
+  const [draft, setDraft] = useState(() => s.priority ?? s.servers.map(server => server.id))
+  const byId = new Map(s.servers.map(server => [server.id, server]))
+  const inUse = form.type === "edit" && s.enabled && (s.auto || s.selectedServer === form.item.id)
+  async function submit() {
+    let ok = false
+    switch (form.type) {
+      case "priority":
+        ok = await act({ type: "setPriority", ids: draft })
+        break
+      case "delete":
+        ok = await act({ type: "removeServer", id: form.item.id, groupId: form.groupId })
+        break
+      case "add":
+        ok = await act({ type: "addServer", name: name.trim(), value: link.trim() })
+        break
+      case "edit":
+        ok = await act({ type: "editServer", id: form.item.id, name: name.trim(), value: link.trim() })
+        break
+    }
+    if (ok) onClose()
+  }
+  function move(i: number, dir: number) {
+    const copy = [...draft]
+    ;[copy[i], copy[i + dir]] = [copy[i + dir], copy[i]]
+    setDraft(copy)
+  }
+  return (
+    <Dialog open onOpenChange={open => { if (!open && !locked) onClose() }}>
+      <DialogContent className={form.type === "delete" ? "management-dialog compact-dialog" : "management-dialog"}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            void submit()
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {
+                {
+                  add: "Добавить сервер или подписку",
+                  edit: "Изменить сервер",
+                  delete: "Удалить сервер?",
+                  priority: "Порядок автопереключения",
+                }[form.type]
+              }
+            </DialogTitle>
+            <DialogDescription className={form.type === "delete" || form.type === "priority" ? "" : "sr-only"}>
+              {form.type === "delete"
+                ? form.item.name
+                : form.type === "priority"
+                  ? "Этот порядок действует только в режиме «Автопереключение». Если текущий сервер перестанет отвечать, V2DPI переключится на первый доступный сервер в списке."
+                  : "Параметры сервера"}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="dialog-body">
+            {(form.type === "add" || form.type === "edit") && (
+              <FieldGroup>
+                <Field>
+                  <FieldLabel htmlFor="server-name">Название сервера</FieldLabel>
+                  <Input id="server-name" value={name} onChange={(e) => setName(e.target.value)} />
+                </Field>
+                {!inUse && (
+                  <Field>
+                    <FieldLabel htmlFor="server-link">
+                      {form.type === "add" ? "Ссылка VLESS или подписки" : "Новая ссылка VLESS"}
+                    </FieldLabel>
+                    <Input
+                      id="server-link"
+                      type="password"
+                      autoComplete="off"
+                      required={form.type === "add"}
+                      value={link}
+                      placeholder="vless://…"
+                      onChange={(e) => setLink(e.target.value)}
+                    />
+                    {form.type === "edit" && (
+                      <FieldDescription>
+                        Оставьте ссылку пустой, чтобы изменить только название.
+                      </FieldDescription>
+                    )}
+                  </Field>
+                )}
+              </FieldGroup>
+            )}
+            {form.type === "priority" && (
+              <ItemGroup
+                className="divide-y rounded-md border"
+                aria-label="Порядок автопереключения"
+              >
+                {draft.map((id, i) => (
+                  <Item role="listitem" size="sm" key={id} className="flex-nowrap">
+                    <ItemMedia>{i + 1}</ItemMedia>
+                    <ItemContent className="min-w-0">
+                      <ItemTitle className="block truncate">{byId.get(id)?.name}</ItemTitle>
+                    </ItemContent>
+                    <ItemActions>
+                      <Tool label="Выше" disabled={!i} onClick={() => move(i, -1)}>
+                        <ArrowUp />
+                      </Tool>
+                      <Tool label="Ниже" disabled={i === draft.length - 1} onClick={() => move(i, 1)}>
+                        <ArrowDown />
+                      </Tool>
+                    </ItemActions>
+                  </Item>
+                ))}
+              </ItemGroup>
+            )}
+            {error && <FieldError>{error}</FieldError>}
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={locked}
+              onClick={onClose}
+            >
+              Отмена
+            </Button>
+            <Button disabled={locked}>
+              {form.type === "delete" ? "Удалить" : "Сохранить"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }
