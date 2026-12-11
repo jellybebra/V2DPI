@@ -66,6 +66,14 @@
     "--ipcache-hostname=1",
     "--ipcache-lifetime=1800",
     "--filter-tcp=443",
+    "--hostlist-domains=^rutracker.net,^rutracker.org",
+    "--dpi-desync=hostfakesplit",
+    "--dpi-desync-hostfakesplit-mod=host=www.google.com",
+    "--dpi-desync-repeats=4",
+    "--dpi-desync-fooling=ts",
+    "--dpi-desync-ts-increment=-600000",
+    "--new",
+    "--filter-tcp=443",
     "--hostlist-domains=^pbs.twimg.com",
     "--dpi-desync=multisplit",
     "--dpi-desync-split-seqovl=568",
@@ -308,6 +316,29 @@
       {
         "action": "sniff",
         "timeout": "300ms"
+      },
+      {
+        "domain": "portwatch-vi.xyz",
+        "outbound": "vless"
+      },
+      {
+        "action": "reject",
+        "domain": [
+          "rutracker.net",
+          "rutracker.org"
+        ],
+        "network": "udp",
+        "no_drop": true,
+        "port": 443
+      },
+      {
+        "domain": [
+          "rutracker.net",
+          "rutracker.org"
+        ],
+        "network": "tcp",
+        "outbound": "dpi",
+        "port": 443
       },
       {
         "domain_suffix": [

@@ -101,6 +101,29 @@
         "timeout": "300ms"
       },
       {
+        "domain": "portwatch-vi.xyz",
+        "outbound": "vless"
+      },
+      {
+        "action": "reject",
+        "domain": [
+          "rutracker.net",
+          "rutracker.org"
+        ],
+        "network": "udp",
+        "no_drop": true,
+        "port": 443
+      },
+      {
+        "domain": [
+          "rutracker.net",
+          "rutracker.org"
+        ],
+        "network": "tcp",
+        "outbound": "vless",
+        "port": 443
+      },
+      {
         "domain": [
           "ecs.office.com",
           "officecdn.microsoft.com",
