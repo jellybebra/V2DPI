@@ -109,6 +109,13 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Installed management window smoke test failed.' }
     } finally { Invoke-Msi '/x' $msi }
 
+    if ($candidateVersion -gt [version]'0.1.45') {
+        $baseline = Get-LegacyAsset 'v0.1.45' $msiName 'c0710e6cfb0d88c7e52cca0b80d720cd518b8044f2a2efbe20299becfbe7671d'
+        & (Join-Path $PSScriptRoot 'compare-msi-upgrade.ps1') -Baseline $baseline -Target $msi `
+            -Inventory (Join-Path $PSScriptRoot '..\.build\windows\installed-files.json') `
+            -Results (Join-Path $dist ('msi-comparison-' + [guid]::NewGuid()))
+    }
+
     [void][IO.Directory]::CreateDirectory($data)
     $sentinel = Join-Path $data 'migration-test.txt'
     [IO.File]::WriteAllText($sentinel, 'preserve')

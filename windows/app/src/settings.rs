@@ -53,6 +53,8 @@ pub struct Settings {
     pub profiles: Vec<Profile>,
     pub port: u16,
     pub enabled: bool,
+    // Revision of the installed catalog last considered at startup.
+    pub(crate) catalog_revision: u64,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -104,6 +106,7 @@ impl Default for Settings {
             profiles: Vec::new(),
             port: 49956,
             enabled: false,
+            catalog_revision: 0,
         }
     }
 }
@@ -277,6 +280,24 @@ impl Settings {
 
     pub fn current_profile(&self) -> Option<&Profile> {
         self.profiles.iter().find(|p| p.key == self.profile)
+    }
+
+    pub fn adopt_installed_catalog(&mut self, catalog: &v2dpi_update::catalog::Catalog) -> bool {
+        if self.catalog_revision >= catalog.revision {
+            return false;
+        }
+        if let Some(entry) = catalog
+            .profiles
+            .iter()
+            .find(|entry| entry.key() == self.profile)
+        {
+            if let Some(profile) = self.profiles.iter_mut().find(|p| p.key == self.profile) {
+                profile.name = entry.name().to_owned();
+                profile.json = entry.document.to_string();
+            }
+        }
+        self.catalog_revision = catalog.revision;
+        true
     }
 
     fn migrate_catalog(&mut self) {
@@ -600,6 +621,37 @@ mod tests {
             v2dpi_windows_network::ServerRoute::WithoutServer
         ));
     }
+    #[test]
+    fn upgrade_resumes_with_the_installed_recommendation_and_keeps_personal_copies() {
+        let catalog = v2dpi_update::catalog::bundled();
+        let entry = &catalog.profiles[0];
+        for key in [entry.key(), "profile-1".into()] {
+            // Legacy settings have no catalog revision.
+            let data = serde_json::json!({
+                "enabled": true, "port": 52042, "profile": key,
+                "profiles": [
+                    {"key": entry.key(), "name": "old", "json": "{}"},
+                    {"key": "profile-1", "name": "personal", "json": "{}"}
+                ]
+            });
+            let mut state = Settings::from_data(&serde_json::to_vec(&data).unwrap()).unwrap();
+            assert!(state.adopt_installed_catalog(&catalog));
+            let state_bytes = serde_json::to_vec(&state).unwrap();
+            let mut state = Settings::from_data(&state_bytes).unwrap();
+            assert!(!state.adopt_installed_catalog(&catalog));
+            assert!(state.enabled);
+            assert_eq!(state.port, 52042);
+            assert_eq!(state.profile, key);
+            assert_eq!(state.profiles[1].json, "{}");
+            if key == entry.key() {
+                assert_eq!(
+                    state.current_profile().unwrap().json,
+                    entry.document.to_string()
+                );
+            }
+        }
+    }
+
     #[test]
     fn retired_recommendation_preserves_the_selected_snapshot_and_personal_copies() {
         let retired = "recommended:githubassets-vless";

@@ -13,7 +13,10 @@ export function buildMsi(bundle, stage, version) {
   function file(relative, name, shortcut = '', service = '') {
     const component = id(relative);
     components.push(component);
-    return `<Component Id="${component}" Guid="*"><File Id="f${component}" Source="${xml(join(bundle, relative))}" Name="${xml(name)}" KeyPath="yes">${shortcut}</File>${service}</Component>`;
+    // Keep the large engines in a separate cabinet. Reading a later, changed
+    // profile from the application cabinet need not decompress either engine.
+    const disk = ['network/sing-box.exe', 'network/xray.exe'].includes(relative) ? 2 : 1;
+    return `<Component Id="${component}" Guid="*"><File Id="f${component}" Source="${xml(join(bundle, relative))}" Name="${xml(name)}" DiskId="${disk}" KeyPath="yes">${shortcut}</File>${service}</Component>`;
   }
   function folder(relative) {
     const entries = readdirSync(join(bundle, relative), { withFileTypes: true });
@@ -38,10 +41,11 @@ export function buildMsi(bundle, stage, version) {
   writeFileSync(source, `<?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="V2DPI" Manufacturer="V2DPI" Version="${xml(version)}" Scope="perMachine" InstallerVersion="500" UpgradeCode="BC61E2DC-50E8-4D9C-93C0-E0C5FD24FDA7">
-    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer version of V2DPI is installed." />
+    <MajorUpgrade Schedule="afterInstallExecute" DowngradeErrorMessage="A newer version of V2DPI is installed." />
     <Icon Id="V2DPI.exe" SourceFile="${xml(fileURLToPath(new URL('./app/app.ico', import.meta.url)))}" />
     <StandardDirectory Id="ProgramMenuFolder" />
-    <MediaTemplate EmbedCab="yes" />
+    <Media Id="1" Cabinet="app.cab" EmbedCab="yes" />
+    <Media Id="2" Cabinet="engines.cab" EmbedCab="yes" />
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="WorkerDir" Name="V2DPI Network">
         <Component Id="WorkerDirectoryAcl" Guid="2B673674-0906-4677-9691-0690820B1935">

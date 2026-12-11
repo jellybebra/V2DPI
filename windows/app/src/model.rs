@@ -81,7 +81,7 @@ fn reorder_matching<T: Clone>(
 
 impl Model {
     pub fn load() -> Result<Self, String> {
-        let settings =
+        let mut settings =
             Settings::load().map_err(|e| format!("Не удалось прочитать настройки. {e}"))?;
         let app_dir = env::current_exe()
             .map_err(|e| e.to_string())?
@@ -90,6 +90,13 @@ impl Model {
             .to_owned();
         let autostart = settings::autostart();
         let catalog = catalog::local(&settings::directory().map_err(|e| e.to_string())?);
+        // Resume below uses the selected snapshot, including on the first launch
+        // from an older updater. The installed catalog is available offline.
+        if settings.adopt_installed_catalog(&catalog) {
+            settings
+                .save()
+                .map_err(|e| format!("Не удалось сохранить настройки. {e}"))?;
+        }
         Ok(Self {
             settings,
             catalog,

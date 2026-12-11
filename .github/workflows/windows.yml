@@ -104,6 +104,16 @@ jobs:
           }
       - name: Verify clean install, legacy migrations and timed MSI upgrades
         run: ./windows/test-worker-install.ps1
+      - name: Save paired MSI timings and installer logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2dpi-msi-comparison
+          path: |
+            dist/windows/msi-comparison-*/*.csv
+            dist/windows/msi-comparison-*/*.log
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Save management window screenshots
         uses: actions/upload-artifact@v4
         if: always()
