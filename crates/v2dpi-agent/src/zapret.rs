@@ -162,26 +162,43 @@ pub(super) fn run(args: &[OsString]) -> Result<(Value, bool)> {
         live_transport()?.trial.as_ref() == Some(endpoint),
         "Рабочее подключение сменилось во время сравнения. Повторите проверку"
     );
-    for entry in &mut entries {
-        let successes = entry["attempts"]
+    let (control, candidates) = entries.split_first_mut().expect("control is always first");
+    let control_attempts = control["attempts"].as_array().unwrap();
+    let control_opened: Vec<bool> = control_attempts
+        .iter()
+        .map(|r| r["opened"] == true)
+        .collect();
+    control["successes"] = json!(control_opened.iter().filter(|&&opened| opened).count());
+    for candidate in candidates {
+        let mut successes = 0;
+        let mut successes_with_failed_control = 0;
+        for (attempt, &control_ok) in candidate["attempts"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|r| {
-                r["opened"] == true
-                    && (entry["control"] == true
-                        || r["matched_sections"]
-                            .as_array()
-                            .is_some_and(|ids| !ids.is_empty()))
-            })
-            .count();
-        entry["successes"] = json!(successes);
+            .zip(&control_opened)
+        {
+            if attempt["opened"] == true
+                && attempt["matched_sections"]
+                    .as_array()
+                    .is_some_and(|ids| !ids.is_empty())
+            {
+                successes += 1;
+                if !control_ok {
+                    successes_with_failed_control += 1;
+                }
+            }
+        }
+        candidate["successes"] = json!(successes);
+        candidate["successes_with_failed_control"] = json!(successes_with_failed_control);
     }
     let passed = entries[1..]
         .iter()
         .any(|r| r["successes"].as_u64() == Some(repeats as u64));
     Ok((
-        json!({"mode":"zapret-test","host":host,"port":port,"ip":ip,"repeats":repeats,"results":entries}),
+        json!({"mode":"zapret-test","transport":"tcp","http_version":"1.1",
+            "strategy_source":if builtin { "bundled" } else { "profile_files" },
+            "host":host,"port":port,"ip":ip,"repeats":repeats,"results":entries}),
         passed,
     ))
 }

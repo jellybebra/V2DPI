@@ -111,7 +111,7 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="v2dpi-agent-") as work, con
             req = json.loads(self.rfile.read(size))
             trials.append(req)
             assert req["ip"] == "192.0.2.1" and req["url"] == "https://example.com/probe"
-            opened = req["profile"] is not None
+            opened = req["profile"] is not None or req["expect"] == "control-opens"
             self.wfile.write(json.dumps({"opened": opened, "http_status": 200 if opened else 403,
                                          "matched_sections": [1] if opened else [], "text_matched": opened}).encode())
     trial = stack.enter_context(socketserver.ThreadingTCPServer(("127.0.0.1", 0), Trial))
@@ -167,10 +167,28 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="v2dpi-agent-") as work, con
     candidate.write_text(json.dumps(profile))
     rejected = run("test", candidate, url, "192.0.2.1", ok=False)
     assert rejected["route"] == "reject" and rejected["rule_index"] == 0
+    # Same URL, different rules for TCP and UDP. Use a fixed IP and sniff the
+    # actual QUIC ClientHello, as a browser with a cached DNS answer would.
+    profile["routing"]["rules"] = [
+        {"action": "sniff"},
+        {"domain": "example.com", "network": "udp", "action": "reject"},
+        {"domain": "example.com", "network": "tcp", "outbound": "dpi"},
+    ]
+    candidate.write_text(json.dumps(profile))
+    assert run("trace", candidate, url, "192.0.2.1")["route"] == "dpi"
+    quic = run("trace", candidate, url, "192.0.2.1", "--http3")
+    assert (quic["transport"], quic["route"], quic["rule_index"]) == ("udp", "reject", 1)
+    denied = run("test", candidate, url, "192.0.2.1", "--http3", ok=False)
+    assert denied["route"] == "reject" and denied["http_status"] is None
     report = run("zapret-test", url, source, "--repeat", "2", "--ip", "192.0.2.1", "--expect", "example")
+    assert (report["transport"], report["strategy_source"]) == ("tcp", "profile_files")
     assert [r["successes"] for r in report["results"]] == [0, 2]
     assert [r["profile"] is None for r in trials] == [True, False, True, False]
     assert all(r["expect"] == "example" for r in trials)
+    assert report["results"][1]["successes_with_failed_control"] == 2
+    also_open = run("zapret-test", url, source, "--ip", "192.0.2.1", "--expect", "control-opens")
+    assert [r["successes"] for r in also_open["results"]] == [1, 1]
+    assert also_open["results"][1]["successes_with_failed_control"] == 0
     presets = run("zapret-test", url, "--ip", "192.0.2.1")["results"][1:]
     assert len(presets) >= 2 and all("--hostlist-domains=^example.com" in p["dpiArguments"] for p in presets)
     candidate.write_text("{}")

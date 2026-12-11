@@ -1,3 +1,4 @@
+mod http3;
 mod zapret;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -5,7 +6,7 @@ use std::{
     env,
     fs::{self, File},
     io::{BufRead, BufReader, Read, Write},
-    net::{IpAddr, TcpListener},
+    net::{IpAddr, TcpListener, UdpSocket},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc,
@@ -106,16 +107,11 @@ fn live_transport() -> Result<ProbeTransport> {
     }
 }
 
-// One TCP ingress pinned to one destination. Only the test client connects to it.
-// No TUN, system DNS listener, default route or packet capture is created here.
-fn config(
-    profile: &Value,
-    host: &str,
-    port: u16,
-    input: u16,
-    sink: u16,
-    live: Option<&ProbeTransport>,
-) -> Result<Value> {
+// A single loopback ingress pinned to one destination, with no system route changes.
+fn config(req: &ProbeRequest) -> Result<Value> {
+    let profile = &req.profile;
+    let live = req.transport.as_ref();
+    let sink = req.sink;
     let socks = |tag, port| json!({"tag":tag,"type":"socks","server":"127.0.0.1","server_port":port,"version":"5"});
     let mut servers = profile["dns"].clone();
     let mut direct = socks("direct", sink);
@@ -182,8 +178,8 @@ fn config(
         .push(fallback);
     Ok(json!({
         "log":{"level":"debug"}, "route":routing, "dns":servers,
-        "inbounds":[{"type":"direct","tag":"tun","listen":"127.0.0.1","listen_port":input,
-            "network":"tcp","override_address":host,"override_port":port}],
+        "inbounds":[{"type":"direct","tag":"tun","listen":"127.0.0.1","listen_port":req.input,
+            "network":if req.http3 {"udp"} else {"tcp"},"override_address":req.host,"override_port":req.port}],
         "outbounds":[direct,dpi,vless,warp,telegram_ws]
     }))
 }
@@ -196,6 +192,8 @@ struct ProbeRequest {
     input: u16,
     sink: u16,
     transport: Option<ProbeTransport>,
+    #[serde(default)]
+    http3: bool,
 }
 
 // The parent holds stdin open. If its agent cancels or kills it, EOF also reaps
@@ -211,14 +209,7 @@ fn run_engine() -> Result<()> {
     let req: ProbeRequest = serde_json::from_slice(&line)?;
     v2dpi_windows_network::validate_profile_for_storage(&req.profile.to_string())
         .map_err(anyhow::Error::msg)?;
-    let config = config(
-        &req.profile,
-        &req.host,
-        req.port,
-        req.input,
-        req.sink,
-        req.transport.as_ref(),
-    )?;
+    let config = config(&req)?;
     let mut child = Command::new(engine(&bundle()?))
         .args(["run", "-c", "stdin"])
         .stdin(Stdio::piped())
@@ -292,6 +283,7 @@ fn probe(
     target: &str,
     ip: Option<IpAddr>,
     live: Option<&ProbeTransport>,
+    http3: bool,
 ) -> Result<(Value, bool)> {
     let url = Url::parse(target)?;
     ensure!(
@@ -304,25 +296,6 @@ fn probe(
         _ => host.to_string(),
     });
     let port = url.port_or_known_default().context("Нет порта сайта")?;
-    let sink = TcpListener::bind(("127.0.0.1", 0))?;
-    let local = TcpListener::bind(("127.0.0.1", 0))?;
-    let input = local.local_addr()?.port();
-    let request = ProbeRequest {
-        profile: profile.clone(),
-        host: destination.clone(),
-        port,
-        input,
-        sink: sink.local_addr()?.port(),
-        transport: live.cloned(),
-    };
-    // Close every sink connection immediately. It never dials a destination.
-    thread::spawn(move || {
-        for conn in sink.incoming() {
-            if conn.is_err() {
-                break;
-            }
-        }
-    });
     let temp = tempdir()?;
     let logfile = temp.path().join("engine.log");
     let out = File::create(&logfile)?;
@@ -335,7 +308,29 @@ fn probe(
             .stderr(out)
             .spawn()?,
     );
-    drop(local);
+    let sink = TcpListener::bind(("127.0.0.1", 0))?;
+    let input = if http3 {
+        UdpSocket::bind(("127.0.0.1", 0))?.local_addr()?.port()
+    } else {
+        TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port()
+    };
+    let request = ProbeRequest {
+        profile: profile.clone(),
+        host: destination.clone(),
+        port,
+        input,
+        sink: sink.local_addr()?.port(),
+        transport: live.cloned(),
+        http3,
+    };
+    // Close every sink connection immediately. It never dials a destination.
+    thread::spawn(move || {
+        for conn in sink.incoming() {
+            if conn.is_err() {
+                break;
+            }
+        }
+    });
     let pipe = guard.0.stdin.as_mut().unwrap();
     serde_json::to_writer(&mut *pipe, &request)?;
     pipe.write_all(b"\n")?;
@@ -354,6 +349,59 @@ fn probe(
         ensure!(Instant::now() < until, "sing-box не открыл тестовый порт");
         thread::sleep(Duration::from_millis(25));
     }
+    let (status, error) = if http3 {
+        let timeout = Duration::from_secs(if live.is_some() { 12 } else { 2 });
+        match http3::status(&url, input, timeout) {
+            Ok(code) => (Some(code), None),
+            Err(e) => (None, Some(format!("{e:#}"))),
+        }
+    } else {
+        tcp_request(&url, input)?
+    };
+    drop(guard);
+    let log = log_text(&logfile);
+    let (route, rule) = observed(&log, profile);
+    let mut result = json!({"mode":if live.is_some() {"test"} else {"trace"}, "host":host.to_string(),
+        "destination":destination,"port":port,"transport":if http3 {"udp"} else {"tcp"},"route":route,"rule_index":rule});
+    if http3 {
+        result["requested_protocol"] = json!("h3");
+        if status.is_some() {
+            result["http_version"] = json!("3");
+        }
+    }
+    let success = if let Some(t) = live {
+        result["http_status"] = json!(status);
+        let ok = error.is_none() && status.is_some() && route.is_some();
+        if !ok {
+            result["error"] = json!(match route {
+                Some("vless") if t.vless == 0 => "Для этого маршрута нужен VLESS-сервер".into(),
+                Some("telegram-ws") if t.telegram_ws.is_none() =>
+                    "В активном профиле нет маршрута Telegram WebSocket".into(),
+                Some("warp") if t.warp.is_none() => "В активном профиле нет туннеля WARP".into(),
+                Some("reject") => "Профиль отклонил запрос".to_owned(),
+                Some("dpi") if t.dpi_policy.as_deref() != Some(&dpi_signature(profile)) => {
+                    if http3 {
+                        "Проверка HTTP/3 через dpi требует совпадения параметров zapret с активной сессией".into()
+                    } else {
+                        "Параметры zapret отличаются от активной сессии. Проверьте новую стратегию командой zapret-test".into()
+                    }
+                }
+                _ => error.unwrap_or_else(|| "Маршрут или HTTP-код не установлен".to_owned()),
+            });
+        }
+        ok
+    } else {
+        if route.is_none() {
+            result["error"] = json!("Маршрут не установлен. Для правил с разрешением адреса используйте test или передайте IP назначения");
+        }
+        route.is_some()
+    };
+    Ok((result, success))
+}
+
+fn tcp_request(url: &Url, input: u16) -> Result<(Option<u16>, Option<String>)> {
+    let host = url.host().context("Нет имени сайта")?;
+    let port = url.port_or_known_default().context("Нет порта сайта")?;
     #[cfg(windows)]
     let curl = v2dpi_windows_network::system_curl()?;
     #[cfg(not(windows))]
@@ -380,37 +428,13 @@ fn probe(
             url.as_str(),
         ])
         .output()?;
-    drop(guard);
-    let log = log_text(&logfile);
-    let (route, rule) = observed(&log, profile);
     let status = String::from_utf8_lossy(&reply.stdout)
         .parse::<u16>()
         .ok()
         .filter(|v| *v != 0);
-    let mut result = json!({"mode":if live.is_some() {"test"} else {"trace"}, "host":host.to_string(),
-        "destination":destination,"port":port,"transport":"tcp","route":route,"rule_index":rule});
-    let success = if let Some(t) = live {
-        result["http_status"] = json!(status);
-        let ok = reply.status.success() && status.is_some() && route.is_some();
-        if !ok {
-            result["error"] = json!(match route {
-                Some("vless") if t.vless == 0 => "Для этого маршрута нужен VLESS-сервер".into(),
-                Some("telegram-ws") if t.telegram_ws.is_none() => "В активном профиле нет маршрута Telegram WebSocket".into(),
-                Some("warp") if t.warp.is_none() => "В активном профиле нет туннеля WARP".into(),
-                Some("reject") => "Профиль отклонил запрос".to_owned(),
-                Some("dpi") if t.dpi_policy.as_deref() != Some(&dpi_signature(profile)) =>
-                    "Параметры zapret отличаются от активной сессии. Проверьте новую стратегию командой zapret-test".into(),
-                _ => String::from_utf8_lossy(&reply.stderr).trim().to_owned()
-            });
-        }
-        ok
-    } else {
-        if route.is_none() {
-            result["error"] = json!("Маршрут не установлен. Для правил с разрешением адреса используйте test или передайте IP назначения");
-        }
-        route.is_some()
-    };
-    Ok((result, success))
+    let error =
+        (!reply.status.success()).then(|| String::from_utf8_lossy(&reply.stderr).trim().to_owned());
+    Ok((status, error))
 }
 
 fn run() -> Result<(Value, bool)> {
@@ -431,6 +455,12 @@ fn run() -> Result<(Value, bool)> {
         matches!(command, "check" | "trace" | "test"),
         "Неизвестная команда. См. help"
     );
+    let http3 = matches!(command, "test" | "trace") && args.last().is_some_and(|s| s == "--http3");
+    let args = if http3 {
+        &args[..args.len() - 1]
+    } else {
+        &args[..]
+    };
     ensure!(
         if command == "check" {
             args.len() == 2
@@ -460,6 +490,7 @@ fn run() -> Result<(Value, bool)> {
         args[2].to_str().context("Некорректный URL")?,
         ip,
         live.as_ref(),
+        http3,
     )?;
     if let Some(before) = live {
         ensure!(

@@ -13,3 +13,10 @@ tempfile = "3"
 url = "2"
 v2dpi-profile = { path = "../v2dpi-profile" }
 v2dpi-windows-network = { path = "../../windows/network" }
+h3 = "0.0.8"
+h3-quinn = "0.0.10"
+http = "1"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio.workspace = true
+webpki-roots = "1"
