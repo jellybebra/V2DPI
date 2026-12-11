@@ -5,6 +5,14 @@
     "rules": [
       {
         "action": "predefined",
+        "domain": [
+          "rr4---sn-5goeen7y.googlevideo.com",
+          "rr5---sn-u14g55-5m.googlevideo.com"
+        ],
+        "rcode": "NXDOMAIN"
+      },
+      {
+        "action": "predefined",
         "domain_regex": [
           "^rr[^.]*---sn-(gvnuxaxjvh-3gg6|gvnuxaxjvh-3ggz|hxb54vo-3gg6)\\.googlevideo\\.com$"
         ],
@@ -38,6 +46,13 @@
   "dpiArguments": [
     "--ipcache-hostname=1",
     "--ipcache-lifetime=1800",
+    "--filter-tcp=443",
+    "--hostlist-domains=^pbs.twimg.com",
+    "--dpi-desync=multisplit",
+    "--dpi-desync-split-seqovl=568",
+    "--dpi-desync-split-pos=1",
+    "--dpi-desync-split-seqovl-pattern=[списки]/tls_clienthello_4pda_to.bin",
+    "--new",
     "--filter-tcp=443",
     "--ip-id=zero",
     "--dpi-desync=hostfakesplit",
@@ -307,6 +322,15 @@
       },
       {
         "action": "reject",
+        "domain": [
+          "rr4---sn-5goeen7y.googlevideo.com",
+          "rr5---sn-u14g55-5m.googlevideo.com"
+        ],
+        "no_drop": true,
+        "port": 443
+      },
+      {
+        "action": "reject",
         "domain_regex": [
           "^rr[^.]*---sn-(gvnuxaxjvh-3gg6|gvnuxaxjvh-3ggz|hxb54vo-3gg6)\\.googlevideo\\.com$"
         ],
@@ -349,8 +373,16 @@
       },
       {
         "domain": "pbs.twimg.com",
+        "network": "tcp",
         "outbound": "dpi",
         "override_address": "pbs.twimg.com",
+        "port": 443
+      },
+      {
+        "action": "reject",
+        "domain": "pbs.twimg.com",
+        "network": "udp",
+        "no_drop": true,
         "port": 443
       },
       {

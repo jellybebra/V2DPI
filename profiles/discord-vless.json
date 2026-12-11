@@ -5,6 +5,14 @@
     "rules": [
       {
         "action": "predefined",
+        "domain": [
+          "rr4---sn-5goeen7y.googlevideo.com",
+          "rr5---sn-u14g55-5m.googlevideo.com"
+        ],
+        "rcode": "NXDOMAIN"
+      },
+      {
+        "action": "predefined",
         "domain_regex": [
           "^rr[^.]*---sn-(gvnuxaxjvh-3gg6|gvnuxaxjvh-3ggz|hxb54vo-3gg6)\\.googlevideo\\.com$"
         ],
@@ -303,6 +311,18 @@
       },
       {
         "domain_suffix": [
+          "steampowered.com",
+          "steamcommunity.com",
+          "steamstatic.com",
+          "steamcontent.com",
+          "steamserver.net",
+          "steamusercontent.com",
+          "steamcdn-a.akamaihd.net"
+        ],
+        "outbound": "direct"
+      },
+      {
+        "domain_suffix": [
           "dis.gd",
           "discord.com",
           "discord.gg",
@@ -378,6 +398,15 @@
           "jtvnw.net"
         ],
         "outbound": "direct"
+      },
+      {
+        "action": "reject",
+        "domain": [
+          "rr4---sn-5goeen7y.googlevideo.com",
+          "rr5---sn-u14g55-5m.googlevideo.com"
+        ],
+        "no_drop": true,
+        "port": 443
       },
       {
         "action": "reject",

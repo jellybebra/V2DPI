@@ -169,8 +169,7 @@ mod tests {
         }
     }
 
-    // Only the blocked + zapret profile skips these two direct YouTube caches.
-    // Compare the variants against the remaining shared policy.
+    // The VLESS-only profile does not inherit the zapret-specific cache exclusions.
     fn base_without_direct_cache_exclusions() -> Value {
         let mut base = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
         let hosts = [
@@ -198,12 +197,77 @@ mod tests {
     }
 
     #[test]
+    fn zapret_profiles_share_strategies_and_ordered_site_rules() {
+        let base = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
+        let shared_routes = |profile: &Value, discord_override: bool| {
+            profile["routing"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|rule| {
+                    rule["outbound"] != "vless"
+                        && rule["outbound"] != "telegram-ws"
+                        && !(discord_override && rule.get("process_name").is_some())
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let shared_dns = |profile: &Value| {
+            profile["dns"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|rule| {
+                    rule["server"] != "meta-vless"
+                        && !(profile["dns"]["final"] == "warp-doh"
+                            && rule["domain_suffix"].as_array().is_some_and(|domains| {
+                                domains.contains(&json!("steampowered.com"))
+                            }))
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../profiles");
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let profile: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let name = profile["name"].as_str().unwrap();
+            if !name.to_lowercase().contains("zapret") {
+                continue;
+            }
+            for key in ["dpiArguments", "lists", "fastRetry", "youtubeStartupRetry"] {
+                assert_eq!(profile[key], base[key], "{name}: {key}");
+            }
+            assert_eq!(shared_dns(&profile), shared_dns(&base), "{name}: DNS");
+            let discord_override = path.file_name().unwrap() == "discord-vless.json";
+            assert_eq!(
+                shared_routes(&profile, discord_override),
+                shared_routes(&base, discord_override),
+                "{name}: routes"
+            );
+        }
+    }
+
+    #[test]
     fn blocked_keeps_base_policy_and_replaces_each_dpi_route() {
         let mut base = base_without_direct_cache_exclusions();
         let blocked = builtin(Path::new("blocked.json")).unwrap();
         // The VLESS-only profile keeps its TCP fallback for YouTube and uses
         // the general YouTube route for cache probes instead of a DPI relay.
         let rules = base["routing"]["rules"].as_array_mut().unwrap();
+        // Steam's explicit direct route is shared by the zapret family.
+        let steam = rules
+            .iter()
+            .position(|r| {
+                r["domain_suffix"]
+                    .as_array()
+                    .is_some_and(|domains| domains.contains(&json!("steampowered.com")))
+            })
+            .unwrap();
+        rules.remove(steam);
         let relay = rules
             .iter()
             .position(|r| {
@@ -301,7 +365,7 @@ mod tests {
 
     #[test]
     fn discord_vless_variant_keeps_the_rest_of_the_base_policy() {
-        let mut base = base_without_direct_cache_exclusions();
+        let mut base = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
         let mut variant = builtin(Path::new("discord-vless.json")).unwrap();
         assert_ne!(base["name"], variant["name"]);
         variant["name"] = base["name"].clone();

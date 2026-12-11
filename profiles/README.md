@@ -5,7 +5,7 @@
 | Профиль | Маршрутизация |
 | --- | --- |
 | [Напрямую + zapret](direct-zapret.json) | По умолчанию напрямую. Для YouTube и других сервисов с правилами DPI применяется zapret. Telegram Desktop подключается к DC2 и DC4 через WebSocket без настройки прокси в клиенте. |
-| [WARP + zapret](warp-zapret.json) | Публичный трафик через Cloudflare WARP по MASQUE. Для YouTube используется zapret, для Steam и локальной сети — прямой маршрут. |
+| [WARP + zapret](warp-zapret.json) | По умолчанию через Cloudflare WARP по MASQUE. Для сайтов и сетей с общими правилами zapret используется zapret. Steam, локальная сеть и githubassets.com доступны напрямую. |
 | [Заблокированное](blocked.json) | Правила «Заблокированное + zapret» с заменой всех маршрутов DPI на VLESS. Служебные подстановки адресов для DPI отключены. Прямые маршруты, DNS и блокировки сохранены. |
 | [Заблокированное + zapret](youtube-3ggl-direct.json) | Ресурсы `githubassets.com` загружаются напрямую. Google AI Studio, веб-версия и API Gemini, вход в аккаунт Google и сигнализация Fluxer на TCP/443 идут через VLESS. Для доступных видеокэшей YouTube, включая группы `gvnuxaxjvh-3ggl` и `8ph2xajvh-3ggl`, применяется zapret. |
 | [Заблокированное + zapret · Discord через VLESS](discord-vless.json) | Публичный трафик приложения Discord и запросы к доменам Discord идут через выбранный VLESS-сервер. Остальные маршруты такие же, как в «Заблокированное + zapret». |
@@ -19,13 +19,13 @@
 
 Российские подсети взяты из снимка GeoIP на 25 ноября 2026 года. Оба профиля с полным туннелированием блокируют публичный IPv6. [Источник диапазонов SagerNet](https://github.com/SagerNet/sing-geoip/blob/rule-set/geoip-ru.srs)
 
-В вариантах «Заблокированное + zapret» для HTTPS по TCP к YouTube Kids (`youtubekids.com` и его поддоменам) и API встроенного плеера (`youtubeembeddedplayer.googleapis.com`) действует правило zapret для доменов из `list-google.txt`. В профиле «Заблокированное» эти соединения идут через VLESS.
+Во всех профилях с zapret для HTTPS по TCP к YouTube Kids (`youtubekids.com` и его поддоменам) и API встроенного плеера (`youtubeembeddedplayer.googleapis.com`) действует правило zapret для доменов из `list-google.txt`. В профиле «Заблокированное» эти соединения идут через VLESS.
 
-Во всех профилях «Заблокированное» запросы QUIC к серверу изображений X (`pbs.twimg.com`) отклоняются, чтобы браузер загружал картинки по HTTPS через TCP. В вариантах с zapret для этого домена применяется `multisplit`, в базовом профиле используется VLESS.
+Во всех профилях с zapret и в профиле «Заблокированное» запросы QUIC к серверу изображений X (`pbs.twimg.com`) отклоняются, чтобы браузер загружал картинки по HTTPS через TCP. В вариантах с zapret для этого домена применяется `multisplit`, в базовом профиле используется VLESS.
 
 Во всех профилях «Заблокированное» онлайн-установщик Microsoft Office Click-to-Run получает конфигурацию и загружает пакеты через выбранный VLESS-сервер.
 
-Во всех пяти рекомендуемых профилях с zapret плеер YouTube может получать видео с `googlevideo.com` по HTTP/3 через zapret. Для ранее исключённых кэшей сохраняются ограничения на TCP и UDP. Для `rr3---sn-5goeen7y.c.youtube.com` запросы на порт 443 направляются к запасному узлу Google `rr3---sn-q4fl6nd7.googlevideo.com` с проверкой сертификата исходного имени.
+Во всех пяти рекомендуемых профилях с zapret плеер YouTube может получать видео с `googlevideo.com` по HTTP/3 через zapret. Для двух исключённых кэшей и трёх групп региональных кэшей DNS возвращает NXDOMAIN, а подключения к порту 443 отклоняются по TCP и UDP. Для `rr3---sn-5goeen7y.c.youtube.com` запросы на порт 443 направляются к запасному узлу Google `rr3---sn-q4fl6nd7.googlevideo.com` с проверкой сертификата исходного имени.
 
 ## Публикация изменений
 

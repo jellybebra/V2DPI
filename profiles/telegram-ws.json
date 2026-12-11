@@ -289,6 +289,18 @@
         "timeout": "300ms"
       },
       {
+        "domain_suffix": [
+          "steampowered.com",
+          "steamcommunity.com",
+          "steamstatic.com",
+          "steamcontent.com",
+          "steamserver.net",
+          "steamusercontent.com",
+          "steamcdn-a.akamaihd.net"
+        ],
+        "outbound": "direct"
+      },
+      {
         "domain": [
           "ecs.office.com",
           "officecdn.microsoft.com",
