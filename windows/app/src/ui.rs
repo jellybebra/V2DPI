@@ -192,7 +192,7 @@ impl Desktop {
         self.updater.check();
         self.tray.hide();
         let page = destination.or(self.page).unwrap_or(Manager::Servers);
-        match self.show_desktop(page, destination.is_some()) {
+        match self.show_desktop(ctx, page, destination.is_some()) {
             Ok(()) => return,
             Err(error) => {
                 self.model.notice = Some(format!("Не удалось открыть окно управления. {error}"))
@@ -307,7 +307,7 @@ impl Desktop {
                 if let Some(window) = self.management.take() {
                     let page = window.initial_page;
                     drop(window);
-                    if let Err(error) = self.show_desktop(page, false) {
+                    if let Err(error) = self.show_desktop(ctx, page, false) {
                         self.model.notice =
                             Some(format!("Не удалось открыть окно управления. {error}"));
                         self.open_native(ctx, page);

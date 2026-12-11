@@ -1,4 +1,4 @@
-use super::{CatalogRequest, Context, Desktop, Manager, Probe};
+use super::{CatalogRequest, Context, Desktop, Manager, Probe, ViewportId};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -140,7 +140,7 @@ impl Drop for Management {
 }
 
 impl Management {
-    fn spawn(page: Manager, exe: std::path::PathBuf) -> std::io::Result<Self> {
+    fn spawn(ctx: &Context, page: Manager, exe: std::path::PathBuf) -> std::io::Result<Self> {
         let mut child = Command::new(exe)
             .env(
                 "V2DPI_AGENT_PATH",
@@ -162,6 +162,7 @@ impl Management {
             ready: false,
             launched: Instant::now(),
         };
+        let mut wake_on_start = Some(ctx.clone());
         std::thread::Builder::new()
             .name("V2DPI management requests".into())
             .spawn(move || {
@@ -185,6 +186,10 @@ impl Management {
                     };
                     if requests.send(Input::Request(request)).is_err() {
                         break;
+                    }
+                    // Don't make the first snapshot wait for the tray's 500 ms idle poll.
+                    if let Some(ctx) = wake_on_start.take() {
+                        ctx.request_repaint_of(ViewportId::ROOT);
                     }
                 }
             })?;
@@ -223,7 +228,12 @@ impl Manager {
 }
 
 impl Desktop {
-    pub(super) fn show_desktop(&mut self, page: Manager, navigate: bool) -> Result<(), String> {
+    pub(super) fn show_desktop(
+        &mut self,
+        ctx: &Context,
+        page: Manager,
+        navigate: bool,
+    ) -> Result<(), String> {
         if let Some(window) = &mut self.management {
             if matches!(window.child.try_wait(), Ok(None)) {
                 unsafe {
@@ -243,7 +253,7 @@ impl Desktop {
         self.management = Some(
             self.updater
                 .desktop_exe()
-                .and_then(|exe| Management::spawn(page, exe))
+                .and_then(|exe| Management::spawn(ctx, page, exe))
                 .map_err(|e| e.to_string())?,
         );
         Ok(())

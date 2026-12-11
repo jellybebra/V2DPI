@@ -12,7 +12,9 @@ use bridge::NativeBridge;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::Mutex;
-use tauri::{Manager, State};
+#[cfg(not(windows))]
+use tauri::Manager;
+use tauri::State;
 
 struct Desktop {
     bridge: Option<NativeBridge>,
@@ -55,6 +57,18 @@ async fn snapshot(state: State<'_, Desktop>) -> Result<Value, String> {
 }
 
 #[tauri::command]
+fn window_ready(window: tauri::WebviewWindow, dark: bool) -> tauri::Result<()> {
+    if !window.is_visible()? {
+        // Match the first frame even if WebView2 hasn't presented it to Windows yet.
+        let shade = if dark { 10 } else { 255 };
+        let _ = window.set_background_color(Some(tauri::window::Color(shade, shade, shade, 255)));
+        window.show()?;
+        window.set_focus()?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn finder_options(state: State<'_, Desktop>) -> Result<Value, String> {
     state.native()?.request("finderOptions", json!({})).await
 }
@@ -91,6 +105,16 @@ fn main() {
         .find(|pair| pair[0] == "--page" && management_page(&pair[1]))
         .map_or_else(|| "servers".into(), |pair| pair[1].clone());
 
+    let mut context = tauri::generate_context!();
+    if cfg!(windows) {
+        for window in &mut context.config_mut().app.windows {
+            if window.label == "main" {
+                window.visible = false;
+                window.focus = false;
+            }
+        }
+    }
+
     let app = tauri::Builder::default()
         .on_window_event(move |window, event| {
             #[cfg(target_os = "macos")]
@@ -112,6 +136,7 @@ fn main() {
             if native {
                 NativeBridge::listen(app.handle().clone());
             }
+            #[cfg(not(windows))]
             if let Some(window) = app.get_webview_window("main") {
                 window.set_focus()?;
             }
@@ -119,6 +144,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             startup,
+            window_ready,
             snapshot,
             action,
             profile_document,
@@ -131,7 +157,7 @@ fn main() {
             connection_report,
             export_connection_report
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("Не удалось открыть окно V2DPI");
 
     // Switching to accessory mode after the window opens can send it behind other apps.

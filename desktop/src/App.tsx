@@ -80,6 +80,28 @@ export default function App() {
     scheme.addEventListener("change", apply)
     return () => scheme.removeEventListener("change", apply)
   }, [theme])
+  const [opening, setOpening] = useState(() => isTauri() && navigator.platform.startsWith("Win"))
+  const ready = !!snapshot || !!error
+  useEffect(() => {
+    if (!opening || !ready) return
+    // The first content painted by WebView2 is the real page or a retryable error.
+    const observer = new PerformanceObserver((list) => {
+      if (list.getEntriesByName("first-contentful-paint").length) show()
+    })
+    function show() {
+      observer.disconnect()
+      clearTimeout(fallback)
+      void invoke("window_ready", { dark: document.documentElement.classList.contains("dark") })
+      setOpening(false)
+    }
+    // Hidden WebViews may defer paint notifications until they become visible.
+    const fallback = setTimeout(show, 250)
+    observer.observe({ type: "paint", buffered: true })
+    return () => {
+      observer.disconnect()
+      clearTimeout(fallback)
+    }
+  }, [opening, ready])
   useEffect(() => {
     function shortcut(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key === "," && !document.querySelector('[role="dialog"]')) {
@@ -174,6 +196,7 @@ export default function App() {
   useEffect(() => {
     document.title = mode === "preview" ? "V2DPI — Предпросмотр" : "V2DPI"
   }, [mode])
+  if (opening && !ready) return null
   if (!snapshot)
     return (
       <main className="loading">

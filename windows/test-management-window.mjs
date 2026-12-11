@@ -1,6 +1,6 @@
 // Exercise the WebView2 window from the installed MSI with a private fixture host.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -42,7 +42,17 @@ async function run(scale) {
     },
   });
   const exited = once(child, 'exit');
+  // CDP lists hidden pages too. Ignore the untitled WebView2 helper window.
+  const visible = () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    `(Get-Process -Id ${child.pid}).MainWindowTitle -eq 'V2DPI'`],
+    { windowsHide: true, encoding: 'utf8' }).trim() === 'True';
   const lines = createInterface({ input: child.stdout });
+  let firstSnapshot;
+  let loadError = scale > 1 ? 'Ошибка загрузки' : null;
+  function sendSnapshot(id) {
+    const reply = loadError ? { id, error: loadError } : { id, result: state };
+    child.stdin.write(JSON.stringify(reply) + '\n');
+  }
   let finderOptions = { sourceText: '', countries: '', requireUdp: true,
     continuous: true, speedTest: false, publish: false, worker: '', readToken: '', writeToken: '', r2: false };
   let catalogChecks = 0;
@@ -50,6 +60,11 @@ async function run(scale) {
   let newerCatalog = true;
   lines.on('line', line => {
     const { id, command, payload } = JSON.parse(line);
+    if (command === 'snapshot') {
+      if (firstSnapshot === undefined) firstSnapshot = id;
+      else sendSnapshot(id);
+      return;
+    }
     if (command === 'action' && payload.type === 'checkProfiles') {
       catalogChecks++;
       state.catalogUpdate.available = newerCatalog;
@@ -86,8 +101,24 @@ async function run(scale) {
     browser = await chromium.connectOverCDP(endpoint, { timeout: 5000 });
     const ctx = browser.contexts()[0];
     const page = ctx.pages()[0] ?? await ctx.waitForEvent('page', { timeout: 10_000 });
-    await page.bringToFront();
     await page.emulateMedia({ colorScheme: scale > 1 ? 'dark' : 'light' });
+    while (firstSnapshot === undefined && Date.now() < deadline) await delay(50);
+    assert.ok(firstSnapshot, 'The hidden window should request its first snapshot');
+    child.stdin.write(JSON.stringify({ event: 'show', page: 'servers' }) + '\n');
+    assert.equal(visible(), false, 'Repeated tray clicks must not reveal the loader');
+    assert.equal(await page.locator('.loading').count(), 0, 'No loading frame before the first snapshot');
+    sendSnapshot(firstSnapshot);
+    await page.locator(loadError ? '.loading [role=alert]' : '.management').waitFor();
+    const showDeadline = Date.now() + 5000;
+    while (!visible()) {
+      assert.ok(Date.now() < showDeadline, 'The window must reveal rendered content or a startup error');
+      await delay(50);
+    }
+    await page.bringToFront();
+    if (loadError) {
+      loadError = null;
+      await page.getByRole('button', { name: 'Повторить' }).click();
+    }
     await page.getByRole('button', { name: /Выбрать.*Запасной сервер/ }).click();
     await page.waitForFunction(() => document.readyState === 'complete');
     const changed = Date.now() + 5000;
