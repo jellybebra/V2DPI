@@ -1,3 +1,5 @@
+param([switch]$CompareMsiUpgrade)
+
 $ErrorActionPreference = 'Stop'
 $dist = Join-Path $PSScriptRoot '..\dist\windows'
 $msiName = 'V2DPI-windows-x64.msi'
@@ -109,11 +111,15 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Installed management window smoke test failed.' }
     } finally { Invoke-Msi '/x' $msi }
 
-    if ($candidateVersion -gt [version]'0.1.45') {
-        $baseline = Get-LegacyAsset 'v0.1.45' $msiName 'c0710e6cfb0d88c7e52cca0b80d720cd518b8044f2a2efbe20299becfbe7671d'
+    if ($CompareMsiUpgrade -and $candidateVersion -gt [version]'0.1.45') {
+        $baseline = $env:V2DPI_PREVIOUS_MSI
+        if (!$baseline) {
+            $baseline = Get-LegacyAsset 'v0.1.45' $msiName 'c0710e6cfb0d88c7e52cca0b80d720cd518b8044f2a2efbe20299becfbe7671d'
+        }
+        $delta = Get-ChildItem $dist -Filter 'V2DPI-windows-from-*.delta' | Select-Object -ExpandProperty FullName
         & (Join-Path $PSScriptRoot 'compare-msi-upgrade.ps1') -Baseline $baseline -Target $msi `
             -Inventory (Join-Path $PSScriptRoot '..\.build\windows\installed-files.json') `
-            -Results (Join-Path $dist ('msi-comparison-' + [guid]::NewGuid()))
+            -Results (Join-Path $dist ('msi-comparison-' + [guid]::NewGuid())) -Delta $delta
     }
 
     [void][IO.Directory]::CreateDirectory($data)

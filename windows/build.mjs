@@ -157,8 +157,16 @@ try {
       await setTimeout(500);
     }
   }
-  for (const name of readdirSync(dist).filter(name => /^V2DPI-windows-desktop-[a-f0-9]{64}\.exe$/.test(name))) {
+  if (process.env.V2DPI_PREVIOUS_MSI) {
+    execFileSync('python', [join(root, 'windows/build-msi-delta.py'), process.env.V2DPI_PREVIOUS_MSI,
+      installer, stage], { stdio: 'inherit' });
+  }
+  for (const name of readdirSync(dist).filter(name =>
+    /^V2DPI-windows-(?:desktop-[a-f0-9]{64}\.exe|from-[a-f0-9]{64}\.delta)$/.test(name))) {
     rmSync(join(dist, name));
+  }
+  for (const name of readdirSync(stage).filter(name => name.endsWith('.delta'))) {
+    copyFileSync(join(stage, name), join(dist, name));
   }
   copyFileSync(join(bundle, 'v2dpi-desktop.exe'), join(dist, `V2DPI-windows-desktop-${revision}.exe`));
   copyFileSync(installer, join(dist, msiName));

@@ -13,9 +13,11 @@ export function buildMsi(bundle, stage, version) {
   function file(relative, name, shortcut = '', service = '') {
     const component = id(relative);
     components.push(component);
-    // Keep the large engines in a separate cabinet. Reading a later, changed
-    // profile from the application cabinet need not decompress either engine.
-    const disk = ['network/sing-box.exe', 'network/xray.exe'].includes(relative) ? 2 : 1;
+    // Keep stable compressed streams reusable across releases. A change to a
+    // profile or agent must not recompress the engines, drivers or source archives.
+    let disk = 1;
+    if (['network/sing-box.exe', 'network/xray.exe'].includes(relative)) disk = 2;
+    else if (relative.startsWith('network/') || relative.startsWith('sources/')) disk = 3;
     return `<Component Id="${component}" Guid="*"><File Id="f${component}" Source="${xml(join(bundle, relative))}" Name="${xml(name)}" DiskId="${disk}" KeyPath="yes">${shortcut}</File>${service}</Component>`;
   }
   function folder(relative) {
@@ -46,6 +48,7 @@ export function buildMsi(bundle, stage, version) {
     <StandardDirectory Id="ProgramMenuFolder" />
     <Media Id="1" Cabinet="app.cab" EmbedCab="yes" />
     <Media Id="2" Cabinet="engines.cab" EmbedCab="yes" />
+    <Media Id="3" Cabinet="support.cab" EmbedCab="yes" />
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="WorkerDir" Name="V2DPI Network">
         <Component Id="WorkerDirectoryAcl" Guid="2B673674-0906-4677-9691-0690820B1935">

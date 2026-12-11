@@ -2,6 +2,10 @@
 //! continue to run from Program Files. Only the desktop process uses this cache.
 use super::*;
 
+#[cfg(windows)]
+#[path = "msi_delta.rs"]
+mod msi_delta;
+
 const RECEIPT: &str = "release.json";
 const STAGED_EXE: &str = "v2dpi-desktop.exe";
 
@@ -43,6 +47,20 @@ pub fn prepare_windows(
             fs::write(stage.join(RECEIPT), serde_json::to_vec(&release.receipt)?)?;
             return Ok(WindowsPackage::Desktop);
         }
+    }
+    #[cfg(windows)]
+    if revision.is_some()
+        && release
+            .assets
+            .keys()
+            .any(|name| name.starts_with("V2DPI-windows-from-"))
+    {
+        // Desktop-only updates take precedence. An unavailable baseline, a bad
+        // delta or a failed reconstruction leaves the full-MSI path available.
+        if let Ok(sha256) = msi_delta::prepare(&release, stage, stopping, &mut progress) {
+            return Ok(WindowsPackage::Installer { sha256 });
+        }
+        ensure!(!stopping.load(Ordering::Acquire), "Загрузка отменена");
     }
     let sha256 = download_asset(
         &release,

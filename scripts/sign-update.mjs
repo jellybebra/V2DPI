@@ -12,7 +12,9 @@ function variant(pattern) {
   if (matches.length !== 1) throw new Error('Expected one release asset matching ' + pattern);
   return matches[0];
 }
-for (const name of ['V2DPI-windows-x64.msi', 'V2DPI-windows-x64.zip', 'V2DPI-macos-aarch64.zip',
+const deltas = files.filter(name => /^V2DPI-windows-from-[0-9a-f]{64}\.delta$/.test(name));
+if (deltas.length > 1) throw new Error('Expected at most one previous MSI for a compact update');
+for (const name of [...deltas, 'V2DPI-windows-x64.msi', 'V2DPI-windows-x64.zip', 'V2DPI-macos-aarch64.zip',
                     variant(/^V2DPI-macos-aarch64-[0-9a-f]{64}\.zip$/),
                     variant(/^V2DPI-windows-desktop-[0-9a-f]{64}\.exe$/)]) {
   const file = join(dir, name);

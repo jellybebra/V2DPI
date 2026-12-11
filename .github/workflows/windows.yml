@@ -83,7 +83,27 @@ jobs:
         with:
           path: .build/windows/${{ steps.winws.outputs.archive }}
           key: windows-x64-${{ steps.winws.outputs.archive }}
-      - name: Build Windows installer and legacy update package
+      - name: Fetch the previous released MSI for compact updates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $releases = gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $previous = ($releases | ConvertFrom-Json).tagName | Where-Object {
+            $_ -match '^v\d+\.\d+\.\d+$' -and [version]$_.Substring(1) -lt [version]$env:V2DPI_VERSION
+          } | Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1
+          if (!$previous) { return }
+          $assets = gh release view $previous --json assets
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $asset = ($assets | ConvertFrom-Json).assets | Where-Object name -eq 'V2DPI-windows-x64.msi'
+          if (!$asset) { return }
+          $dir = Join-Path $env:RUNNER_TEMP previous-v2dpi
+          gh release download $previous --pattern $asset.name --dir $dir
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $path = Join-Path $dir $asset.name
+          if ("sha256:$((Get-FileHash $path).Hash)" -ne $asset.digest) { throw 'Previous MSI digest mismatch' }
+          "V2DPI_PREVIOUS_MSI=$path" >> $env:GITHUB_ENV
+      - name: Build Windows installer, compact update and legacy package
         run: node windows/build.mjs
         env:
           RUSTUP_TOOLCHAIN: stable
@@ -104,16 +124,6 @@ jobs:
           }
       - name: Verify clean install, legacy migrations and timed MSI upgrades
         run: ./windows/test-worker-install.ps1
-      - name: Save paired MSI timings and installer logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: v2dpi-msi-comparison
-          path: |
-            dist/windows/msi-comparison-*/*.csv
-            dist/windows/msi-comparison-*/*.log
-          if-no-files-found: ignore
-          retention-days: 7
       - name: Save management window screenshots
         uses: actions/upload-artifact@v4
         if: always()
@@ -127,6 +137,7 @@ jobs:
           path: |
             dist/windows/V2DPI-windows-x64.zip
             dist/windows/V2DPI-windows-x64.msi
+            dist/windows/V2DPI-windows-from-*.delta
             dist/windows/V2DPI-windows-desktop-*.exe
           overwrite: true
           if-no-files-found: error

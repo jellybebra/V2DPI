@@ -158,6 +158,7 @@ jobs:
         run: |
           mkdir publish
           cp release/zapret-local-release-windows-x64/{V2DPI-windows-x64.zip,V2DPI-windows-x64.msi,V2DPI-windows-desktop-*.exe} publish/
+          find release/zapret-local-release-windows-x64 -maxdepth 1 -name 'V2DPI-windows-from-*.delta' -exec cp {} publish/ \;
           package=release/zapret-local-release-aarch64-apple-darwin
           (cd "$package" && sha256sum --check SHA256SUMS.txt)
           cp "$package/V2DPI_${V2DPI_VERSION}_aarch64.dmg" "$package"/V2DPI-macos-aarch64*.zip "$package"/flowseal-source-*.tar.gz publish/
@@ -166,7 +167,8 @@ jobs:
           V2DPI_UPDATE_SIGNING_KEY: ${{ secrets.V2DPI_UPDATE_SIGNING_KEY }}
         run: |
           node scripts/sign-update.mjs publish "$V2DPI_VERSION"
-          (cd publish && sha256sum *.dmg *.zip *.msi *.exe *.tar.gz update.json update.json.sig > SHA256SUMS.txt)
+          shopt -s nullglob
+          (cd publish && sha256sum *.dmg *.zip *.msi *.exe *.delta *.tar.gz update.json update.json.sig > SHA256SUMS.txt)
       - name: Publish complete release
         env:
           GH_TOKEN: ${{ github.token }}
