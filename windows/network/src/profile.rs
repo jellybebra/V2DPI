@@ -184,7 +184,7 @@ mod tests {
             ),
             (
                 "routing",
-                json!({"domain": hosts, "network": "tcp", "port": 443, "action": "reject", "no_drop": true}),
+                json!({"domain": hosts, "port": 443, "action": "reject", "no_drop": true}),
             ),
         ] {
             let rules = base[section]["rules"].as_array_mut().unwrap();
@@ -201,8 +201,35 @@ mod tests {
     fn blocked_keeps_base_policy_and_replaces_each_dpi_route() {
         let mut base = base_without_direct_cache_exclusions();
         let blocked = builtin(Path::new("blocked.json")).unwrap();
-        for rule in base["routing"]["rules"].as_array_mut().unwrap() {
-            if rule["outbound"] == "dpi" {
+        // The VLESS-only profile keeps its TCP fallback for YouTube and uses
+        // the general YouTube route for cache probes instead of a DPI relay.
+        let rules = base["routing"]["rules"].as_array_mut().unwrap();
+        let relay = rules
+            .iter()
+            .position(|r| {
+                *r == json!({
+                    "domain": "rr3---sn-5goeen7y.c.youtube.com", "port": 443,
+                    "override_address": "rr3---sn-q4fl6nd7.googlevideo.com", "outbound": "dpi"
+                })
+            })
+            .expect("YouTube cache probe route");
+        rules.remove(relay);
+        for rule in rules {
+            if *rule
+                == json!({"domain_suffix":["googlevideo.com"], "network":"udp", "port":443, "outbound":"dpi"})
+            {
+                rule.as_object_mut().unwrap().remove("outbound");
+                rule["action"] = json!("reject");
+                rule["no_drop"] = json!(true);
+            } else if rule["action"] == "reject"
+                && rule["domain_regex"].as_array().is_some_and(|patterns| {
+                    patterns
+                        .iter()
+                        .any(|p| p.as_str().is_some_and(|s| s.contains("googlevideo")))
+                })
+            {
+                rule["network"] = json!("tcp");
+            } else if rule["outbound"] == "dpi" {
                 rule["outbound"] = json!("vless");
                 // These destinations are interpreted by the local DPI broker.
                 rule.as_object_mut().unwrap().remove("override_address");

@@ -357,7 +357,6 @@
           "rr4---sn-5goeen7y.googlevideo.com",
           "rr5---sn-u14g55-5m.googlevideo.com"
         ],
-        "network": "tcp",
         "no_drop": true,
         "port": 443
       },
@@ -366,18 +365,16 @@
         "domain_regex": [
           "^rr[^.]*---sn-(gvnuxaxjvh-3gg6|gvnuxaxjvh-3ggz|hxb54vo-3gg6)\\.googlevideo\\.com$"
         ],
-        "network": "tcp",
         "no_drop": true,
         "port": 443
       },
       {
-        "action": "reject",
         "domain_suffix": [
           "googlevideo.com"
         ],
         "network": "udp",
-        "no_drop": true,
-        "port": 443
+        "port": 443,
+        "outbound": "dpi"
       },
       {
         "ip_is_private": true,
@@ -537,6 +534,12 @@
         "domain_suffix": "youtubekids.com",
         "network": "tcp",
         "outbound": "dpi",
+        "port": 443
+      },
+      {
+        "domain": "rr3---sn-5goeen7y.c.youtube.com",
+        "outbound": "dpi",
+        "override_address": "rr3---sn-q4fl6nd7.googlevideo.com",
         "port": 443
       },
       {
