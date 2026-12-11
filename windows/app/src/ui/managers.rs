@@ -128,7 +128,7 @@ impl Desktop {
                                     .show_separator_line(false)
                                     .show_inside(ui, |ui| {
                                         ui.vertical_centered(|ui| {
-                                            ui.weak(format!("Версия {}", crate::update::VERSION));
+                                            ui.weak(format!("Версия {}", self.updater.version()));
                                         });
                                     });
                                 ScrollArea::vertical()

@@ -1,6 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { root, revision, payloads, lists, run, targetArgument, output } from './common.mjs';
 
 const target = targetArgument();
@@ -39,6 +39,22 @@ const updateZip = join(dist, `V2DPI-macos-${arch}.zip`);
 run('/usr/bin/ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', app, updateZip]);
 run('/usr/bin/ditto', ['-x', '-k', updateZip, stage]);
 run('/usr/bin/codesign', ['--verify', '--deep', '--strict', join(stage, `${name}.app`)]);
+if (arch === 'aarch64') {
+  const network = ['sing-box', 'xray'].map(name => `V2DPI.app/Contents/Resources/network/${name}`);
+  const hash = createHash('sha256');
+  for (const path of network) hash.update(createHash('sha256').update(readFileSync(join(stage, path))).digest('hex'));
+  // Remove obsolete variants when packaging several releases in one checkout.
+  for (const name of readdirSync(dist).filter(name => /^V2DPI-macos-aarch64-[a-f0-9]{64}\.zip$/.test(name))) {
+    rmSync(join(dist, name));
+  }
+  const compact = join(dist, `V2DPI-macos-aarch64-${hash.digest('hex')}.zip`);
+  copyFileSync(updateZip, compact);
+  run('/usr/bin/zip', ['-qd', compact, ...network]);
+  rmSync(join(stage, 'V2DPI.app'), { recursive: true });
+  run('/usr/bin/ditto', ['-x', '-k', compact, stage]);
+  for (const path of network) copyFileSync(join(dirname(app), path), join(stage, path));
+  run('/usr/bin/codesign', ['--verify', '--deep', '--strict', join(stage, 'V2DPI.app')]);
+}
 symlinkSync('/Applications', join(stage, 'Applications'));
 copyFileSync(join(root, 'THIRD_PARTY_NOTICES.md'), join(stage, 'THIRD_PARTY_NOTICES.txt'));
 const dmg = join(dist, `V2DPI_${version}_${arch}.dmg`);

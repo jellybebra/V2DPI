@@ -35,9 +35,9 @@ use std::{
 };
 
 const LABEL: &str = "com.jellybebra.zapret-cudy";
-const VERSION: &str = match option_env!("V2DPI_VERSION") {
+const VERSION: &str = match option_env!("V2DPI_HELPER_REVISION") {
     Some(version) => version,
-    None => env!("CARGO_PKG_VERSION"),
+    None => "development-helper",
 };
 const INSTALL: &str = "/Library/PrivilegedHelperTools/com.jellybebra.zapret-cudy";
 const PLIST: &str = "/Library/LaunchDaemons/com.jellybebra.zapret-cudy.plist";

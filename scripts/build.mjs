@@ -1,3 +1,4 @@
+import { runtimeRevision } from './runtime-revision.mjs';
 import { profileBridge } from './profile-bridge.mjs';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -17,6 +18,10 @@ const resources = join(root, 'resources/engine');
 const helper = join(root, 'binaries', `zapret-helper-${target}`);
 if (!existsSync(helper) || !existsSync(join(resources, 'manifest.json'))) {
   throw new Error('Prepared helper/engine missing. Run the full build first.');
+}
+const helperRevision = runtimeRevision('macos', target);
+if (readFileSync(helper + '.revision', 'utf8') !== helperRevision) {
+  throw new Error('Prepared helper is out of date. Run the full build first.');
 }
 const compiled = join(root, '.build/swift', target);
 mkdirSync(compiled, { recursive: true });
@@ -57,7 +62,13 @@ else cpSync(desktopBinaries[0], join(macos, 'v2dpi-desktop'));
 if (agents.length === 2) run('/usr/bin/lipo', ['-create', ...agents, '-output', join(macos, 'v2dpi-agent')]);
 else cpSync(agents[0], join(macos, 'v2dpi-agent'));
 cpSync(helper, join(macos, 'zapret-helper'));
-cpSync(resources, join(bundledResources, 'engine'), { recursive: true });
+const engine = join(bundledResources, 'engine');
+const notices = join(resources, 'licenses');
+if (!existsSync(join(notices, 'index.json'))) {
+  run(process.execPath, [join(root, 'scripts/collect-licenses.mjs'), notices]);
+}
+cpSync(resources, engine, { recursive: true, filter: source => source !== notices });
+run('/usr/bin/ditto', ['-c', '-k', '--norsrc', notices, join(engine, 'licenses.zip')]);
 cpSync(network, join(bundledResources, 'network'), { recursive: true });
 for (const name of ['icon.icns', 'tray.png', 'tray@2x.png']) {
   cpSync(join(root, 'resources/icons', name), join(bundledResources, name));
@@ -72,6 +83,7 @@ writeFileSync(join(app, 'Contents/Info.plist'), `<?xml version="1.0" encoding="U
   <key>CFBundleExecutable</key><string>zapret-local</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${version}</string>
+  <key>V2DPIHelperRevision</key><string>${helperRevision}</string>
   <key>CFBundleVersion</key><string>${version.split('-')[0]}</string>
   <key>CFBundleIconFile</key><string>icon.icns</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>

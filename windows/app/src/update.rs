@@ -9,6 +9,19 @@ use std::{
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
+use v2dpi_update::desktop::{self, InstalledDesktop, WindowsPackage};
+const RUNTIME: Option<&str> = option_env!("V2DPI_WINDOWS_RUNTIME");
+
+fn desktop_cache() -> std::io::Result<std::path::PathBuf> {
+    Ok(crate::settings::directory()?.join("desktop-updates"))
+}
+
+#[derive(PartialEq, Debug)]
+pub enum UpdateEffect {
+    None,
+    RestartApp,
+    ReloadDesktop,
+}
 
 pub const VERSION: &str = match option_env!("V2DPI_VERSION") {
     Some(v) => v,
@@ -23,6 +36,8 @@ pub struct Updater {
     receiver: Option<Receiver<Event>>,
     stopping: Arc<AtomicBool>,
     next_check: Instant,
+    desktop: Option<InstalledDesktop>,
+    retry_with_installer: bool,
     available: Option<String>,
     pub downloading: bool,
     pub download_failed: bool,
@@ -30,7 +45,7 @@ pub struct Updater {
 }
 struct Prepared {
     version: String,
-    sha256: String,
+    package: WindowsPackage,
     stage: TempDir,
 }
 enum Event {
@@ -45,6 +60,9 @@ impl Default for Updater {
             receiver: None,
             stopping: Arc::default(),
             next_check: Instant::now(),
+            retry_with_installer: false,
+            desktop: RUNTIME
+                .and_then(|revision| desktop::installed(&desktop_cache().ok()?, revision, VERSION)),
             available: None,
             downloading: false,
             download_failed: false,
@@ -54,6 +72,19 @@ impl Default for Updater {
 }
 
 impl Updater {
+    pub fn version(&self) -> &str {
+        self.desktop
+            .as_ref()
+            .map_or(VERSION, |window| window.version.as_str())
+    }
+
+    pub fn desktop_exe(&self) -> std::io::Result<std::path::PathBuf> {
+        match &self.desktop {
+            Some(window) => Ok(window.executable.clone()),
+            None => Ok(std::env::current_exe()?.with_file_name("v2dpi-desktop.exe")),
+        }
+    }
+
     pub fn progress(&self) -> Option<(u64, u64)> {
         if self.downloading {
             *self.progress.lock().unwrap()
@@ -91,9 +122,11 @@ impl Updater {
         }
         self.download_failed = false;
         self.status = "Проверка обновлений…".into();
-        self.start(|stopping| {
+        let current = self.version().to_owned();
+        self.start(move |stopping| {
             Event::Checked(
-                v2dpi_update::available_update(Some(stopping)).map_err(|e| format!("{e:#}")),
+                v2dpi_update::available_update_since(&current, Some(stopping))
+                    .map_err(|e| format!("{e:#}")),
             )
         });
     }
@@ -111,8 +144,13 @@ impl Updater {
         self.status = format!("Загрузка версии {version}…");
         let progress = self.progress.clone();
         *progress.lock().unwrap() = None;
+        let revision = if self.retry_with_installer {
+            None
+        } else {
+            RUNTIME
+        };
         self.start(move |stopping| {
-            Event::Staged(prepare(&version, stopping, |received, total| {
+            Event::Staged(prepare(&version, revision, stopping, |received, total| {
                 *progress.lock().unwrap() = Some((received, total));
             }))
         });
@@ -126,8 +164,7 @@ impl Updater {
         self.next_check = Instant::now() + RETRY;
     }
 
-    // True means the user-requested update has launched its waiting installer.
-    pub fn poll(&mut self) -> bool {
+    pub fn poll(&mut self) -> UpdateEffect {
         if let Some((received, total)) = self.progress() {
             self.status = if received == total {
                 "Проверка пакета…".into()
@@ -139,20 +176,20 @@ impl Updater {
             if Instant::now() >= self.next_check {
                 self.check();
             }
-            return false;
+            return UpdateEffect::None;
         };
         let event = match rx.try_recv() {
             Ok(event) => event,
             Err(TryRecvError::Disconnected) => {
                 self.failed("Проверка обновления прервана".into());
-                return false;
+                return UpdateEffect::None;
             }
-            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Empty) => return UpdateEffect::None,
         };
         self.receiver = None;
         if self.stopping.load(Ordering::Acquire) {
             self.downloading = false;
-            return false;
+            return UpdateEffect::None;
         }
         match event {
             Event::Checked(Ok(version)) => {
@@ -160,36 +197,64 @@ impl Updater {
                     Some(v) => format!("Доступна версия {v}"),
                     None => "Установлена последняя версия".into(),
                 };
+                if self.available != version {
+                    self.retry_with_installer = false;
+                }
                 self.available = version;
                 self.next_check = Instant::now() + INTERVAL;
             }
             Event::Checked(Err(e)) | Event::Staged(Err(e)) => self.failed(e),
-            Event::Staged(Ok(prepared)) => {
-                match setup::installer(
+            Event::Staged(Ok(prepared)) => match self.install(prepared) {
+                Ok(effect) => {
+                    self.downloading = false;
+                    return effect;
+                }
+                Err(error) => self.failed(error),
+            },
+        }
+        UpdateEffect::None
+    }
+
+    fn install(&mut self, prepared: Prepared) -> Result<UpdateEffect, String> {
+        match prepared.package {
+            WindowsPackage::Desktop => {
+                self.retry_with_installer = true;
+                let cache = desktop_cache().map_err(|e| e.to_string())?;
+                let revision = RUNTIME.ok_or("Отсутствует версия сетевого компонента")?;
+                let window =
+                    desktop::activate(prepared.stage.path(), &cache, revision, self.version())
+                        .map_err(|e| {
+                            format!("{e:#}. Повторите обновление для установки полного пакета.")
+                        })?;
+                self.desktop = Some(window);
+                self.available = None;
+                self.retry_with_installer = false;
+                self.status = "Установлена последняя версия".into();
+                self.next_check = Instant::now() + INTERVAL;
+                Ok(UpdateEffect::ReloadDesktop)
+            }
+            WindowsPackage::Installer { sha256 } => {
+                setup::installer(
                     &prepared.stage.path().join(setup::MSI),
-                    &prepared.sha256,
+                    &sha256,
                     &prepared.version,
                 )
                 .and_then(|mut cmd| {
                     cmd.env("V2DPI_UPDATE_PARENT", std::process::id().to_string())
                         .spawn()
-                }) {
-                    Ok(_) => {
-                        let _ = prepared.stage.keep();
-                        self.downloading = false;
-                        self.status = "Установка обновления…".into();
-                        return true;
-                    }
-                    Err(e) => self.failed(format!("Не удалось запустить установку. {e}")),
-                }
+                })
+                .map_err(|e| format!("Не удалось запустить установку. {e}"))?;
+                let _ = prepared.stage.keep();
+                self.status = "Установка обновления…".into();
+                Ok(UpdateEffect::RestartApp)
             }
         }
-        false
     }
 }
 
 fn prepare(
     version: &str,
+    revision: Option<&str>,
     stopping: &AtomicBool,
     progress: impl FnMut(u64, u64),
 ) -> Result<Prepared, String> {
@@ -197,16 +262,11 @@ fn prepare(
         .prefix("v2dpi-update-")
         .tempdir()
         .map_err(|e| format!("Не удалось создать временную папку. {e}"))?;
-    let sha256 = v2dpi_update::download_update_with_progress(
-        version,
-        &stage.path().join(setup::MSI),
-        Some(stopping),
-        progress,
-    )
-    .map_err(|e| format!("Не удалось загрузить обновление. {e:#}"))?;
+    let package = desktop::prepare_windows(version, revision, stage.path(), stopping, progress)
+        .map_err(|e| format!("Не удалось загрузить обновление. {e:#}"))?;
     Ok(Prepared {
         version: version.to_owned(),
-        sha256,
+        package,
         stage,
     })
 }
@@ -225,10 +285,10 @@ mod tests {
         tx.send(Event::Checked(Ok(Some("0.1.2".into()))))
             .ok()
             .unwrap();
-        assert!(!updater.poll());
+        assert_eq!(updater.poll(), UpdateEffect::None);
         assert_eq!(updater.available(), Some("0.1.2"));
         for _ in 0..3 {
-            assert!(!updater.poll());
+            assert_eq!(updater.poll(), UpdateEffect::None);
             assert!(!updater.downloading);
             assert!(!updater.working());
         }
@@ -246,13 +306,15 @@ mod tests {
         };
         tx.send(Event::Staged(Ok(Prepared {
             version: "0.1.2".into(),
-            sha256: String::new(),
+            package: WindowsPackage::Installer {
+                sha256: String::new(),
+            },
             stage,
         })))
         .ok()
         .unwrap();
         updater.shutdown();
-        assert!(!updater.poll());
+        assert_eq!(updater.poll(), UpdateEffect::None);
         assert!(!updater.working());
         assert!(!path.exists());
         updater.check();

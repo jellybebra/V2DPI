@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { rename } from 'node:fs/promises';
 import { setTimeout } from 'node:timers/promises';
 import { bundleXray } from './xray.mjs';
+import { runtimeRevision } from '../scripts/runtime-revision.mjs';
 import { buildMsi } from './build-msi.mjs';
 import { payloads } from '../scripts/common.mjs';
 
@@ -88,8 +89,12 @@ try {
   copyFileSync(join(root, 'THIRD_PARTY_NOTICES.md'), join(bundle, 'THIRD_PARTY_NOTICES.txt'));
   copyFileSync(join(stage, sing, 'LICENSE'), join(licenses, 'sing-box.txt'));
   copyFileSync(join(stage, flowsealFolder, 'LICENSE.txt'), join(licenses, 'Flowseal.txt'));
-  execFileSync(process.execPath, [join(root, 'scripts/collect-licenses.mjs'), join(licenses, 'dependencies')],
+  const notices = join(stage, 'dependency-notices');
+  execFileSync(process.execPath, [join(root, 'scripts/collect-licenses.mjs'), notices],
     { cwd: root, stdio: 'inherit' });
+  // Ship the full offline index and texts as one MSI component.
+  execFileSync('tar.exe', ['-acf', join(licenses, 'dependencies.zip'), '-C', notices, '.'],
+    { stdio: 'inherit' });
   writeFileSync(join(licenses, 'sources.txt'), [
     'sing-box: https://github.com/SagerNet/sing-box/tree/v1.14.3',
     'Xray: https://github.com/XTLS/Xray-core/tree/v26.11.9',
@@ -103,8 +108,9 @@ try {
   execFileSync('cmd.exe', ['/d', '/c', 'npm run build'], { cwd: join(root, 'desktop'), stdio: 'inherit' });
   execFileSync('cargo', ['build', '--locked', '--release', '--target', target, '-p', 'v2dpi-desktop', '--features', 'custom-protocol'],
     { cwd: root, stdio: 'inherit', env: { ...process.env, TAURI_CONFIG: JSON.stringify({ version }) } });
+  const revision = runtimeRevision('windows', target);
   execFileSync('cargo', ['build', '--locked', '--release', '--target', target, '-p', 'v2dpi-windows-app', '-p', 'v2dpi-update', '-p', 'v2dpi-agent'],
-    { cwd: root, stdio: 'inherit' });
+    { cwd: root, stdio: 'inherit', env: { ...process.env, V2DPI_VERSION: version, V2DPI_WINDOWS_RUNTIME: revision } });
   const { target_directory } = JSON.parse(execFileSync('cargo', ['metadata', '--no-deps', '--format-version', '1'],
     { cwd: root, encoding: 'utf8' }));
   copyFileSync(join(target_directory, target, 'release', 'v2dpi-desktop.exe'), join(bundle, 'v2dpi-desktop.exe'));
@@ -151,6 +157,10 @@ try {
       await setTimeout(500);
     }
   }
+  for (const name of readdirSync(dist).filter(name => /^V2DPI-windows-desktop-[a-f0-9]{64}\.exe$/.test(name))) {
+    rmSync(join(dist, name));
+  }
+  copyFileSync(join(bundle, 'v2dpi-desktop.exe'), join(dist, `V2DPI-windows-desktop-${revision}.exe`));
   copyFileSync(installer, join(dist, msiName));
   console.log(join(dist, filename));
 } finally {

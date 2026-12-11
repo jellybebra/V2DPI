@@ -143,7 +143,7 @@ impl TrayMenu {
         let model = &app.model;
         let ready = !model.busy && !app.exiting;
         menu.root
-            .append(MF_GRAYED, 0, &format!("V2DPI {}", crate::update::VERSION))?;
+            .append(MF_GRAYED, 0, &format!("V2DPI {}", app.updater.version()))?;
         menu.command(
             root,
             if model.recovering {

@@ -13,9 +13,16 @@ $runKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microso
 if ((Test-Path $runtime) -or (Test-Path $data) -or (Test-Path $shortcut) -or $null -ne $runKey.GetValue('V2DPI')) {
     throw 'The Windows installation tests require a clean runner.'
 }
-function Invoke-Msi($action, $path) {
+function Invoke-Msi($action, $path, [string]$transition) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     $process = Start-Process "$env:SystemRoot\System32\msiexec.exe" -ArgumentList "$action `"$path`" /qn /norestart" -Wait -PassThru
+    $timer.Stop()
     if ($process.ExitCode -ne 0) { throw "Windows Installer returned $($process.ExitCode)." }
+    if ($transition) {
+        $message = "Windows Installer $transition took $($timer.Elapsed.TotalSeconds.ToString('F2')) s."
+        Write-Host $message
+        if ($env:GITHUB_STEP_SUMMARY) { Add-Content $env:GITHUB_STEP_SUMMARY "- $message" }
+    }
     if ($action -eq '/x' -and (Get-Service V2DPINetwork -ErrorAction SilentlyContinue)) {
         throw 'The V2DPI network service survived uninstall.'
     }
@@ -24,6 +31,19 @@ function Expand-Package($path, $dest) {
     [void][IO.Directory]::CreateDirectory($dest)
     & "$env:SystemRoot\System32\tar.exe" -xf $path -C $dest
     if ($LASTEXITCODE -ne 0) { throw "Cannot extract $path." }
+}
+function Test-DependencyNotices {
+    $docs = Join-Path $stage 'dependency-notices'
+    Expand-Package (Join-Path $runtime 'licenses\dependencies.zip') $docs
+    $index = Get-Content -LiteralPath (Join-Path $docs 'index.json') -Raw | ConvertFrom-Json
+    if (!$index.Count) { throw 'Empty dependency index.' }
+    foreach ($record in $index) {
+        foreach ($notice in $record.notices) {
+            if (!(Test-Path -LiteralPath (Join-Path $docs $notice) -PathType Leaf)) {
+                throw "Missing dependency notice: $notice"
+            }
+        }
+    }
 }
 function Test-Installation {
     $service = Get-CimInstance Win32_Service -Filter "Name='V2DPINetwork'"
@@ -78,13 +98,41 @@ try {
     Invoke-Msi '/i' $msi
     try {
         Test-Installation
-        & node (Join-Path $PSScriptRoot 'test-management-window.mjs') (Join-Path $runtime 'v2dpi-desktop.exe') $stage (Join-Path $dist 'screenshots')
+        Test-DependencyNotices
+        $candidateVersion = [version][IO.File]::ReadAllText((Join-Path $runtime 'version.txt'))
+        $desktop = @(Get-ChildItem $dist -Filter 'V2DPI-windows-desktop-*.exe')
+        if ($desktop.Count -ne 1 -or $desktop[0].Name -notmatch '^V2DPI-windows-desktop-[0-9a-f]{64}\.exe$' -or
+            (Get-FileHash $desktop[0].FullName).Hash -ne (Get-FileHash (Join-Path $runtime 'v2dpi-desktop.exe')).Hash) {
+            throw 'Invalid standalone desktop update.'
+        }
+        & node (Join-Path $PSScriptRoot 'test-management-window.mjs') $desktop[0].FullName $stage (Join-Path $dist 'screenshots')
         if ($LASTEXITCODE -ne 0) { throw 'Installed management window smoke test failed.' }
     } finally { Invoke-Msi '/x' $msi }
 
     [void][IO.Directory]::CreateDirectory($data)
     $sentinel = Join-Path $data 'migration-test.txt'
     [IO.File]::WriteAllText($sentinel, 'preserve')
+    if ($candidateVersion -gt [version]'0.1.42') {
+        # Time only msiexec. Both complete release packages are on disk before either upgrade.
+        $old = Get-LegacyAsset 'v0.1.41' $msiName 'ecb640b385237dcb9bdc6d81066de78a084a43bc3483302937bc2f9de3b68c13'
+        $previous = Get-LegacyAsset 'v0.1.42' $msiName '44e25e2167c03aba4046b7d4337d2db824b7aeb6d3672c2ddf0adc390d56c9fa'
+        Invoke-Msi '/i' $old
+        $installed = $old
+        try {
+            Invoke-Msi '/i' $previous '0.1.41 → 0.1.42'
+            $installed = $previous
+            if (!(Test-Path (Join-Path $runtime 'licenses\dependencies\index.json'))) {
+                throw 'Expected separately installed dependency notices in the previous release.'
+            }
+            Invoke-Msi '/i' $msi "0.1.42 → $candidateVersion"
+            $installed = $msi
+            Test-Installation
+            if (Test-Path (Join-Path $runtime 'licenses\dependencies')) {
+                throw 'Old dependency files survived the upgrade.'
+            }
+            if ([IO.File]::ReadAllText($sentinel) -ne 'preserve') { throw 'User data changed.' }
+        } finally { Invoke-Msi '/x' $installed }
+    }
     foreach ($tag in @('v0.1.10', 'v0.1.12')) {
         $case = Join-Path $stage $tag
         $install = Join-Path $case 'V2DPI'

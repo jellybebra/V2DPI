@@ -97,6 +97,10 @@ pub fn prepare_profile_for_agent(json: String) -> Result<(), String> {
         } else {
             "v2dpi-agent"
         });
+    #[cfg(windows)]
+    let exe = std::env::var_os("V2DPI_AGENT_PATH")
+        .map(std::path::PathBuf::from)
+        .unwrap_or(exe);
     if !exe.is_file() {
         return Err("В этой сборке отсутствует v2dpi-agent.".into());
     }

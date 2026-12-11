@@ -22,6 +22,7 @@ on:
       - 'crates/zapret-core/**'
       - 'crates/v2dpi-update/**'
       - 'scripts/collect-licenses.mjs'
+      - 'scripts/runtime-revision.mjs'
       - 'Cargo.*'
       - '.github/workflows/windows.yml'
 
@@ -101,7 +102,7 @@ jobs:
             $install = Start-Process $setup '/silent /install' -Wait -PassThru
             if ($install.ExitCode) { throw "WebView2 setup exited with $($install.ExitCode)" }
           }
-      - name: Verify clean installation and upgrades from 0.1.10 and 0.1.12
+      - name: Verify clean install, legacy migrations and timed MSI upgrades
         run: ./windows/test-worker-install.ps1
       - name: Save management window screenshots
         uses: actions/upload-artifact@v4
@@ -116,6 +117,7 @@ jobs:
           path: |
             dist/windows/V2DPI-windows-x64.zip
             dist/windows/V2DPI-windows-x64.msi
+            dist/windows/V2DPI-windows-desktop-*.exe
           overwrite: true
           if-no-files-found: error
           retention-days: 14

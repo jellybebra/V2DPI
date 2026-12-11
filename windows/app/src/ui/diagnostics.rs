@@ -75,11 +75,11 @@ impl History {
         }
     }
 
-    pub(super) fn report(&self, model: &Model) -> String {
+    pub(super) fn report(&self, model: &Model, version: &str) -> String {
         let settings = &model.settings;
         let mut text = format!(
             "V2DPI {} · Windows\nПрокси: {}\nСохранённое состояние: {}\nВыбор сервера: {}\n",
-            crate::update::VERSION,
+            version,
             if model.enabled {
                 "подключён"
             } else {

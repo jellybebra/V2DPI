@@ -127,7 +127,7 @@ pub(super) struct Management {
     child: Child,
     incoming: Receiver<Input>,
     outgoing: SyncSender<Value>,
-    initial_page: Manager,
+    pub(super) initial_page: Manager,
     ready: bool,
     launched: Instant,
 }
@@ -140,9 +140,12 @@ impl Drop for Management {
 }
 
 impl Management {
-    fn spawn(page: Manager) -> std::io::Result<Self> {
-        let exe = std::env::current_exe()?.with_file_name("v2dpi-desktop.exe");
+    fn spawn(page: Manager, exe: std::path::PathBuf) -> std::io::Result<Self> {
         let mut child = Command::new(exe)
+            .env(
+                "V2DPI_AGENT_PATH",
+                std::env::current_exe()?.with_file_name("v2dpi-agent.exe"),
+            )
             .args(["--native-bridge", "--page", page.identifier()])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -237,7 +240,12 @@ impl Desktop {
             }
         }
         self.management = None;
-        self.management = Some(Management::spawn(page).map_err(|e| e.to_string())?);
+        self.management = Some(
+            self.updater
+                .desktop_exe()
+                .and_then(|exe| Management::spawn(page, exe))
+                .map_err(|e| e.to_string())?,
+        );
         Ok(())
     }
 
@@ -277,7 +285,9 @@ impl Desktop {
             };
             session.ready = true;
             let response = match req.command.as_str() {
-                "connectionReport" => Ok(Value::String(self.history.report(&self.model))),
+                "connectionReport" => Ok(Value::String(
+                    self.history.report(&self.model, self.updater.version()),
+                )),
                 "snapshot" => Ok(self.desktop_snapshot()),
                 "finderOptions" => {
                     serde_json::to_value(&self.model.settings.finder).map_err(|e| e.to_string())
@@ -376,7 +386,7 @@ impl Desktop {
             "enabled": self.model.enabled, "recovering": self.model.recovering, "busy": self.model.busy || self.model.downloading(),
             "checking": self.model.checking, "auto": settings.cascade.enabled,
             "priority": settings.priority_indices().into_iter().map(|i| &servers[i]["id"]).collect::<Vec<_>>(),
-            "update": {"version": crate::update::VERSION, "status": self.updater.status,
+            "update": {"version": self.updater.version(), "status": self.updater.status,
                        "nextVersion": self.updater.available(),
                        "phase": self.updater.downloading.then(|| {
                            if progress.is_some_and(|(received, total)| received == total) { "verify" } else { "download" }

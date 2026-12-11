@@ -1,14 +1,15 @@
-import { mkdirSync, copyFileSync, chmodSync, readFileSync } from 'node:fs';
+import { mkdirSync, copyFileSync, chmodSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { root, run, targetArgument, targetDirectory } from './common.mjs';
+import { runtimeRevision } from './runtime-revision.mjs';
 
 const target = targetArgument();
-const version = process.env.V2DPI_VERSION || JSON.parse(readFileSync(join(root, 'package.json'))).version;
+const revision = runtimeRevision('macos', target);
 const arches = target === 'universal-apple-darwin'
   ? ['aarch64-apple-darwin', 'x86_64-apple-darwin'] : [target];
 for (const arch of arches) {
   run('cargo', ['build', '--locked', '--release', '--package', 'zapret-helper', '--target', arch], {
-    env: { ...process.env, V2DPI_VERSION: version, MACOSX_DEPLOYMENT_TARGET: '14.0' },
+    env: { ...process.env, V2DPI_HELPER_REVISION: revision, MACOSX_DEPLOYMENT_TARGET: '14.0' },
   });
 }
 const directory = join(root, 'binaries');
@@ -19,4 +20,5 @@ if (binaries.length === 2) run('/usr/bin/lipo', ['-create', ...binaries, '-outpu
 else copyFileSync(binaries[0], destination);
 chmodSync(destination, 0o755);
 run('/usr/bin/codesign', ['--force', '--sign', '-', destination]);
+writeFileSync(destination + '.revision', revision);
 console.log(`Prepared ${destination}`);

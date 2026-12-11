@@ -8,9 +8,9 @@ Upstream: https://github.com/Flowseal/zapret-mac-discord-youtube
 
 The shared management window uses Tauri, React, Radix UI, shadcn/ui components, Lucide icons and the Inter font. The package lockfiles identify the Rust and npm dependencies. Distribution notices include the [shadcn/ui license](desktop/src/components/ui/LICENSE.md) and the font’s SIL Open Font License.
 
-The macOS menu bar and platform-specific controls use SwiftUI and AppKit. Dependency licenses are under `Contents/Resources/engine/licenses` in the application bundle.
+The macOS menu bar and platform-specific controls use SwiftUI and AppKit. The offline index and dependency licenses are in `Contents/Resources/engine/licenses.zip` in the application bundle.
 
-The Windows tray menu uses Win32. The host and fallback management window use eframe and egui. The Windows ZIP includes Xray, sing-box, the DNS selector, and winws with WinDivert and the Cygwin runtime. The `licenses` folder contains component notices and upstream source references. The `sources` folder includes the patched winws source and the corresponding Cygwin source archive. The committed `Cargo.lock` identifies Rust dependencies for both platforms.
+The Windows tray menu uses Win32. The host and fallback management window use eframe and egui. The Windows ZIP includes Xray, sing-box, the DNS selector, and winws with WinDivert and the Cygwin runtime. The `licenses` folder contains component notices and upstream source references. Open `licenses/dependencies.zip` for the offline dependency index and license texts. The `sources` folder includes the patched winws source and the corresponding Cygwin source archive. The committed `Cargo.lock` identifies Rust dependencies for both platforms.
 
 ## Flowseal / zapret
 

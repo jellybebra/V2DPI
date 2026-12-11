@@ -34,7 +34,7 @@ struct StagedAppUpdate: Sendable {
     func discard() { try? FileManager.default.removeItem(at: directory) }
 }
 
-private final class UpdateJob: @unchecked Sendable {
+final class UpdateJob: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
     private var child: Process?
@@ -104,11 +104,41 @@ private final class UpdateJob: @unchecked Sendable {
         let staged = StagedAppUpdate(directory: directory, version: version, installedVersion: previous)
         do {
             let archive = directory.appendingPathComponent("update.zip")
-            try run(updater, ["download", version, archive.path, "--progress"], onProgress: onProgress)
-            onProgress(.verifying)
-            try run(URL(fileURLWithPath: "/usr/bin/ditto"), ["-x", "-k", archive.path, directory.path])
+            let reuse = directory.appendingPathComponent("reuse", isDirectory: true)
+            let engines = ["sing-box", "xray"]
+            let network = "Contents/Resources/network"
+            // Copy before hashing. The app can be updated by another process while downloading.
+            do {
+                try files.createDirectory(at: reuse, withIntermediateDirectories: false)
+                for name in engines {
+                    try files.copyItem(at: app.appendingPathComponent(network).appendingPathComponent(name),
+                                       to: reuse.appendingPathComponent(name))
+                }
+            } catch {
+                try? files.removeItem(at: reuse)
+            }
+            let format = try run(updater, ["download-macos", version, archive.path, reuse.path], onProgress: onProgress)
+            func unpack(compact: Bool) throws {
+                onProgress(.verifying)
+                try run(URL(fileURLWithPath: "/usr/bin/ditto"), ["-x", "-k", archive.path, directory.path])
+                if compact {
+                    for name in engines {
+                        let file = staged.bundle.appendingPathComponent(network).appendingPathComponent(name)
+                        try files.moveItem(at: reuse.appendingPathComponent(name), to: file)
+                        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+                    }
+                }
+                try run(URL(fileURLWithPath: "/usr/bin/codesign"), ["--verify", "--deep", "--strict", staged.bundle.path])
+            }
+            do {
+                try unpack(compact: format == "compact")
+            } catch where format == "compact" {
+                if files.fileExists(atPath: staged.bundle.path) { try files.removeItem(at: staged.bundle) }
+                try files.removeItem(at: archive)
+                try run(updater, ["download", version, archive.path, "--progress"], onProgress: onProgress)
+                try unpack(compact: false)
+            }
             try files.removeItem(at: archive)
-            try run(URL(fileURLWithPath: "/usr/bin/codesign"), ["--verify", "--deep", "--strict", staged.bundle.path])
             guard (try StagedAppUpdate.metadata(at: staged.bundle))["CFBundleShortVersionString"] as? String == version else {
                 throw ProxyError("Версия проверенного пакета не совпадает с релизом")
             }

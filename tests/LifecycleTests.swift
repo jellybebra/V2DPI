@@ -71,7 +71,7 @@ final class FakeHelper: @unchecked Sendable {
         unlink(path)
     }
 
-    static func send(_ fd: Int32, running: Bool = false, ok: Bool = true, port: Int = 49946, policy: [String: Any]? = nil, networkKey: String? = nil, version: String = "0.1.0") {
+    static func send(_ fd: Int32, running: Bool = false, ok: Bool = true, port: Int = 49946, policy: [String: Any]? = nil, networkKey: String? = nil, version: String = "development-helper") {
         var value: [String: Any] = ["ok": ok, "running": running, "port": port,
             "version": version, "protocolVersion": 32, "error": ok ? NSNull() : "Network changed" as Any]
         if let policy { value["policy"] = policy }
@@ -717,7 +717,7 @@ struct LifecycleTests {
           check)
             if [ ! -f "${0%/*}/version" ]; then echo "Сеть недоступна" >&2; exit 1; fi
             cat "${0%/*}/version" ;;
-          download) echo "progress 37 100"; exec /bin/sleep 30 ;;
+          download-macos) echo "progress 37 100"; exec /bin/sleep 30 ;;
         esac
         """
         try script.write(to: cli, atomically: true, encoding: .utf8)
@@ -746,11 +746,11 @@ struct LifecycleTests {
         precondition(updates.checkStatus == .finished && updates.availableVersion == "0.1.2")
         updates.activate()
         for _ in 0..<200 {
-            if (try? String(contentsOf: calls, encoding: .utf8)) == "check\ncheck\ncheck\ndownload\n" { break }
+            if (try? String(contentsOf: calls, encoding: .utf8)) == "check\ncheck\ncheck\ndownload-macos\n" { break }
             try await Task.sleep(for: .milliseconds(25))
         }
         let explicitCalls = try String(contentsOf: calls, encoding: .utf8)
-        precondition(explicitCalls == "check\ncheck\ncheck\ndownload\n")
+        precondition(explicitCalls == "check\ncheck\ncheck\ndownload-macos\n")
         for _ in 0..<200 where updates.progress != .receiving(37, 100) { try await Task.sleep(for: .milliseconds(10)) }
         precondition(updates.progress?.percent == 37)
         updates.stopChecking()
@@ -789,6 +789,17 @@ struct LifecycleTests {
         precondition(old.commands == ["status"] && current.commands == ["status", "start"])
         await service.shutdown()
         old.finish(); current.finish()
+        let nextLaunch = try FakeHelper { command, _, fd in
+            FakeHelper.send(fd, running: command == "start", port: Int(port)); return true
+        }
+        let compatible = ProxyService(settingsURL: settings, profile: { Data("{}".utf8) }, checkTunnel: {},
+            installHelper: { fatalError("Reinstalled a compatible helper") }, clientFactory: {
+                try HelperClient(path: nextLaunch.path, expectedUID: getuid())
+            })
+        let reconnected = await compatible.resume()
+        precondition(reconnected.running && reconnected.error == nil)
+        await compatible.shutdown()
+        nextLaunch.finish()
         print("PASS: upgrade of a version-mismatched helper restores an enabled session and skips a disabled one")
     }
 
@@ -943,7 +954,61 @@ struct LifecycleTests {
         print("PASS: native tray launches one management process, returns live state and routes navigation")
     }
 
+    static func checkPackagedUpdate(app: URL, compact: URL, full: URL) throws {
+        let files = FileManager.default
+        let version = try StagedAppUpdate.metadata(at: app)["CFBundleShortVersionString"] as! String
+        let network = "Contents/Resources/network"
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: root) }
+        let downloader = root.appendingPathComponent("updater")
+        try files.createSymbolicLink(at: root.appendingPathComponent("compact.zip"), withDestinationURL: compact)
+        try files.createSymbolicLink(at: root.appendingPathComponent("full.zip"), withDestinationURL: full)
+        try """
+        #!/bin/sh
+        set -eu
+        cd "${0%/*}"
+        echo "$1" >> calls
+        case "$1" in
+          download-macos) cp compact.zip "$3"; echo compact ;;
+          download) cp full.zip "$3" ;;
+          *) exit 1 ;;
+        esac
+        """.write(to: downloader, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: downloader.path)
+        for damaged in [false, true] {
+            let previous = root.appendingPathComponent("V2DPI.app")
+            let engines = previous.appendingPathComponent(network)
+            try files.createDirectory(at: engines, withIntermediateDirectories: true)
+            let info = ["CFBundleIdentifier": "com.jellybebra.zapret-cudy", "CFBundleShortVersionString": "0.0.0"]
+            try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+                .write(to: previous.appendingPathComponent("Contents/Info.plist"))
+            for name in ["sing-box", "xray"] {
+                try files.copyItem(at: app.appendingPathComponent(network).appendingPathComponent(name),
+                                   to: engines.appendingPathComponent(name))
+            }
+            if damaged { try Data("damaged".utf8).write(to: engines.appendingPathComponent("xray")) }
+            let staged = try UpdateJob().stage(version, app: previous, updater: downloader) { _ in }
+            defer { staged.discard() }
+            try staged.install(over: previous)
+            let installed = try StagedAppUpdate.metadata(at: previous)
+            precondition(installed["CFBundleShortVersionString"] as? String == version)
+            let calls = root.appendingPathComponent("calls")
+            let commands = try String(contentsOf: calls, encoding: .utf8)
+            precondition(commands == (damaged ? "download-macos\ndownload\n" : "download-macos\n"))
+            try files.removeItem(at: calls)
+            try files.removeItem(at: previous)
+        }
+        print("PASS: verified and installed the compact app and recovered with the full package after damage")
+    }
+
     static func main() async throws {
+        let args = CommandLine.arguments
+        if args.count == 5 && args[1] == "--packaged-update" {
+            try checkPackagedUpdate(app: URL(fileURLWithPath: args[2]), compact: URL(fileURLWithPath: args[3]),
+                                    full: URL(fileURLWithPath: args[4]))
+            return
+        }
         try await checkManagementWindowBridge()
         try checkAppUpdate()
         try await checkReconnectAfterUpdate()

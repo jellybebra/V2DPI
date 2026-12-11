@@ -298,9 +298,23 @@ impl Desktop {
         self.finder.poll();
         self.model.poll();
         self.history.observe(&self.model);
-        if self.updater.poll() {
-            self.exit();
-            self.page = None;
+        match self.updater.poll() {
+            crate::update::UpdateEffect::RestartApp => {
+                self.exit();
+                self.page = None;
+            }
+            crate::update::UpdateEffect::ReloadDesktop => {
+                if let Some(window) = self.management.take() {
+                    let page = window.initial_page;
+                    drop(window);
+                    if let Err(error) = self.show_desktop(page, false) {
+                        self.model.notice =
+                            Some(format!("Не удалось открыть окно управления. {error}"));
+                        self.open_native(ctx, page);
+                    }
+                }
+            }
+            crate::update::UpdateEffect::None => (),
         }
         if self.exiting && self.model.can_exit() && !self.updater.working() {
             // eframe processes the final close on a root frame, including after a tray-only session.

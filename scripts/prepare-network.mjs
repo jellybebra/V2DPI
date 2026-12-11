@@ -49,6 +49,12 @@ for (const [name, files] of Object.entries(inputs)) {
   if (files.length > 1) run('lipo', ['-create', ...files, '-output', dest]);
   else copyFileSync(files[0], dest);
   chmodSync(dest, 0o755);
-  run('/usr/bin/codesign', ['--force', '--sign', '-', dest]);
+  if (files.length === 1 && (name === 'sing-box' || name === 'xray')) {
+    // Preserve the signature in the hash-pinned upstream download. Re-signing
+    // can produce different padding on different CI hosts.
+    run('/usr/bin/codesign', ['--verify', '--strict', dest]);
+  } else {
+    run('/usr/bin/codesign', ['--force', '--sign', '-', dest]);
+  }
   console.log(name, output('lipo', ['-archs', dest]));
 }

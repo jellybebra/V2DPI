@@ -1,11 +1,12 @@
 //! Download signed GitHub release assets. Installation belongs to the native app.
 pub mod catalog;
+pub mod desktop;
 
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::{digest, signature};
 use semver::Version;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     env, fmt, fs,
@@ -278,11 +279,40 @@ fn verify_manifest(data: &[u8], sig: &[u8], key: &str) -> Result<Manifest> {
     verify_signature(data, sig, key)?;
     Ok(serde_json::from_slice(data)?)
 }
-fn manifest(
-    request: Option<&Version>,
-    asset_name: &str,
-    stopping: Option<&AtomicBool>,
-) -> Result<Option<(Version, Asset)>> {
+#[derive(Serialize, Deserialize)]
+struct Receipt {
+    payload: String,
+    signature: String,
+}
+
+struct Release {
+    version: Version,
+    assets: BTreeMap<String, Asset>,
+    receipt: Receipt,
+}
+
+impl Receipt {
+    fn verify(self, key: &str) -> Result<Release> {
+        let manifest = verify_manifest(self.payload.as_bytes(), self.signature.as_bytes(), key)?;
+        let version = stable(&manifest.version)?;
+        for asset in manifest.assets.values() {
+            ensure!(
+                asset.size > 0
+                    && asset.size <= BUNDLE_LIMIT
+                    && asset.sha256.len() == 64
+                    && asset.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+                "Некорректные параметры файла обновления"
+            );
+        }
+        Ok(Release {
+            version,
+            assets: manifest.assets,
+            receipt: self,
+        })
+    }
+}
+
+fn manifest(request: Option<&Version>, stopping: Option<&AtomicBool>) -> Result<Option<Release>> {
     let base = release_url();
     let path = request
         .map(|v| format!("download/v{v}"))
@@ -310,25 +340,25 @@ fn manifest(
         stopping,
     )?
     .unwrap();
-    let mut signed = verify_manifest(&raw, &sig, PUBLIC_KEY)?;
-    let asset = signed
-        .assets
-        .remove(asset_name)
-        .context("В релизе нет сборки для этой платформы")?;
-    ensure!(
-        asset.size > 0
-            && asset.size <= BUNDLE_LIMIT
-            && asset.sha256.len() == 64
-            && asset.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
-        "Некорректные параметры файла обновления"
-    );
-    Ok(Some((v, asset)))
+    Ok(Some(
+        Receipt {
+            payload: String::from_utf8(raw)?,
+            signature: String::from_utf8(sig)?,
+        }
+        .verify(PUBLIC_KEY)?,
+    ))
 }
-fn verify_file(file: &mut fs::File, asset: &Asset, stopping: Option<&AtomicBool>) -> Result<()> {
+
+fn requested_release(version: &str, stopping: Option<&AtomicBool>) -> Result<Release> {
+    let v = stable(version)?;
     ensure!(
-        file.metadata()?.len() == asset.size,
-        "Размер файла обновления не совпадает"
+        v > installed_version()?,
+        "Эта версия уже установлена или устарела"
     );
+    manifest(Some(&v), stopping)?.context("Релиз не найден")
+}
+
+fn file_hash(file: &mut fs::File, stopping: Option<&AtomicBool>) -> Result<String> {
     file.rewind()?;
     let mut hash = digest::Context::new(&digest::SHA256);
     let mut buffer = [0; 65536];
@@ -343,26 +373,37 @@ fn verify_file(file: &mut fs::File, asset: &Asset, stopping: Option<&AtomicBool>
         }
         hash.update(&buffer[..n]);
     }
-    let got = hash
+    Ok(hash
         .finish()
         .as_ref()
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect::<String>();
+        .collect::<String>())
+}
+
+fn verify_file(file: &mut fs::File, asset: &Asset, stopping: Option<&AtomicBool>) -> Result<()> {
     ensure!(
-        got.eq_ignore_ascii_case(&asset.sha256),
+        file.metadata()?.len() == asset.size,
+        "Размер файла обновления не совпадает"
+    );
+    ensure!(
+        file_hash(file, stopping)?.eq_ignore_ascii_case(&asset.sha256),
         "Контрольная сумма файла обновления не совпадает"
     );
     Ok(())
 }
 fn download_asset(
-    v: &Version,
+    release: &Release,
     name: &str,
     dest: &Path,
     stopping: Option<&AtomicBool>,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<String> {
-    let (_, asset) = manifest(Some(v), name, stopping)?.context("Релиз не найден")?;
+    let asset = release
+        .assets
+        .get(name)
+        .context("В релизе нет сборки для этой платформы")?;
+    let v = &release.version;
     let parent = dest
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -385,10 +426,10 @@ fn download_asset(
         )?;
         Ok(tmp)
     })?;
-    verify_file(tmp.as_file_mut(), &asset, stopping)?;
+    verify_file(tmp.as_file_mut(), asset, stopping)?;
     tmp.as_file().sync_all()?;
     tmp.persist_noclobber(dest)?;
-    Ok(asset.sha256)
+    Ok(asset.sha256.clone())
 }
 
 // Report whole percentages, including a fresh zero when retrying a partial file.
@@ -424,20 +465,27 @@ fn installed_version() -> Result<Version> {
 }
 
 pub fn download_worker(dest: &Path, stopping: Option<&AtomicBool>) -> Result<()> {
-    download_asset(
-        &installed_version()?,
-        WINDOWS_INSTALLER,
-        dest,
-        stopping,
-        |_, _| {},
-    )
-    .map(|_| ())
+    let release = manifest(Some(&installed_version()?), stopping)?.context("Релиз не найден")?;
+    download_asset(&release, WINDOWS_INSTALLER, dest, stopping, |_, _| {}).map(|_| ())
 }
 
 pub fn available_update(stopping: Option<&AtomicBool>) -> Result<Option<String>> {
-    let installed = installed_version()?;
-    Ok(manifest(None, asset_name()?, stopping)?
-        .and_then(|(v, _)| (v > installed).then(|| v.to_string())))
+    available_update_since(&installed_version()?.to_string(), stopping)
+}
+
+pub fn available_update_since(
+    current: &str,
+    stopping: Option<&AtomicBool>,
+) -> Result<Option<String>> {
+    let current = stable(current)?;
+    let Some(release) = manifest(None, stopping)? else {
+        return Ok(None);
+    };
+    ensure!(
+        release.assets.contains_key(asset_name()?),
+        "В релизе нет сборки для этой платформы"
+    );
+    Ok((release.version > current).then(|| release.version.to_string()))
 }
 
 pub fn download_update(
@@ -454,12 +502,48 @@ pub fn download_update_with_progress(
     stopping: Option<&AtomicBool>,
     progress: impl FnMut(u64, u64),
 ) -> Result<String> {
-    let v = stable(version)?;
-    ensure!(
-        v > installed_version()?,
-        "Эта версия уже установлена или устарела"
-    );
-    download_asset(&v, asset_name()?, dest, stopping, progress)
+    let release = requested_release(version, stopping)?;
+    download_asset(&release, asset_name()?, dest, stopping, progress)
+}
+
+// The compact archive omits two large, pinned executables. Its signed asset
+// name binds both hashes, in this order, to the exact copies in private staging.
+fn compact_mac_asset(directory: &Path) -> Result<String> {
+    let mut hash = digest::Context::new(&digest::SHA256);
+    for name in ["sing-box", "xray"] {
+        let path = directory.join(name);
+        let meta = fs::symlink_metadata(&path)?;
+        ensure!(
+            meta.is_file() && meta.len() <= BUNDLE_LIMIT,
+            "Некорректный сетевой компонент"
+        );
+        hash.update(file_hash(&mut fs::File::open(path)?, None)?.as_bytes());
+    }
+    let key: String = hash
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok(format!("V2DPI-macos-aarch64-{key}.zip"))
+}
+
+fn download_macos(version: &str, dest: &Path, reuse: &Path) -> Result<()> {
+    let release = requested_release(version, None)?;
+    let full = asset_name()?;
+    let progress = |received, total| println!("progress {received} {total}");
+    if full == "V2DPI-macos-aarch64.zip" {
+        if let Ok(name) = compact_mac_asset(reuse) {
+            if release.assets.contains_key(&name)
+                && download_asset(&release, &name, dest, None, progress).is_ok()
+            {
+                println!("compact");
+                return Ok(());
+            }
+        }
+    }
+    download_asset(&release, full, dest, None, progress)?;
+    Ok(())
 }
 
 pub fn run_cli() -> Result<()> {
@@ -493,6 +577,9 @@ pub fn run_cli() -> Result<()> {
         [cmd, version, dest, flag] if cmd == "download" && flag == "--progress" => {
             download_update_with_progress(version.to_str().context("Некорректная версия")?, Path::new(dest), None,
                 |received, total| println!("progress {received} {total}"))?;
+        }
+        [cmd, version, dest, reuse] if cfg!(target_os = "macos") && cmd == "download-macos" => {
+            download_macos(version.to_str().context("Некорректная версия")?, Path::new(dest), Path::new(reuse))?;
         }
         [cmd, dest] if cfg!(windows) && cmd == "download-worker" => {
             download_worker(Path::new(dest), None)?;
@@ -616,6 +703,18 @@ mod tests {
             verify_manifest(&[data.as_slice(), b" "].concat(), encoded.as_bytes(), &key).is_err()
         );
         assert!(verify_manifest(data, encoded.as_bytes(), &STANDARD.encode([0; 32])).is_err());
+    }
+
+    #[test]
+    fn compact_asset_requires_both_exact_network_files() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("sing-box"), b"sing-box").unwrap();
+        assert!(compact_mac_asset(dir.path()).is_err());
+        fs::write(dir.path().join("xray"), b"xray").unwrap();
+        let name = compact_mac_asset(dir.path()).unwrap();
+        assert_eq!(name, "V2DPI-macos-aarch64-7096367a3a4a5b60a414006dd33048fcc4f551f69bb61d102568001546eeb681.zip");
+        fs::write(dir.path().join("xray"), b"edit").unwrap();
+        assert_ne!(compact_mac_asset(dir.path()).unwrap(), name);
     }
 
     #[test]
