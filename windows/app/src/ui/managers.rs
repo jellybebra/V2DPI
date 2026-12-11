@@ -250,8 +250,10 @@ impl Desktop {
         let ink = ui.visuals().text_color();
         let fill = ui.visuals().extreme_bg_color;
         let on = self.model.enabled;
-        let waiting_for_server =
-            on && self.model.settings.cascade.enabled && self.model.priority_index.is_none();
+        let waiting_for_server = on
+            && self.model.settings.cascade.enabled
+            && self.model.priority_index.is_none()
+            && self.model.settings.needs_vless().unwrap_or(true);
         let label = if self.model.recovering {
             "Отменить"
         } else if self.model.show_busy() {
@@ -293,7 +295,7 @@ impl Desktop {
             draw(ui, Icon::Power, origin, 32., accent);
         }
         if response.has_focus() {
-            painter.circle_stroke(center, 72., Stroke::new(2., accent));
+            painter.circle_stroke(center, 72., Stroke::new(2.0_f32, accent));
         }
         painter.text(
             center + vec2(0., 21.),
@@ -328,7 +330,7 @@ impl Desktop {
             let ink = ui.visuals().text_color();
             let field = &mut ui.visuals_mut().widgets.inactive;
             field.weak_bg_fill = surface.lerp_to_gamma(ink, 0.09);
-            field.bg_stroke = Stroke::new(1., surface.lerp_to_gamma(ink, 0.26));
+            field.bg_stroke = Stroke::new(1.0_f32, surface.lerp_to_gamma(ink, 0.26));
             let settings = &self.model.settings;
             let selected = settings.selected.filter(|_| !settings.cascade.enabled);
             let name = if settings.cascade.enabled {
@@ -978,9 +980,9 @@ impl Desktop {
                                 .clicked()
                             {
                                 if servers
-                                    && selected
                                     && self.model.enabled
                                     && !self.model.settings.cascade.enabled
+                                    && self.model.settings.uses_server(i)
                                 {
                                     self.error = Some((
                                         m,
@@ -1384,7 +1386,7 @@ impl Desktop {
                     lock_during_switch(ui, self.model.busy);
                     let field_id = ui.make_persistent_id("settings-port");
                     let border = if ui.memory(|m| m.has_focus(field_id)) {
-                        Stroke::new(1., accent(ui))
+                        Stroke::new(1.0_f32, accent(ui))
                     } else {
                         ui.visuals().widgets.inactive.bg_stroke
                     };

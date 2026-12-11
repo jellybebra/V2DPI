@@ -293,8 +293,12 @@ impl Desktop {
                 }
                 Err(TryRecvError::Empty) => break,
             };
-            session.ready = true;
             let response = match req.command.as_str() {
+                // A snapshot can arrive while WebView2 is still hidden.
+                "windowReady" => {
+                    session.ready = true;
+                    Ok(Value::Null)
+                }
                 "connectionReport" => Ok(Value::String(
                     self.history.report(&self.model, self.updater.version()),
                 )),
@@ -386,7 +390,7 @@ impl Desktop {
             "finder": self.finder.snapshot(&self.model),
             "port": settings.port, "autostart": self.model.autostart(),
             "selectedServer": selected.and_then(|i| servers.get(i)).map(|s| &s["id"]),
-            "needsVless": settings.current_profile().is_some_and(|p| v2dpi_windows_network::uses_exit(&p.json, "vless").unwrap_or(false)),
+            "needsVless": settings.current_profile().is_some() && settings.needs_vless().unwrap_or(true),
             "selectedProfile": (!settings.profile.is_empty()).then_some(&settings.profile),
             "servers": servers, "profiles": profiles,
             "catalogUpdate": {"available": self.model.catalog_update_available(),

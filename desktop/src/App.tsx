@@ -18,6 +18,7 @@ import { useFinderOptions } from "./useFinderOptions"
 import { FinderSettings } from "./Finder"
 import { useDesktop } from "./useDesktop"
 import { Button } from "./components/ui/button"
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "./components/ui/dialog"
 
 const tabs = [
   ["servers", "Серверы", Server],
@@ -85,21 +86,28 @@ export default function App() {
   useEffect(() => {
     if (!opening || !ready) return
     // The first content painted by WebView2 is the real page or a retryable error.
+    let cancelled = false
     const observer = new PerformanceObserver((list) => {
-      if (list.getEntriesByName("first-contentful-paint").length) show()
+      if (list.getEntriesByName("first-contentful-paint").length) void show()
     })
-    function show() {
+    async function show() {
       observer.disconnect()
-      clearTimeout(fallback)
-      void invoke("window_ready", { dark: document.documentElement.classList.contains("dark") })
-      setOpening(false)
+      clearTimeout(timer)
+      try {
+        await invoke("window_ready", { dark: document.documentElement.classList.contains("dark") })
+        if (!cancelled) setOpening(false)
+      } catch {
+        // A failed reveal must not strand the hidden window. The tray also has a startup timeout.
+        if (!cancelled) timer = setTimeout(show, 500)
+      }
     }
     // Hidden WebViews may defer paint notifications until they become visible.
-    const fallback = setTimeout(show, 250)
+    let timer = setTimeout(show, 250)
     observer.observe({ type: "paint", buffered: true })
     return () => {
+      cancelled = true
       observer.disconnect()
-      clearTimeout(fallback)
+      clearTimeout(timer)
     }
   }, [opening, ready])
   useEffect(() => {
@@ -212,7 +220,7 @@ export default function App() {
     )
   const props = {
     state: snapshot,
-    locked: pending || snapshot.busy,
+    locked: pending || snapshot.busy || finderOptions.closing,
     preview: mode === "preview",
     act,
     error,
@@ -288,16 +296,16 @@ export default function App() {
                 <FinderSettings
                   {...props}
                   preferences={finderOptions}
-                  locked={!!snapshot.busy || (pending && !finderOptions.saving)}
+                  locked={!!snapshot.busy || finderOptions.closing || (pending && !finderOptions.saving)}
                   back={() => {
                     clearError()
                     setPage("servers")
                   }}
                 />
               )}
-              {error && (
+              {(error || finderOptions.closeError) && (
                 <p className="error" role="alert">
-                  {error}
+                  {finderOptions.closeError || error}
                 </p>
               )}
               {snapshot.notice && (
@@ -325,6 +333,21 @@ export default function App() {
             setImportRequest(null)
           }}
         />
+      )}
+      {finderOptions.confirmClose && (
+        <Dialog open onOpenChange={finderOptions.cancelClose}>
+          <DialogContent className="management-dialog compact-dialog" aria-describedby={undefined} showCloseButton={false}>
+            <DialogHeader>
+              <DialogTitle>Параметры поиска не сохранены</DialogTitle>
+            </DialogHeader>
+            <DialogFooter>
+              <Button onClick={finderOptions.cancelClose}>Вернуться</Button>
+              <Button variant="outline" onClick={finderOptions.discardAndClose}>
+                Закрыть без сохранения
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )}
     </main>
   )

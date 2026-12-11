@@ -57,13 +57,23 @@ async fn snapshot(state: State<'_, Desktop>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-fn window_ready(window: tauri::WebviewWindow, dark: bool) -> tauri::Result<()> {
-    if !window.is_visible()? {
+async fn window_ready(
+    window: tauri::WebviewWindow,
+    state: State<'_, Desktop>,
+    dark: bool,
+) -> Result<(), String> {
+    if !window.is_visible().map_err(|e| e.to_string())? {
         // Match the first frame even if WebView2 hasn't presented it to Windows yet.
         let shade = if dark { 10 } else { 255 };
         let _ = window.set_background_color(Some(tauri::window::Color(shade, shade, shade, 255)));
-        window.show()?;
-        window.set_focus()?;
+        window.show().map_err(|e| e.to_string())?;
+        let _ = window.set_focus();
+        if !window.is_visible().map_err(|e| e.to_string())? {
+            return Err("Не удалось показать окно управления.".into());
+        }
+    }
+    if let Some(bridge) = &state.bridge {
+        bridge.request("windowReady", json!({})).await?;
     }
     Ok(())
 }

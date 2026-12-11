@@ -178,6 +178,13 @@ fn dpi(arg: &str, lists: &Map<String, Value>) -> Result<()> {
     Ok(())
 }
 
+pub fn valid_doh_path(server: &Value) -> bool {
+    server["type"] == "https"
+        && server["path"]
+            .as_str()
+            .is_some_and(|p| p.starts_with('/') && !p.starts_with("//"))
+}
+
 pub fn parse(text: &str) -> Result<Value> {
     ensure!(
         text.len() <= policy::MAX_PROFILE_BYTES,
@@ -248,14 +255,8 @@ pub fn parse(text: &str) -> Result<Value> {
             ),
             "Этот тип DNS не поддерживается"
         );
-        if let Some(path) = srv.get("path") {
-            ensure!(
-                srv["type"] == "https"
-                    && path
-                        .as_str()
-                        .is_some_and(|p| p.starts_with('/') && !p.starts_with("//")),
-                "Недопустимый путь DoH"
-            );
+        if srv.get("path").is_some() {
+            ensure!(valid_doh_path(srv), "Недопустимый путь DoH");
         }
         if let Some(tls) = srv.get("tls") {
             fields(

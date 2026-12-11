@@ -259,7 +259,7 @@ export function ServerDialog({ form, state: s, locked, act, error, onClose }: Sc
   const [link, setLink] = useState("")
   const [draft, setDraft] = useState(() => s.priority ?? s.servers.map(server => server.id))
   const byId = new Map(s.servers.map(server => [server.id, server]))
-  const inUse = form.type === "edit" && s.enabled && (s.auto || s.selectedServer === form.item.id)
+  const inUse = form.type === "edit" && s.enabled && s.needsVless !== false && (s.auto || s.selectedServer === form.item.id)
   async function submit() {
     let ok = false
     switch (form.type) {

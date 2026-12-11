@@ -13,6 +13,11 @@ struct ServerLibrary: Codable, Equatable, Sendable {
     var selectedID: String?
     var selected: ProxyServer? { servers.first { $0.id == selectedID } }
 
+    var routeOutbounds: [Data] {
+        if cascade?.enabled == true { return priorityServers.map(\.outbound) }
+        return selected.map { [$0.outbound] } ?? []
+    }
+
     var priorityServers: [ProxyServer] {
         let byID = Dictionary(servers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var seen = Set<String>()

@@ -48,6 +48,8 @@ async function run(scale) {
     { windowsHide: true, encoding: 'utf8' }).trim() === 'True';
   const lines = createInterface({ input: child.stdout });
   let firstSnapshot;
+  let readyAttempts = 0;
+  const readyAfter = scale > 1 ? 2 : 1;
   let loadError = scale > 1 ? 'Ошибка загрузки' : null;
   function sendSnapshot(id) {
     const reply = loadError ? { id, error: loadError } : { id, result: state };
@@ -55,11 +57,26 @@ async function run(scale) {
   }
   let finderOptions = { sourceText: '', countries: '', requireUdp: true,
     continuous: true, speedTest: false, publish: false, worker: '', readToken: '', writeToken: '', r2: false };
+  let holdFinderSaves = false;
+  let pendingSave;
+  async function nextSave() {
+    const deadline = Date.now() + 5000;
+    while (!pendingSave && child.exitCode === null && Date.now() < deadline) await delay(50);
+    assert.ok(pendingSave, 'Closing must flush the current Finder draft');
+    const save = pendingSave;
+    pendingSave = undefined;
+    return save;
+  }
   let catalogChecks = 0;
   let appInstalls = 0;
   let newerCatalog = true;
   lines.on('line', line => {
     const { id, command, payload } = JSON.parse(line);
+    if (command === 'windowReady') {
+      const reply = ++readyAttempts < readyAfter ? { id, error: 'Ошибка показа окна' } : { id, result: null };
+      child.stdin.write(JSON.stringify(reply) + '\n');
+      return;
+    }
     if (command === 'snapshot') {
       if (firstSnapshot === undefined) firstSnapshot = id;
       else sendSnapshot(id);
@@ -80,7 +97,14 @@ async function run(scale) {
       Object.assign(state.update, { busy: true, phase: 'download', received: 37, total: 100 });
     }
     if (command === 'action' && payload.type === 'selectServer') state.selectedServer = payload.id;
-    if (command === 'action' && payload.type === 'saveFinderOptions') finderOptions = payload.options;
+    if (command === 'action' && payload.type === 'saveFinderOptions') {
+      if (holdFinderSaves) {
+        assert.equal(pendingSave, undefined);
+        pendingSave = { id, options: payload.options };
+        return;
+      }
+      finderOptions = payload.options;
+    }
     if (command === 'finderOptions') {
       child.stdin.write(JSON.stringify({ id, result: finderOptions }) + '\n');
       return;
@@ -106,6 +130,7 @@ async function run(scale) {
     assert.ok(firstSnapshot, 'The hidden window should request its first snapshot');
     child.stdin.write(JSON.stringify({ event: 'show', page: 'servers' }) + '\n');
     assert.equal(visible(), false, 'Repeated tray clicks must not reveal the loader');
+    assert.equal(readyAttempts, 0, 'Requesting a snapshot must not disarm the tray startup timeout');
     assert.equal(await page.locator('.loading').count(), 0, 'No loading frame before the first snapshot');
     sendSnapshot(firstSnapshot);
     await page.locator(loadError ? '.loading [role=alert]' : '.management').waitFor();
@@ -114,6 +139,8 @@ async function run(scale) {
       assert.ok(Date.now() < showDeadline, 'The window must reveal rendered content or a startup error');
       await delay(50);
     }
+    while (readyAttempts < readyAfter && Date.now() < showDeadline) await delay(50);
+    assert.equal(readyAttempts, readyAfter, 'An unsuccessful window_ready must be retried');
     await page.bringToFront();
     if (loadError) {
       loadError = null;
@@ -205,9 +232,38 @@ async function run(scale) {
     assert.equal(await header.getByRole('progressbar').count(), 0);
     assert.equal(await header.getByRole('button').count(), 0);
     assert.equal(appInstalls, 1, 'Installation takes one user action');
-    child.stdin.end();
+    if (scale === 1) {
+      child.stdin.end();
+    } else {
+      const requestClose = () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        `if (!(Get-Process -Id ${child.pid}).CloseMainWindow()) { throw 'Cannot request close' }`],
+        { windowsHide: true });
+      child.stdin.write(JSON.stringify({ event: 'navigate', page: 'finder' }) + '\n');
+      const countries = page.getByRole('textbox', { name: 'Страны выхода' });
+      holdFinderSaves = true;
+      await countries.fill('DE');
+      const first = await nextSave();
+      assert.equal(first.options.countries, 'DE');
+      await countries.fill('DE, IT');
+      requestClose();
+      await page.locator('input[aria-label="Страны выхода"]:disabled').waitFor();
+      assert.equal(pendingSave, undefined, 'Finder saves must be serialized');
+      sendSnapshot(first.id);
+      const latest = await nextSave();
+      assert.equal(latest.options.countries, 'DE, IT');
+      child.stdin.write(JSON.stringify({ id: latest.id, error: 'Ошибка сохранения' }) + '\n');
+      const dialog = page.getByRole('dialog', { name: 'Параметры поиска не сохранены' });
+      await dialog.getByRole('button', { name: 'Вернуться' }).click();
+      assert.equal(await countries.inputValue(), 'DE, IT', 'Cancelling close must retain the draft');
+      await countries.fill('DE, IT, NL');
+      requestClose();
+      const last = await nextSave();
+      assert.equal(last.options.countries, 'DE, IT, NL');
+      await page.locator('input[aria-label="Страны выхода"]:disabled').waitFor();
+      sendSnapshot(last.id);
+    }
     const status = await Promise.race([exited, delay(10_000, null, { ref: false })]);
-    assert.deepEqual(status, [0, null], 'The window must close cleanly when its tray process exits');
+    assert.deepEqual(status, [0, null], 'The window must close cleanly');
   } finally {
     lines.close();
     if (child.exitCode === null) child.kill();

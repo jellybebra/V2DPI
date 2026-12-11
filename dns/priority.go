@@ -78,7 +78,11 @@ func (p *priorityPolicy) choose(now time.Time, healthy []bool) int {
 		if i+1 == p.active {
 			break
 		}
-		if h.eligible && (p.active == 0 || (!h.since.IsZero() && now.Sub(h.since) >= time.Minute)) {
+		// One missed check is tolerable only for the current route.
+		if !h.eligible || !healthy[i] {
+			continue
+		}
+		if p.active == 0 || now.Sub(h.since) >= time.Minute {
 			p.active = i + 1
 			break
 		}

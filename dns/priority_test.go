@@ -42,6 +42,30 @@ func TestPriorityRecovery(t *testing.T) {
 	}
 }
 
+func TestFailoverRequiresPassingTheLatestCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		lastHealthy bool
+		want        int
+	}{
+		{"skip failed backup", true, 3},
+		{"close when all checks failed", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := priorityPolicy{members: make([]memberHealth, 3)}
+			now := time.Now()
+			p.choose(now, []bool{true, true, true})
+			p.choose(now.Add(10*time.Second), []bool{true, true, true})
+			if got := p.choose(now.Add(20*time.Second), []bool{false, true, true}); got != 1 {
+				t.Fatalf("first failure displaced the primary: got %d", got)
+			}
+			if got := p.choose(now.Add(30*time.Second), []bool{false, false, tc.lastHealthy}); got != tc.want {
+				t.Fatalf("after two primary failures: got %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestPriorityStartup(t *testing.T) {
 	for _, tc := range []struct {
 		name            string

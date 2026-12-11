@@ -10,6 +10,8 @@ struct StrategySelection: Codable, Equatable, Sendable {
     var ipset = "cloudflare"
     var custom: CustomPolicyConfiguration?
     var networkProfiles: [NetworkRuleProfile]?
+
+    var usesVless: Bool { custom?.usesExit("vless") ?? true }
 }
 
 struct ProxySettings: Codable, Sendable {
@@ -59,6 +61,7 @@ actor ProxyService {
     private var recoveryPending = false
     private var migrateSettings = false
     private var freshInstall = false
+    private var settingsLoadError: String?
     func prepareInitialProfile(_ catalog: RecommendedCatalog) -> ProxyState {
         guard freshInstall, settings.selectedProfileID == nil, (settings.configurations ?? []).isEmpty,
               let entry = catalog.profiles.first(where: { $0.id == "direct-zapret" }) else { return state() }
@@ -93,18 +96,25 @@ actor ProxyService {
         self.settingsURL = settingsURL ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("com.jellybebra.zapret-cudy", isDirectory: true)
             .appendingPathComponent("settings.json")
-        freshInstall = !FileManager.default.fileExists(atPath: self.settingsURL.path)
-        if !freshInstall {
-            do {
-                settings = try JSONDecoder().decode(ProxySettings.self, from: Data(contentsOf: self.settingsURL))
-                try Self.validatePort(settings.port)
-                let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: self.settingsURL)) as? [String: Any]
-                let configs = (raw?["configurations"] as? [[String: Any]] ?? []) + [raw?["defaultConfiguration"] as? [String: Any]].compactMap { $0 }
-                migrateSettings = settings.migrateMergedRecommendation() || configs.contains { $0["savedAt"] != nil || $0["server"] != nil || $0["port"] != nil }
-            } catch {
-                settings = ProxySettings()
-                self.error = "Не удалось прочитать настройки. Укажите порт заново"
+        do {
+            var data = try Data(contentsOf: self.settingsURL)
+            guard var raw = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw ProxyError("Некорректный формат настроек")
             }
+            // Repair only the port, including numbers outside UInt16, before decoding profiles.
+            if !Self.isValidPort(raw["port"] as? UInt16 ?? 0) {
+                raw["port"] = settings.port
+                data = try JSONSerialization.data(withJSONObject: raw)
+                self.error = "Недопустимый порт в настройках. Используется порт \(settings.port)"
+            }
+            settings = try JSONDecoder().decode(ProxySettings.self, from: data)
+            let configs = (raw["configurations"] as? [[String: Any]] ?? []) + [raw["defaultConfiguration"] as? [String: Any]].compactMap { $0 }
+            migrateSettings = settings.migrateMergedRecommendation() || configs.contains { $0["savedAt"] != nil || $0["server"] != nil || $0["port"] != nil }
+        } catch CocoaError.fileReadNoSuchFile {
+            freshInstall = true
+        } catch {
+            settingsLoadError = "Не удалось прочитать настройки. Восстановите settings.json и перезапустите V2DPI"
+            self.error = settingsLoadError
         }
     }
 
@@ -124,8 +134,12 @@ actor ProxyService {
         }
     }
 
+    private static func isValidPort(_ port: UInt16) -> Bool {
+        port >= 1024 && !(41000...42023).contains(port)
+    }
+
     static func validatePort(_ port: UInt16) throws {
-        guard port >= 1024, !(41000...42023).contains(port) else {
+        guard isValidPort(port) else {
             throw ProxyError("Порт: 1024–65535, кроме служебных 41000–42023")
         }
     }
@@ -152,6 +166,7 @@ actor ProxyService {
     }
 
     private func save() throws {
+        if let settingsLoadError { throw ProxyError(settingsLoadError) }
         try FileManager.default.createDirectory(at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let data = try JSONEncoder().encode(settings)
         try data.write(to: settingsURL, options: .atomic)
@@ -226,12 +241,11 @@ actor ProxyService {
             try save()
         }
         let port = settings.port
-        let usesVless = configuration?.selection.custom?.usesExit("vless") ?? true
-        let connection = usesVless ? try (nodeOverride ?? profile()) : Data(#"{"serverless":true}"#.utf8)
+        let connection = selection.usesVless ? try (nodeOverride ?? profile()) : Data(#"{"serverless":true}"#.utf8)
         let node = try VLESSProfile.connectionProfile(connection, fastRetry: configuration?.fastRetry ?? settings.fastRetry ?? false)
         try checkTunnel()
         try checkPort(port)
-        let reply = try client!.request("start", port: port, selection: configuration?.selection ?? settings.selection ?? StrategySelection(), node: node)
+        let reply = try client!.request("start", port: port, selection: selection, node: node)
         activeConfiguration = configuration
         priorityIndex = reply.priorityIndex
         running = reply.running
@@ -267,14 +281,18 @@ actor ProxyService {
         settings.configurations?.first { $0.key == settings.selectedProfileID }
     }
 
+    private var selection: StrategySelection {
+        selectedConfiguration?.selection ?? settings.selection ?? StrategySelection()
+    }
+
     func state() -> ProxyState {
-        return ProxyState(priorityIndex: running ? priorityIndex : nil, port: settings.port, running: running, enabled: settings.lastEnabled, fastRetry: selectedConfiguration?.fastRetry ?? settings.fastRetry ?? false, error: error, selection: selectedConfiguration?.selection ?? settings.selection ?? StrategySelection(), configurations: settings.configurations ?? [], selectedProfileID: settings.selectedProfileID, activeConfiguration: activeConfiguration)
+        return ProxyState(priorityIndex: running ? priorityIndex : nil, port: settings.port, running: running, enabled: settings.lastEnabled, fastRetry: selectedConfiguration?.fastRetry ?? settings.fastRetry ?? false, error: error, selection: selection, configurations: settings.configurations ?? [], selectedProfileID: settings.selectedProfileID, activeConfiguration: activeConfiguration)
     }
 
     func choose(_ candidate: ProxyServer) -> ProxyState {
         error = nil
         do {
-            if settings.lastEnabled {
+            if settings.lastEnabled && selection.usesVless {
                 let previous = try profile()
                 try VLESSProfile.probe(candidate, fastRetry: activeConfiguration?.fastRetry ?? settings.fastRetry ?? false)
                 try stop()
@@ -305,9 +323,7 @@ actor ProxyService {
             try mutate(&next)
             guard next != previous else { return state() }
             if next.cascade?.enabled == true { _ = try next.connectionData() }
-            let routeChanged = previous.cascade?.enabled != next.cascade?.enabled ||
-                previous.priorityServers.map(\.outbound) != next.priorityServers.map(\.outbound)
-            if settings.lastEnabled && routeChanged && (next.cascade?.enabled == true || previous.cascade?.enabled == true) {
+            if settings.lastEnabled && selection.usesVless && previous.routeOutbounds != next.routeOutbounds {
                 let data = try next.connectionData()
                 restarting = true
                 try stop()
@@ -402,10 +418,11 @@ actor ProxyService {
 
     func setEnabled(_ enabled: Bool) -> ProxyState {
         error = nil
+        if enabled && selectedConfiguration == nil {
+            error = settingsLoadError ?? "Выберите профиль"
+            return state()
+        }
         do {
-            if enabled && selectedConfiguration == nil {
-                throw ProxyError("Выберите профиль")
-            }
             // Record user intent before cleanup: a failed stop must never re-enable us.
             settings.lastEnabled = enabled
             recoveryPending = false
@@ -831,7 +848,7 @@ final class ProxyModel: ObservableObject {
     }
 
     func serverInUse(_ id: String?) -> Bool {
-        guard state.enabled, let id else { return false }
+        guard state.enabled, let id, state.selection.usesVless else { return false }
         return cascade.enabled ? servers.contains { $0.id == id } : selectedServer?.id == id
     }
 
@@ -860,7 +877,7 @@ final class ProxyModel: ObservableObject {
     }
 
     func removeServer(_ id: String, source: String?) async throws {
-        let enabled = state.enabled
+        let enabled = state.enabled && state.selection.usesVless
         try await changeServers { try $0.remove(id, source: source, enabled: enabled) }
     }
 
@@ -914,7 +931,7 @@ final class ProxyModel: ObservableObject {
         notice = nil
         defer { refreshingSubscription = nil; operation = .idle }
         let nodes = try await ProxyServer.downloadSubscription(url)
-        let connected = state.enabled
+        let connected = state.enabled && state.selection.usesVless
         update(await service.changeServers { try $0.replaceSubscription(sourceID, nodes: nodes, connected: connected) })
         if let message = state.error { throw ProxyError(message) }
         apply(try ServerStore.shared.read())

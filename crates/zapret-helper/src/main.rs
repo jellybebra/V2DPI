@@ -180,16 +180,9 @@ impl Network {
     fn key(&self) -> String {
         // DHCP client addresses and AP/BSSID roaming must not change the profile.
         // A different gateway with the same common LAN address must not match it.
-        let mac = self
-            .mac
-            .split(':')
-            .filter_map(|part| u8::from_str_radix(part, 16).ok())
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<Vec<_>>()
-            .join(":");
         format!(
             "{:x}",
-            Sha256::digest(format!("v2dpi-network-v1|{}|{mac}", self.gateway))
+            Sha256::digest(format!("v2dpi-network-v1|{}|{}", self.gateway, self.mac))
         )
     }
 }
@@ -334,7 +327,25 @@ fn checked(program: &str, args: &[&str], input: Option<&str>) -> Result<String> 
     Ok(format!("{out}{err}"))
 }
 
-fn service_gateway_mac<'a>(state: &'a str, interface: &str, gateway: &str) -> Option<&'a str> {
+// arp and scutil can differ in case and zero padding. Normalize before comparing
+// live networks as well as when deriving the saved profile key.
+fn canonical_gateway_mac(mac: &str) -> Option<String> {
+    let mut parts = mac.split(':');
+    let mut octets = Vec::with_capacity(6);
+    for _ in 0..6 {
+        let part = parts.next()?;
+        if !(1..=2).contains(&part.len()) || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        octets.push(format!("{part:0>2}"));
+    }
+    parts
+        .next()
+        .is_none()
+        .then(|| octets.join(":").to_ascii_lowercase())
+}
+
+fn service_gateway_mac(state: &str, interface: &str, gateway: &str) -> Option<String> {
     // Only top-level IPv4 service properties describe this interface and its router.
     let property = |name| {
         state.lines().find_map(|line| {
@@ -348,25 +359,18 @@ fn service_gateway_mac<'a>(state: &'a str, interface: &str, gateway: &str) -> Op
     {
         return None;
     }
-    let mac = property("ARPResolvedHardwareAddress")?;
-    let mut octets = mac.split(':');
-    let valid = (0..6).all(|_| {
-        octets
-            .next()
-            .is_some_and(|s| (1..=2).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit()))
-    });
-    (valid && octets.next().is_none()).then_some(mac)
+    canonical_gateway_mac(property("ARPResolvedHardwareAddress")?)
 }
 
 fn gateway_mac(interface: &str, gateway: Ipv4Addr) -> Result<String> {
     let gateway = gateway.to_string();
     let (_, arp, _) = run("/usr/sbin/arp", &["-n", "-i", interface, &gateway], None)?;
-    let entry = Regex::new(&format!(
-        r" at ((?:[0-9a-fA-F]{{1,2}}:){{5}}[0-9a-fA-F]{{1,2}}) on {}\b",
-        regex::escape(interface)
-    ))?;
-    if let Some(found) = entry.captures(&arp) {
-        return Ok(found[1].to_owned());
+    let entry = Regex::new(&format!(r" at (\S+) on {}\b", regex::escape(interface)))?;
+    if let Some(mac) = entry
+        .captures_iter(&arp)
+        .find_map(|found| canonical_gateway_mac(&found[1]))
+    {
+        return Ok(mac);
     }
 
     // macOS may hide ARP entries while its IPv4 service still has a resolved router.
@@ -383,7 +387,7 @@ fn gateway_mac(interface: &str, gateway: Ipv4Addr) -> Result<String> {
             Some(&format!("show {}\n", &key[1])),
         )?;
         if let Some(mac) = service_gateway_mac(&state, interface, &gateway) {
-            return Ok(mac.to_owned());
+            return Ok(mac);
         }
     }
     bail!("не удалось определить MAC-адрес IPv4-шлюза")
@@ -1768,9 +1772,10 @@ mod tests {
     #[test]
     fn router_mac_requires_a_matching_interface_and_resolved_gateway() {
         let state = "  InterfaceName : en0\n  Router : 192.0.2.1\n  ARPResolvedIPAddress : 192.0.2.1\n  ARPResolvedHardwareAddress : 02:00:00:00:00:01\n";
-        let lookup =
-            |state: &str| service_gateway_mac(state, "en0", "192.0.2.1").map(str::to_owned);
+        let lookup = |state: &str| service_gateway_mac(state, "en0", "192.0.2.1");
         assert_eq!(lookup(state).as_deref(), Some("02:00:00:00:00:01"));
+        let short = state.replace("02:00:00:00:00:01", "2:A:0:0:B:1");
+        assert_eq!(lookup(&short).as_deref(), Some("02:0a:00:00:0b:01"));
         for (old, new) in [
             ("en0", "en3"),
             ("Router : 192.0.2.1", "Router : 192.0.2.2"),
@@ -1779,6 +1784,9 @@ mod tests {
                 "ARPResolvedIPAddress : 192.0.2.2",
             ),
             ("02:00:00:00:00:01", "incomplete"),
+            ("02:00:00:00:00:01", "2:0:0:0:1"),
+            ("02:00:00:00:00:01", "2:0:0:0:0:1:0"),
+            ("02:00:00:00:00:01", "2:0:0:0:0:+1"),
             ("  InterfaceName", "    InterfaceName"),
         ] {
             assert_eq!(lookup(&state.replace(old, new)), None);
@@ -1795,8 +1803,10 @@ mod tests {
             mac: "02:00:00:00:00:01".into(),
         };
         let mut other = net.clone();
+        other.mac = canonical_gateway_mac("2:0:0:0:0:1").unwrap();
+        assert_eq!(net, other);
         other.source = "192.0.2.5".parse().unwrap();
-        other.mac = "2:0:0:0:0:1".into();
+        assert_ne!(net, other);
         assert_eq!(net.key(), other.key());
         other.mac = "02:00:00:00:00:02".into();
         assert_ne!(net.key(), other.key());

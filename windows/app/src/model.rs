@@ -90,8 +90,7 @@ impl Model {
             .to_owned();
         let autostart = settings::autostart();
         let catalog = catalog::local(&settings::directory().map_err(|e| e.to_string())?);
-        // Resume below uses the selected snapshot, including on the first launch
-        // from an older updater. The installed catalog is available offline.
+        // Resume the last accepted snapshot unless the application itself upgraded.
         if settings.adopt_installed_catalog(&catalog) {
             settings
                 .save()
@@ -187,25 +186,14 @@ impl Model {
         if enabled {
             next.route()?;
         }
-        self.apply(next)
+        self.save_catalog(next)
     }
 
     fn save_catalog(&mut self, mut next: Settings) -> Result<(), String> {
         if next.servers.len() < 2 {
             next.cascade.enabled = false;
         }
-        if self.settings.cascade.enabled
-            && self.enabled
-            && self
-                .settings
-                .priority_indices()
-                .iter()
-                .map(|&i| &self.settings.servers[i].uri)
-                .ne(next
-                    .priority_indices()
-                    .iter()
-                    .map(|&i| &next.servers[i].uri))
-        {
+        if self.enabled && self.settings.server_route_changed(&next)? {
             self.apply(next)
         } else {
             self.persist(next)
@@ -380,7 +368,7 @@ impl Model {
             return;
         };
         self.notice = None;
-        if self.enabled {
+        if self.enabled && self.settings.needs_vless().unwrap_or(true) {
             self.probes
                 .begin(std::iter::once(server.uri.clone()), self.fast_retry());
             self.pending_server = Some(index);
@@ -437,12 +425,12 @@ impl Model {
                 let mut next = self.settings.clone();
                 next.selected = Some(i);
                 next.cascade.enabled = false;
-                self.apply(next)
+                self.save_catalog(next)
             }
             Probe::Failure(e) => Err(format!("Сервер не прошёл проверку. {e}")),
             _ => Err("Проверка сервера прервана".into()),
         };
-        if result.is_err() {
+        if !self.busy {
             self.pending_server = None;
         }
         self.remember_error(result);
@@ -636,7 +624,7 @@ impl Model {
     }
     pub fn remove_server(&mut self, index: usize) -> Result<(), String> {
         self.ready()?;
-        if self.enabled && !self.settings.cascade.enabled && self.settings.selected == Some(index) {
+        if self.enabled && !self.settings.cascade.enabled && self.settings.uses_server(index) {
             return Err("Сначала выберите другой сервер или выключите V2DPI".into());
         }
         let mut next = self.settings.clone();
@@ -733,6 +721,16 @@ impl Model {
     fn apply_selected_recommendation(&mut self) {
         if let Some(entry) = self.selected_recommendation_update() {
             let key = entry.key();
+            // Remember the attempt with the working snapshot intact. Even if a
+            // future app ships this same revision, a failed switch stays pending.
+            if self.settings.catalog_revision < self.catalog.revision {
+                let mut next = self.settings.clone();
+                next.catalog_revision = self.catalog.revision;
+                if let Err(message) = self.persist(next) {
+                    self.catalog_error = Some(message);
+                    return;
+                }
+            }
             self.choose_profile(&key);
         }
     }

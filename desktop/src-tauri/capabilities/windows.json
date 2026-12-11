@@ -1,0 +1,6 @@
+{
+  "identifier": "management-close",
+  "platforms": ["windows"],
+  "windows": ["main"],
+  "permissions": ["core:window:allow-destroy"]
+}

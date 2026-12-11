@@ -113,7 +113,7 @@ pub fn setup(ctx: &Context) {
         visuals.faint_bg_color = blend(0.09);
         visuals.extreme_bg_color = surface;
         visuals.window_corner_radius = CornerRadius::same(9);
-        visuals.window_stroke = Stroke::new(1., blend(0.18));
+        visuals.window_stroke = Stroke::new(1.0_f32, blend(0.18));
         for widget in [
             &mut visuals.widgets.noninteractive,
             &mut visuals.widgets.inactive,
@@ -121,17 +121,17 @@ pub fn setup(ctx: &Context) {
             &mut visuals.widgets.active,
             &mut visuals.widgets.open,
         ] {
-            widget.fg_stroke = Stroke::new(1., ink);
+            widget.fg_stroke = Stroke::new(1.0_f32, ink);
             widget.corner_radius = CornerRadius::same(5);
             widget.expansion = 0.;
         }
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., blend(0.18));
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, blend(0.18));
         visuals.widgets.inactive.weak_bg_fill = blend(if is_dark { 0.26 } else { 0.085 });
         visuals.widgets.inactive.bg_fill = blend(0.03);
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1., blend(0.15));
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, blend(0.15));
         visuals.widgets.hovered.weak_bg_fill = blend(if is_dark { 0.32 } else { 0.13 });
         visuals.widgets.hovered.bg_fill = blend(0.06);
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1., blend(0.24));
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, blend(0.24));
         visuals.widgets.active.weak_bg_fill = blend(0.18);
         visuals.selection.bg_fill = blend(0.09);
         visuals.selection.stroke = Stroke::new(1.5_f32, accent);
@@ -152,11 +152,11 @@ pub fn switch(ui: &mut Ui, mut on: bool, label: &str) -> Response {
             ] {
                 state.bg_fill = track;
                 state.bg_stroke = Stroke::NONE;
-                state.fg_stroke = Stroke::new(2., Color32::WHITE);
+                state.fg_stroke = Stroke::new(2.0_f32, Color32::WHITE);
             }
-            visuals.widgets.active.bg_stroke = Stroke::new(1.5, visuals.text_color());
+            visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, visuals.text_color());
             visuals.selection.bg_fill = accent;
-            visuals.selection.stroke = Stroke::new(2., visuals.extreme_bg_color);
+            visuals.selection.stroke = Stroke::new(2.0_f32, visuals.extreme_bg_color);
             egui_probe::toggle_switch(&mut on, ui)
         })
         .inner;
@@ -182,8 +182,12 @@ pub fn hover(ui: &Ui, r: &Response) {
                 }),
         );
         if r.has_focus() {
-            ui.painter()
-                .rect_stroke(r.rect, 5., Stroke::new(1., accent(ui)), StrokeKind::Inside);
+            ui.painter().rect_stroke(
+                r.rect,
+                5.,
+                Stroke::new(1.0_f32, accent(ui)),
+                StrokeKind::Inside,
+            );
         }
     }
 }
@@ -202,7 +206,6 @@ pub enum Icon {
     Server,
     Edit,
     More,
-    Info,
     Check,
     Power,
     ChevronDown,
@@ -230,7 +233,6 @@ impl Icon {
             Self::Server => regular::HARD_DRIVES,
             Self::Edit => regular::NOTE_PENCIL,
             Self::More => regular::DOTS_THREE,
-            Self::Info => regular::INFO,
             Self::Check => regular::CHECK,
             Self::Power => regular::POWER,
             Self::ChevronDown => regular::CARET_DOWN,
@@ -445,6 +447,12 @@ pub fn selection_caption(ui: &mut Ui, title: &str, switching: bool) {
     }
 }
 
+pub(super) fn server_label(ui: &mut Ui, name: &str, size: Vec2, selected: bool) {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), name));
+    catalog_name(ui, name, rect, selected, 1);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,6 +512,7 @@ mod tests {
             Icon::Priority,
             Icon::Pulse,
             Icon::Refresh,
+            Icon::Download,
             Icon::Sliders,
             Icon::Play,
             Icon::Stop,
@@ -512,7 +521,6 @@ mod tests {
             Icon::Server,
             Icon::Edit,
             Icon::More,
-            Icon::Info,
             Icon::Check,
             Icon::Power,
             Icon::ChevronDown,
@@ -557,10 +565,4 @@ mod tests {
             });
         }
     }
-}
-
-pub(super) fn server_label(ui: &mut Ui, name: &str, size: Vec2, selected: bool) {
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), name));
-    catalog_name(ui, name, rect, selected, 1);
 }

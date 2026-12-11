@@ -105,7 +105,7 @@ fn replace(
                     server.name.clone_from(name);
                     server.uri.clone_from(uri);
                 }
-                None if selected && connected && !settings.cascade.enabled => {
+                None if connected && !settings.cascade.enabled && settings.uses_server(i) => {
                     return Err("Подписка больше не содержит активный сервер. Выберите другой сервер и обновите подписку.".into());
                 }
                 None => continue,
@@ -142,6 +142,27 @@ mod tests {
             format!("vless://test@{n}.example.com:443?security=tls#{n}"),
         )
     }
+
+    #[test]
+    fn first_subscription_changes_the_vless_route_but_renaming_a_node_does_not() {
+        let url = "https://example.com/feed";
+        let state = Settings {
+            profile: "personal".into(),
+            profiles: vec![crate::settings::Profile {
+                key: "personal".into(),
+                name: "VLESS".into(),
+                json: network::builtin_profile("all-vless.json").unwrap(),
+            }],
+            ..Settings::default()
+        };
+        let first = replace(&state, url, vec![node("a")], true).unwrap();
+        assert_eq!(first.selected, Some(0));
+        assert!(state.server_route_changed(&first).unwrap());
+        let renamed = ("Renamed".into(), node("a").1.replace("#a", "#Renamed"));
+        let refreshed = replace(&first, url, vec![renamed, node("b")], true).unwrap();
+        assert!(!first.server_route_changed(&refreshed).unwrap());
+    }
+
     #[test]
     fn refresh_preserves_selection_and_protects_active_node() {
         let url = "https://feed.example/key";
@@ -153,6 +174,15 @@ mod tests {
         assert_eq!(refreshed.servers.len(), 2);
         assert_eq!(refreshed.servers[0].name, "b");
         assert!(replace(&state, url, vec![node("a")], true).is_err());
+        state.profile = "personal".into();
+        state.profiles.push(crate::settings::Profile {
+            key: state.profile.clone(),
+            name: "Direct".into(),
+            json: network::builtin_profile("direct-zapret.json").unwrap(),
+        });
+        let direct = replace(&state, url, vec![node("a")], true).unwrap();
+        assert_eq!(direct.selected, Some(0));
+        assert!(!state.server_route_changed(&direct).unwrap());
     }
 
     #[test]

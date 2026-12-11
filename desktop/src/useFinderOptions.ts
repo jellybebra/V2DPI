@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
+import { getCurrentWindow } from "@tauri-apps/api/window"
 import { previewFinderOptions } from "./preview"
 import type { Act, FinderOptions } from "./types"
 
@@ -10,7 +11,29 @@ export function useFinderOptions(ready: boolean, active: boolean, preview: boole
   const [saving, setSaving] = useState(false)
   const [delay, setDelay] = useState(0)
   const [loadError, setLoadError] = useState("")
+  const [closing, setClosing] = useState<"flush" | "confirm" | "discard" | null>(null)
+  const [closeError, setCloseError] = useState("")
   const dirty = draft !== saved
+  const saveFailed = !!failed && failed === draft
+
+  // On Windows closing the window terminates the WebView, including any pending saves.
+  useEffect(() => {
+    if (preview || !navigator.platform.startsWith("Win")) return
+    const listener = getCurrentWindow().onCloseRequested(event => {
+      event.preventDefault()
+      setCloseError("")
+      setClosing(current => current ?? "flush")
+    }).catch(error => setCloseError(String(error)))
+    return () => { void listener.then(stop => stop?.()) }
+  }, [preview])
+
+  useEffect(() => {
+    if (closing !== "discard" && !(closing === "flush" && !dirty)) return
+    void getCurrentWindow().destroy().catch(error => {
+      setClosing(null)
+      setCloseError(String(error))
+    })
+  }, [closing, dirty])
 
   useEffect(() => {
     if (!ready || draft || loadError) return
@@ -34,10 +57,15 @@ export function useFinderOptions(ready: boolean, active: boolean, preview: boole
     setSaving(false)
   })
   useEffect(() => {
-    if (!draft || !dirty || saving || locked || failed === draft) return
-    const timer = window.setTimeout(() => { void persist(draft) }, active ? delay : 0)
+    if (!draft || !dirty || saving || closing === "confirm" || closing === "discard") return
+    if (locked || saveFailed) {
+      if (closing) setClosing("confirm")
+      return
+    }
+    // Saving an older draft leaves dirty set, so closing will also flush the newest edit.
+    const timer = window.setTimeout(() => { void persist(draft) }, active && !closing ? delay : 0)
     return () => window.clearTimeout(timer)
-  }, [active, draft, dirty, saving, locked, failed, delay])
+  }, [active, draft, dirty, saving, locked, saveFailed, delay, closing])
 
   function field<K extends keyof FinderOptions>(key: K, value: FinderOptions[K]) {
     setDraft(current => current && { ...current, [key]: value })
@@ -46,7 +74,11 @@ export function useFinderOptions(ready: boolean, active: boolean, preview: boole
   }
 
   return {
-    draft, field, dirty, saving, loadError, saveFailed: !!failed && failed === draft,
+    draft, field, dirty, saving, loadError, saveFailed, closeError,
+    closing: !!closing,
+    confirmClose: closing === "confirm",
+    cancelClose: () => setClosing(null),
+    discardAndClose: () => setClosing("discard"),
     flush: () => setDelay(0),
     retry: () => { setLoadError(""); setFailed(null); setDelay(0) },
   }

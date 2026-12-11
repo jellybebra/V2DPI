@@ -243,7 +243,7 @@ final class ManagementDesktop {
                 (identifier($0.key), Int64($0.value.timeIntervalSince1970 * 1000))
             }),
             "selectedServer": selectedServer as Any,
-            "needsVless": model.state.selection.custom?.usesExit("vless") ?? true,
+            "needsVless": model.state.selection.usesVless,
             "selectedProfile": model.state.selectedProfileID as Any,
             "enabled": model.isConnected, "busy": model.busy, "checking": model.probes.isChecking,
             "auto": model.cascade.enabled, "groups": groups, "priority": model.priorityServers.map(\.id), "update": update, "notice": notice as Any,

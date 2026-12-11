@@ -341,8 +341,116 @@ struct LifecycleTests {
         _ = await service.setPort(port)
         let active = await service.setEnabled(true)
         precondition(active.error == nil && active.running)
-        _ = await service.setEnabled(false)
-        print("PASS: new installation selects the direct profile and connects without reading a server")
+        let store = ServerStore(directory: directory)
+        let before = fake.commands
+        let changed = await service.changeServers({ library in
+            for name in ["one", "two"] {
+                try library.put(ProxyServer.fromLink("vless://11111111-1111-4111-8111-111111111111@\(name).example.com:443?security=tls", id: name))
+            }
+            library.cascade = ServerCascade(enabled: true)
+        }, store: store)
+        precondition(changed.error == nil && changed.running && fake.commands == before)
+        await service.shutdown()
+        fake.finish()
+        print("PASS: direct profile starts without a server and stays connected when servers change")
+    }
+
+    static func checkFirstServerWhileConnected() async throws {
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("profiles/all-vless.json")
+        let document = try JSONDecoder().decode(EditableProfileConfiguration.self, from: Data(contentsOf: fixture))
+        let entry = RecommendedProfile(id: "all-vless", document: document)
+        let first = try ProxyServer.fromLink("vless://11111111-1111-4111-8111-111111111111@one.example.com:443?security=tls", id: "one")
+        let outbound = try JSONSerialization.jsonObject(with: first.outbound) as! [String: Any]
+        let expectedSettings = outbound["settings"] as! NSDictionary
+        let second = try ProxyServer.fromLink("vless://11111111-1111-4111-8111-111111111111@two.example.com:443?security=tls", id: "two")
+        for (subscription, reject) in [(false, false), (true, false), (false, true)] {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let store = ServerStore(directory: directory)
+            let port = freePort()
+            var serverless: [Bool] = []
+            let fake = try FakeHelper { command, request, fd in
+                if command == "start" {
+                    let node = request["node"] as! [String: Any]
+                    serverless.append(node["serverless"] as? Bool == true)
+                    if serverless.count == 2 { precondition(node["settings"] as? NSDictionary == expectedSettings) }
+                }
+                let failed = command == "start" && reject && serverless.count == 2
+                FakeHelper.send(fd, running: command == "start" && !failed, ok: !failed, port: Int(port),
+                                policy: command == "policy" ? ["strategy": "general-exp", "entries": []] : nil)
+                return true
+            }
+            let service = ProxyService(settingsURL: directory.appendingPathComponent("settings.json"),
+                                       profile: { try store.read().connectionData() }, checkTunnel: {},
+                                       installHelper: { throw ProxyError("Unexpected install") },
+                                       clientFactory: { try HelperClient(path: fake.path, expectedUID: getuid()) })
+            _ = await service.setPort(port)
+            _ = await service.useRecommended(entry, copying: false)
+            let active = await service.setEnabled(true)
+            precondition(active.error == nil && active.running)
+            let changed = await service.changeServers({ library in
+                if subscription { try library.replaceSubscription("https://example.com/feed", nodes: [first], connected: true) }
+                else { try library.put(first) }
+            }, store: store)
+            precondition(changed.running && changed.enabled)
+            let saved = try store.read()
+            if reject {
+                precondition(changed.error != nil && saved.servers.isEmpty && saved.selectedID == nil)
+            } else {
+                precondition(changed.error == nil && saved.selectedID == first.id)
+                let added = await service.changeServers({ try $0.put(second) }, store: store)
+                precondition(added.running && added.error == nil)
+            }
+            await service.shutdown()
+            fake.finish()
+            precondition(serverless == (reject ? [true, false, true] : [true, false]))
+        }
+        print("PASS: first manual or subscribed server activates immediately, with rollback on rejection")
+    }
+
+    static func checkSettingsRecovery() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("settings.json")
+        func service() -> ProxyService {
+            ProxyService(settingsURL: url, checkTunnel: {},
+                         installHelper: { throw ProxyError("Install failed") },
+                         clientFactory: { throw ProxyError("Client unavailable") })
+        }
+        let personal = ProfileConfiguration(key: "personal", name: "test", fastRetry: true,
+            selection: StrategySelection(), policy: PolicySnapshot(strategy: "", entries: []))
+        let settings = ProxySettings(selectedProfileID: personal.key, configurations: [personal], warpAccepted: true)
+        var raw = try JSONSerialization.jsonObject(with: JSONEncoder().encode(settings)) as! [String: Any]
+        for port in [1, 41001, 65536] {
+            raw["port"] = port
+            try JSONSerialization.data(withJSONObject: raw).write(to: url)
+            let proxy = service()
+            let loaded = await proxy.resume()
+            precondition(loaded.port == ProxySettings().port && loaded.selectedProfileID == personal.key && loaded.fastRetry)
+            let failed = await proxy.setEnabled(true)
+            precondition(failed.error == "Install failed" && !failed.enabled)
+            let saved = try JSONDecoder().decode(ProxySettings.self, from: Data(contentsOf: url))
+            precondition(saved.port == loaded.port && saved.selectedProfileID == personal.key && saved.warpAccepted == true)
+            precondition(saved.configurations?.map(\.key) == [personal.key] && saved.configurations?.first?.fastRetry == true)
+        }
+        let unselected = Data(#"{"port": 49956, "lastEnabled": false}"#.utf8)
+        try unselected.write(to: url)
+        let blocked = await service().setEnabled(true)
+        let unchanged = try Data(contentsOf: url)
+        precondition(blocked.error == "Выберите профиль" && unchanged == unselected)
+
+        for data in [Data(#"{"configurations":["#.utf8), Data(#"{"configurations":"bad","port":49956,"lastEnabled":false}"#.utf8)] {
+            try data.write(to: url)
+            let proxy = service()
+            let loaded = await proxy.resume()
+            let failed = await proxy.setEnabled(true)
+            let edited = await proxy.setPort(freePort())
+            let original = try Data(contentsOf: url)
+            precondition(loaded.error != nil && failed.error != nil && edited.error != nil && original == data)
+        }
+        print("PASS: invalid ports preserve personal settings and failed actions leave unreadable settings intact")
     }
 
     static func checkRecommendedSelection() async throws {
@@ -1039,6 +1147,8 @@ struct LifecycleTests {
         policyClient.disconnect(); policyHelper.finish()
         print("PASS: full policy IPC, large lists, Unicode search and session reuse")
         try await checkFirstConnectionWithoutServer()
+        try await checkFirstServerWhileConnected()
+        try await checkSettingsRecovery()
         try await checkRecommendedSelection()
         try await checkNetworkProfiles()
         try await checkNetworkProfileRollback()

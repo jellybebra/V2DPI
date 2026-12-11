@@ -53,7 +53,7 @@ pub struct Settings {
     pub profiles: Vec<Profile>,
     pub port: u16,
     pub enabled: bool,
-    // Revision of the installed catalog last considered at startup.
+    // Last catalog considered, including updates rejected by the running session.
     pub(crate) catalog_revision: u64,
 }
 
@@ -167,19 +167,22 @@ impl Settings {
         order
     }
 
+    pub fn needs_vless(&self) -> Result<bool, String> {
+        self.current_profile().map_or(Ok(true), |p| {
+            v2dpi_windows_network::uses_exit(&p.json, "vless")
+        })
+    }
+
     pub fn uses_server(&self, index: usize) -> bool {
-        if self.cascade.enabled {
-            return index < self.servers.len();
-        }
-        self.selected == Some(index)
+        index < self.servers.len()
+            && (self.cascade.enabled || self.selected == Some(index))
+            && self.needs_vless().unwrap_or(true)
     }
 
     pub fn route(&self) -> Result<v2dpi_windows_network::ServerRoute, String> {
         use v2dpi_windows_network::ServerRoute;
-        if let Some(p) = self.current_profile() {
-            if !v2dpi_windows_network::uses_exit(&p.json, "vless")? {
-                return Ok(ServerRoute::WithoutServer);
-            }
+        if !self.needs_vless()? {
+            return Ok(ServerRoute::WithoutServer);
         }
         if !self.cascade.enabled {
             return Ok(self
@@ -196,6 +199,31 @@ impl Settings {
         );
         route.parse().map_err(|e| e.to_string())?;
         Ok(route)
+    }
+
+    pub fn server_route_changed(&self, next: &Self) -> Result<bool, String> {
+        use v2dpi_windows_network::{server_identity, ServerRoute};
+        // A valid priority route has at least two nodes. Display order, labels
+        // and equivalent encodings of the same server don't change the route.
+        fn links(route: &ServerRoute) -> &[String] {
+            match route {
+                ServerRoute::WithoutServer => &[],
+                ServerRoute::Single(link) => std::slice::from_ref(link),
+                ServerRoute::Priority(links) => links,
+            }
+        }
+        let current = self.route()?;
+        let proposed = next.route()?;
+        let (before, after) = (links(&current), links(&proposed));
+        if before.len() != after.len() {
+            return Ok(true);
+        }
+        for (old, new) in before.iter().zip(after) {
+            if old != new && server_identity(old)? != server_identity(new)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn load() -> io::Result<Self> {
@@ -283,7 +311,11 @@ impl Settings {
     }
 
     pub fn adopt_installed_catalog(&mut self, catalog: &v2dpi_update::catalog::Catalog) -> bool {
-        if self.catalog_revision >= catalog.revision {
+        // A downloaded catalog can already be on disk before validation or the
+        // worker's reply. Only an application upgrade can migrate a snapshot here.
+        if self.catalog_revision >= catalog.revision
+            || catalog.revision != v2dpi_update::catalog::bundled().revision
+        {
             return false;
         }
         if let Some(entry) = catalog
@@ -621,6 +653,79 @@ mod tests {
             v2dpi_windows_network::ServerRoute::WithoutServer
         ));
     }
+
+    #[test]
+    fn only_changes_to_the_active_server_route_require_a_switch() {
+        let server = |name: &str| Server {
+            name: name.into(),
+            uri: format!("vless://test@{name}.example.com:443?security=tls"),
+            subscription: None,
+            priority: None,
+        };
+        for (profile, uses_server) in [("all-vless.json", true), ("direct-zapret.json", false)] {
+            let empty = Settings {
+                profile: profile.into(),
+                profiles: vec![Profile {
+                    key: profile.into(),
+                    name: profile.into(),
+                    json: v2dpi_windows_network::builtin_profile(profile).unwrap(),
+                }],
+                ..Settings::default()
+            };
+            let mut single = empty.clone();
+            single.servers.push(server("first"));
+            single.selected = Some(0);
+            assert_eq!(single.uses_server(0), uses_server);
+            assert_eq!(empty.server_route_changed(&single).unwrap(), uses_server);
+            let mut more = single.clone();
+            more.servers.insert(0, server("second"));
+            more.selected = Some(1);
+            assert!(!single.server_route_changed(&more).unwrap());
+
+            let mut priority = more.clone();
+            priority.cascade.enabled = true;
+            assert_eq!(priority.uses_server(0), uses_server);
+            assert_eq!(priority.uses_server(1), uses_server);
+            assert_eq!(more.server_route_changed(&priority).unwrap(), uses_server);
+            let mut reordered = priority.clone();
+            reordered.servers[1].priority = Some(0);
+            assert_eq!(
+                priority.server_route_changed(&reordered).unwrap(),
+                uses_server
+            );
+            assert_eq!(
+                reordered.server_route_changed(&single).unwrap(),
+                uses_server
+            );
+        }
+    }
+
+    #[test]
+    fn restart_keeps_the_working_snapshot_after_a_downloaded_update_fails() {
+        let mut catalog = v2dpi_update::catalog::bundled();
+        let entry = &mut catalog.profiles[0];
+        let working = entry.document.to_string();
+        let settings = Settings {
+            enabled: true,
+            profile: entry.key(),
+            profiles: vec![Profile {
+                key: entry.key(),
+                name: entry.name().into(),
+                json: working.clone(),
+            }],
+            catalog_revision: catalog.revision,
+            ..Settings::default()
+        };
+        // The signed file is installed before either validation or a live switch.
+        catalog.revision += 1;
+        entry.document["routing"]["final"] = "unsupported-route".into();
+        let saved = serde_json::to_vec(&settings).unwrap();
+        let mut restored = Settings::from_data(&saved).unwrap();
+        assert!(!restored.adopt_installed_catalog(&catalog));
+        assert_eq!(restored.current_profile().unwrap().json, working);
+        assert!(restored.enabled);
+    }
+
     #[test]
     fn upgrade_resumes_with_the_installed_recommendation_and_keeps_personal_copies() {
         let catalog = v2dpi_update::catalog::bundled();

@@ -38,10 +38,28 @@ impl CustomPolicy {
             "Configuration too large"
         );
         // No caller-selected files, executables, rule-set downloads or privileged engine controls.
-        fn json_fields(v: &Value) -> Result<()> {
-            match v {
+        enum Scope {
+            Dns,
+            DnsServer,
+            Other,
+        }
+        fn json_fields(value: &Value, scope: Scope) -> Result<()> {
+            match value {
                 Value::Object(map) => {
                     for (k, v) in map {
+                        if matches!(scope, Scope::Dns) && k == "servers" {
+                            for server in v.as_array().context("dns.servers must be an array")? {
+                                json_fields(server, Scope::DnsServer)?;
+                            }
+                            continue;
+                        }
+                        if matches!(scope, Scope::DnsServer) && k == "path" {
+                            ensure!(
+                                v2dpi_profile::validation::valid_doh_path(value),
+                                "Недопустимый путь DoH"
+                            );
+                            continue;
+                        }
                         ensure!(
                             !(k.ends_with("_path") && k != "process_path")
                                 && ![
@@ -59,20 +77,20 @@ impl CustomPolicy {
                                 .contains(&k.as_str()),
                             "Unsupported file-backed option: {k}"
                         );
-                        json_fields(v)?;
+                        json_fields(v, Scope::Other)?;
                     }
                 }
                 Value::Array(a) => {
                     for v in a {
-                        json_fields(v)?;
+                        json_fields(v, Scope::Other)?;
                     }
                 }
                 _ => {}
             }
             Ok(())
         }
-        json_fields(&self.routing)?;
-        json_fields(&self.dns)?;
+        json_fields(&self.routing, Scope::Other)?;
+        json_fields(&self.dns, Scope::Dns)?;
         for name in self.lists.keys() {
             ensure!(
                 name.ends_with(".txt")
@@ -289,6 +307,37 @@ mod tests {
         assert!(!v2dpi_profile::dns::uses_local_dns(&custom.dns));
         custom.apply(&mut runtime);
         assert_eq!(runtime["dns"], custom.dns);
+    }
+
+    #[test]
+    fn only_https_dns_servers_can_set_a_request_path() {
+        let mut custom = policy();
+        let server =
+            json!({"type":"https","tag":"remote","server":"192.0.2.1","path":"/custom/dns-query"});
+        custom.dns = json!({"servers":[server], "rules":[], "final":"remote"});
+        custom.validate().unwrap();
+
+        for path in [
+            json!(""),
+            json!("//example.com"),
+            json!("dns-query"),
+            json!(42),
+        ] {
+            let mut invalid = custom.clone();
+            invalid.dns["servers"][0]["path"] = path;
+            assert!(invalid.validate().is_err());
+        }
+        let mut udp = custom.clone();
+        udp.dns["servers"][0]["type"] = json!("udp");
+        assert!(udp.validate().is_err());
+        let mut nested = custom.clone();
+        nested.dns["servers"][0]["tls"] = server.clone();
+        assert!(nested.validate().is_err());
+        let mut rule = custom.clone();
+        rule.dns["rules"] = json!([server]);
+        assert!(rule.validate().is_err());
+        custom.routing["rules"] = json!([server]);
+        assert!(custom.validate().is_err());
     }
 
     #[test]
