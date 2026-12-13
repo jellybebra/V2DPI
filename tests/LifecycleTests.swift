@@ -1027,12 +1027,29 @@ struct LifecycleTests {
         IFS= read -r line && printf '%s' "$line" > snapshot
         echo '{"id":2,"command":"action","payload":{"type":"openNative","page":"finder"}}'
         IFS= read -r line && printf '%s' "$line" > action
+        echo '{"id":3,"command":"action","payload":{"type":"configureProfile","routes":{"ru":"warp","youtube":"vless","discord":"warp","telegram":"ws","meta":"zapret","twitter":"warp","other":"mixedWarp","remaining":"direct"}}}'
+        IFS= read -r line && printf '%s' "$line" > configured
+        echo '{"id":4,"command":"profileDocument","payload":{"id":"recommended:configured"}}'
+        IFS= read -r line && printf '%s' "$line" > exported
         IFS= read -r line && printf '%s' "$line" > navigation
         IFS= read -r line && printf '%s' "$line" > reopen
         """
         try Data(fixture.utf8).write(to: child)
         try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: child.path)
-        let model = ProxyModel(service: ProxyService(settingsURL: root.appendingPathComponent("settings.json")))
+        let settings = root.appendingPathComponent("settings.json")
+        let fake = try FakeHelper { command, _, fd in
+            FakeHelper.send(fd, policy: command == "policy" ? ["strategy": "general-exp", "entries": []] : nil)
+            return true
+        }
+        let service = ProxyService(settingsURL: settings, installHelper: { preconditionFailure("Test must not install a helper") },
+                                   clientFactory: { try HelperClient(path: fake.path, expectedUID: getuid()) })
+        let model = ProxyModel(service: service)
+        let limit = ContinuousClock.now.advanced(by: .seconds(5))
+        while model.busy || model.state.selectedProfileID == nil {
+            if let error = model.catalogError { throw ProxyError(error) }
+            precondition(ContinuousClock.now < limit, "Built-in profile did not load")
+            try await Task.sleep(for: .milliseconds(5))
+        }
         var opened: ManagementPage?
         let window = ManagementDesktop(model: model, finder: FinderModel(), updates: AppUpdates(), executable: child) { opened = $0 }
         defer { window.close() }
@@ -1052,6 +1069,25 @@ struct LifecycleTests {
         precondition(first["id"] as? Int == 1 && snapshot?["servers"] is [Any] && snapshot?["selectedServer"] is NSNull)
         let second = try await response("action")
         precondition(second["id"] as? Int == 2 && opened == .search)
+        precondition((snapshot?["profiles"] as? [Any])?.count == 1)
+        precondition((snapshot?["routes"] as? [String: Any])?["youtube"] as? String == "zapret")
+        precondition(snapshot?["needsVless"] as? Bool == true)
+        let configured = try await response("configured")["result"] as? [String: Any]
+        precondition(configured?["selectedProfile"] as? String == "recommended:configured")
+        precondition((configured?["profiles"] as? [Any])?.count == 1 && configured?["needsVless"] as? Bool == true)
+        precondition((configured?["routes"] as? [String: Any])?["youtube"] as? String == "vless")
+        precondition((configured?["routes"] as? [String: Any])?["other"] as? String == "mixedWarp")
+        precondition((configured?["routes"] as? [String: Any])?["ai"] == nil)
+        let exported = try await response("exported")["result"] as? String
+        let portable = try EditableProfileConfiguration.parse(exported ?? "")
+        let restored = await ProxyService(settingsURL: settings).state()
+        let saved = restored.configurations.first { $0.key == restored.selectedProfileID }!
+        precondition(saved.routes?.ru == "warp" && saved.routes?.scope == nil)
+        precondition(saved.routes?.remaining == "direct" && saved.routes?.youtube == "vless" && saved.routes?.discord == "warp")
+        let reloaded = try RecommendedCatalog.load(directory: root, key: saved.key, routes: saved.routes, applyingUpdate: false)
+        precondition(reloaded.profiles.first?.document == portable && reloaded.update(for: saved) == nil)
+        let copy = await service.useRecommended(reloaded.profiles[0], copying: true)
+        precondition(copy.configurations.last?.routes == nil && copy.selectedProfileID == saved.key)
         try window.show(.profiles)
         let event = try await response("navigation")
         precondition(event["event"] as? String == "navigate" && event["page"] as? String == "profiles")
@@ -1059,7 +1095,8 @@ struct LifecycleTests {
         let reopened = try await response("reopen")
         precondition(reopened["event"] as? String == "show")
         await withCheckedContinuation { done in model.shutdown { done.resume() } }
-        print("PASS: native tray launches one management process, returns live state and routes navigation")
+        fake.finish()
+        print("PASS: native bridge configures, exports, restores and copies one built-in profile and routes navigation")
     }
 
     static func checkPackagedUpdate(app: URL, compact: URL, full: URL) throws {

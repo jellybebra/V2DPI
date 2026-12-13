@@ -146,7 +146,7 @@ final class ManagementDesktop {
             return try EditableProfileConfiguration(created).text()
         }
         if let item = model.catalog.profiles.first(where: { $0.key == id }) {
-            return try item.document.text()
+            return try model.documentForSharing(item).text()
         }
         guard let item = model.state.configurations.first(where: { $0.key == id })
             else { throw ProxyError("Профиль не найден") }
@@ -212,10 +212,11 @@ final class ManagementDesktop {
             return row
         }
         let profiles: [[String: Any]] = model.catalog.profiles.map {
-            ["id": $0.key, "name": $0.document.name, "detail": "Из каталога", "recommended": true]
+            ["id": $0.key, "name": "Встроенный профиль", "recommended": true]
         } + model.personalConfigurations.map {
             ["id": $0.key, "name": $0.name, "detail": "Свой профиль", "recommended": false]
         }
+        let routes = model.catalog.profiles.first?.routes.flatMap { try? JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }
         let knownServers = finder.report.servers.isEmpty ? [] : Set(model.servers.compactMap(\.identity))
         let finderRows: [[String: Any]] = finder.report.servers.map { server in
             let identity = (try? ProxyServer.fromLink(server.uri))?.identity
@@ -235,7 +236,7 @@ final class ManagementDesktop {
             "showInDock": AppearanceSettings.shared.showInDock,
             "connectionReport": true,
             "port": model.state.port, "autostart": loginStatus == .enabled || loginStatus == .requiresApproval,
-            "servers": servers, "profiles": profiles, "finder": finderState,
+            "servers": servers, "profiles": profiles, "routes": routes as Any, "finder": finderState,
             "catalogUpdate": ["available": model.catalogUpdateAvailable, "busy": model.catalogChecking,
                               "error": model.catalogError as Any],
             "refreshingGroup": model.refreshingSubscription.map(identifier) as Any,
@@ -373,6 +374,9 @@ final class ManagementDesktop {
                 } else if await model.createConfiguration(copying: id) == nil {
                     throw ProxyError(model.state.error ?? "Не удалось создать копию профиля")
                 }
+            case "configureProfile":
+                guard let object = action["routes"] as? [String: Any] else { throw ProxyError("Нет настроек маршрутизации") }
+                try await model.configureProfile(JSONDecoder().decode(ProfileRoutes.self, from: JSONSerialization.data(withJSONObject: object)))
             case "selectProfile":
                 let id = try string("id")
                 if let profile = model.catalog.profiles.first(where: { $0.key == id }) { model.useRecommended(profile) }

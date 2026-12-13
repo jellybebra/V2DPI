@@ -373,7 +373,7 @@ pub(super) fn catalog_update_row(ui: &mut Ui) -> Response {
     };
     let button = Button::new((
         Icon::Download.text(16.).color(link),
-        RichText::new("Доступно обновление профилей").size(12.),
+        RichText::new("Доступно обновление правил").size(12.),
     ))
     .right_text(strong("Обновить", 12.).color(link))
     .min_size(vec2(ui.available_width(), 36.))
@@ -381,11 +381,7 @@ pub(super) fn catalog_update_row(ui: &mut Ui) -> Response {
     .corner_radius(0);
     let response = ui.add(button);
     response.widget_info(|| {
-        WidgetInfo::labeled(
-            WidgetType::Button,
-            ui.is_enabled(),
-            "Обновить рекомендуемые профили",
-        )
+        WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "Обновить правила")
     });
     response.on_hover_cursor(CursorIcon::PointingHand)
 }

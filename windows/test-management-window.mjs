@@ -25,9 +25,10 @@ async function run(scale) {
       { id: 'two', name: '🇩🇪 Запасной сервер DE', address: '192.0.2.18:443' },
     ],
     profiles: [
-      { id: 'recommended', name: 'Рекомендуемый профиль', recommended: true },
+      { id: 'recommended', name: 'Встроенный профиль', recommended: true },
       { id: 'home', name: 'Тестовый профиль', recommended: false },
     ],
+    routes: { youtube: 'zapret', discord: 'zapret', telegram: 'ws', meta: 'zapret', twitter: 'zapret', other: 'zapret', ru: 'direct', remaining: 'direct' },
     catalogUpdate: { available: false, busy: false },
     selectedServer: 'one', selectedProfile: 'home', enabled: false, busy: false,
     checking: false, auto: false, priority: ['one', 'two'], port: 49956, autostart: false,
@@ -96,6 +97,8 @@ async function run(scale) {
       appInstalls++;
       Object.assign(state.update, { busy: true, phase: 'download', received: 37, total: 100 });
     }
+    if (command === 'action' && payload.type === 'selectProfile') state.selectedProfile = payload.id;
+    if (command === 'action' && payload.type === 'configureProfile') state.routes = payload.routes;
     if (command === 'action' && payload.type === 'selectServer') state.selectedServer = payload.id;
     if (command === 'action' && payload.type === 'saveFinderOptions') {
       if (holdFinderSaves) {
@@ -180,17 +183,43 @@ async function run(scale) {
       const right = await panel.boundingBox();
       assert.ok(left && right && right.x >= left.x + left.width - 1, 'Connection panel belongs to the right of the tabs');
       if (route === 'profiles') {
-        const update = page.getByRole('button', { name: 'Обновить рекомендуемые профили', exact: true });
+        const update = page.getByRole('button', { name: 'Обновить правила', exact: true });
         await update.waitFor();
-        const heading = await page.getByRole('heading', { name: 'Рекомендуемые', exact: true }).boundingBox();
+        const heading = await page.getByRole('heading', { name: 'Встроенный профиль', exact: true }).boundingBox();
         const row = await update.boundingBox();
-        const profile = await page.getByRole('button', { name: 'Выбрать Рекомендуемый профиль' }).boundingBox();
+        assert.equal(await page.getByRole('combobox', { name: 'Режим' }).count(), 0);
+        const profile = await page.getByRole('radiogroup', { name: 'YouTube' }).boundingBox();
         assert.ok(heading && row && profile && heading.y + heading.height <= row.y
           && row.y + row.height <= profile.y, 'The update row belongs above the recommended profiles');
         assert.ok(await update.getByText('Обновить', { exact: true }).isVisible());
-        await update.getByText('Доступно обновление профилей').click();
+        await update.getByText('Доступно обновление правил').click();
         await update.waitFor({ state: 'hidden' });
         assert.equal(catalogChecks, 1);
+        const youtube = page.getByRole('radiogroup', { name: 'YouTube' }).getByRole('radio', { name: 'VLESS' });
+        assert.ok(await youtube.isDisabled(), 'Personal profile stays independent');
+        await page.getByRole('button', { name: 'Выбрать', exact: true }).click();
+        await youtube.click();
+        assert.equal(await page.getByRole('switch', { name: /ChatGPT/ }).count(), 0);
+        const foreign = page.locator('.route-row').filter({ hasText: 'Ресурсы, требующие зарубежный IP' });
+        assert.ok(await foreign.getByText('VLESS', { exact: true }).isVisible());
+        assert.ok(await foreign.getByText(/ChatGPT, Claude, Gemini, Notion/).isVisible());
+        await page.getByRole('radiogroup', { name: 'Discord' }).getByRole('radio', { name: 'WARP' }).click();
+        const rest = page.getByRole('radiogroup', { name: 'Остальной трафик' });
+        const other = page.getByRole('combobox', { name: 'Ресурсы, заблокированные РКН', exact: true });
+        await other.click();
+        await page.getByRole('option', { name: 'zapret + WARP', exact: true }).click();
+        const ru = page.getByRole('radiogroup', { name: 'Трафик РФ' });
+        assert.ok((await other.boundingBox()).y < (await ru.boundingBox()).y);
+        assert.ok((await ru.boundingBox()).y < (await rest.boundingBox()).y);
+        assert.equal(await page.locator('.profile-routes > :last-child').getByRole('radiogroup', { name: 'Остальной трафик' }).count(), 1);
+        assert.ok(await rest.getByRole('radio', { name: 'Напрямую' }).isChecked());
+        assert.equal(await page.getByRole('radio', { name: 'Напрямую' }).count(), 2);
+        assert.ok(await ru.getByRole('radio', { name: 'Напрямую' }).isChecked());
+        await ru.getByRole('radio', { name: 'WARP' }).click();
+        assert.ok(await rest.getByRole('radio', { name: 'Напрямую' }).isChecked());
+        await page.getByRole('radiogroup', { name: 'Instagram', exact: true }).getByRole('radio', { name: 'WARP' }).click();
+        assert.deepEqual(state.routes, { youtube: 'vless', discord: 'warp', telegram: 'ws', meta: 'warp', twitter: 'zapret', other: 'mixedWarp', ru: 'warp', remaining: 'direct' });
+        assert.equal(await page.getByRole('button', { name: 'Действия со встроенным профилем' }).count(), 1);
         await nav.getByRole('tab', { name: 'Серверы' }).click();
         await nav.getByRole('tab', { name: 'Профили' }).click();
         const deadline = Date.now() + 5000;

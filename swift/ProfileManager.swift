@@ -102,6 +102,66 @@ struct PolicyEntry: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+private struct NativeRoutes: View {
+    @ObservedObject var model: ProxyModel
+    let routes: ProfileRoutes
+
+    private func binding<T>(_ field: WritableKeyPath<ProfileRoutes, T>) -> Binding<T> {
+        Binding(get: { routes[keyPath: field] }, set: { value in
+            var next = routes
+            next[keyPath: field] = value
+            Task {
+                do { try await model.configureProfile(next) }
+                catch { model.notice = error.localizedDescription }
+            }
+        })
+    }
+
+    private var canVless: Bool { model.cascade.enabled || model.selectedServer != nil }
+
+    private func service(_ label: String, _ field: WritableKeyPath<ProfileRoutes, String>,
+                         local: String = "zapret", tag: String = "zapret") -> some View {
+        Picker(label, selection: binding(field)) {
+            Text(local).tag(tag)
+            Text("WARP").tag("warp")
+            Text("VLESS").tag("vless").disabled(!canVless)
+        }.pickerStyle(.segmented)
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if !canVless { Text("Для VLESS добавьте или выберите сервер.").font(.caption) }
+            service("YouTube", \.youtube)
+            service("Discord", \.discord)
+            service("Telegram", \.telegram, local: "WebSocket", tag: "ws")
+            service("Instagram", \.meta)
+            service("X (Twitter)", \.twitter)
+            Picker("Ресурсы, заблокированные РКН", selection: binding(\.other)) {
+                Text("zapret").tag("zapret")
+                Text("zapret + WARP").tag("mixedWarp")
+                Text("WARP").tag("warp")
+                Text("zapret + VLESS").tag("mixed").disabled(!canVless)
+                Text("VLESS").tag("vless").disabled(!canVless)
+            }
+            HStack {
+                VStack(alignment: .leading) {
+                    Text("Ресурсы, требующие зарубежный IP")
+                    Text("ChatGPT, Claude, Gemini, Notion и другие").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(canVless ? "VLESS" : "Нужен зарубежный сервер")
+                    .help("Для этих сайтов нужен сервер с IP за пределами РФ")
+            }
+            Picker("Трафик РФ", selection: binding(\.ru)) {
+                Text("Напрямую").tag("direct" as String?)
+                Text("WARP").tag("warp" as String?)
+                Text("VLESS").tag("vless" as String?).disabled(!canVless)
+            }.pickerStyle(.segmented)
+            service("Остальной трафик", \.remaining, local: "Напрямую", tag: "direct")
+        }.padding(10)
+    }
+}
+
 struct ProfileManager: View {
     @ObservedObject var model: ProxyModel
     @Binding var importing: NativeProfileImport?
@@ -117,14 +177,13 @@ struct ProfileManager: View {
                 Button("Добавить", systemImage: "plus") { importing = NativeProfileImport() }.disabled(model.busy)
             }
             List {
-                Text("Рекомендуемые").font(.headline).catalogRow()
                 if model.catalogUpdateAvailable {
                     Button {
                         Task { await model.applyCatalogUpdate() }
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "arrow.down.to.line").foregroundStyle(Color(nsColor: .linkColor))
-                            Text("Доступно обновление профилей")
+                            Text("Доступно обновление правил")
                             Spacer(minLength: 8)
                             Text("Обновить").fontWeight(.semibold).foregroundStyle(Color(nsColor: .linkColor))
                         }
@@ -132,7 +191,7 @@ struct ProfileManager: View {
                         .frame(maxWidth: .infinity, minHeight: 36)
                         .background(Color(nsColor: .linkColor).opacity(0.08)).contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain).accessibilityLabel("Обновить рекомендуемые профили")
+                    .buttonStyle(.plain).accessibilityLabel("Обновить правила")
                     .disabled(model.busy || model.catalogChecking).catalogRow()
                 }
                 if let error = model.catalogError {
@@ -140,14 +199,18 @@ struct ProfileManager: View {
                 }
                 ForEach(model.catalog.profiles) { entry in
                     let selected = entry.key == model.state.selectedProfileID
-                    ManagementRow(name: entry.document.name, selected: selected, select: selected ? nil : { model.useRecommended(entry) }) {
+                    ManagementRow(name: "Встроенный профиль", selected: selected, select: selected ? nil : { model.useRecommended(entry) }) {
                         Menu {
-                            Button("Экспортировать файл…") { export { entry.document } }
+                            Button("Экспортировать файл…") { export { try model.documentForSharing(entry) } }
                             Button("Создать копию") { model.useRecommended(entry, copying: true) }
                         } label: { Image(systemName: "ellipsis").frame(width: 24, height: 24) }
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .accessibilityLabel("Действия с профилем " + entry.document.name)
+                        .accessibilityLabel("Действия со встроенным профилем")
                     }.catalogRow().disabled(model.busy)
+                    if let routes = entry.routes {
+                        NativeRoutes(model: model, routes: routes)
+                            .catalogRow().disabled(model.busy || !selected)
+                    }
                 }
                 if !model.personalConfigurations.isEmpty {
                     Text("Мои профили").font(.headline).catalogRow()
@@ -278,7 +341,7 @@ private struct ProfileFileSheet: View {
                 .font(.title2.weight(.semibold))
             if let document = request.document {
                 let name = request.target?.name ?? ProfileConfiguration.availableName(document.name,
-                    among: model.catalog.profiles.map(\.document.name) + model.personalConfigurations.map(\.name))
+                    among: ["Встроенный профиль"] + model.personalConfigurations.map(\.name))
                 Text(document.name).fontWeight(.medium)
                 if name != document.name { Text("Будет сохранён как «" + name + "».").foregroundStyle(.secondary) }
                 if let target = request.target, model.isConnected, target.key == model.state.selectedProfileID {

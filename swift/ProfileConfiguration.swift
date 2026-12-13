@@ -8,11 +8,13 @@ struct ProfileConfiguration: Codable, Identifiable, Sendable {
     // Exact generated routing, DNS, DPI arguments and list contents. Startup
     // verifies it against the installed engine; updates cannot silently change it.
     var policy: PolicySnapshot
+    var routes: ProfileRoutes?
     var id: String { key }
 
     func copied(to key: String, name: String) -> Self {
         var copy = self
         copy.key = key; copy.name = name
+        copy.routes = nil
         copy.selection.networkProfiles = selection.networkProfiles?.map {
             var p = $0; p.key = key; p.name = name; return p
         }
@@ -135,9 +137,22 @@ struct EditableProfileConfiguration: Codable, Equatable, Sendable {
     }
 }
 
+struct ProfileRoutes: Codable, Equatable, Sendable {
+    var scope: String? // Forward older mode selections to the catalog for migration.
+    var ru: String?
+    var youtube: String
+    var discord: String
+    var telegram: String
+    var meta: String
+    var twitter: String
+    var other: String
+    var remaining: String
+}
+
 struct RecommendedProfile: Decodable, Identifiable, Sendable {
     let id: String
     let document: EditableProfileConfiguration
+    var routes: ProfileRoutes?
     var key: String { "recommended:" + id }
 
     func matches(_ saved: ProfileConfiguration?) -> Bool {
@@ -159,18 +174,27 @@ struct RecommendedCatalog: Decodable, Sendable {
         return entry
     }
 
-    static func load(directory: URL, applyingUpdate: Bool = false) throws -> Self {
-        try run(applyingUpdate ? "catalog-apply" : "catalog", directory: directory)
+    static func load(directory: URL, key: String, routes: ProfileRoutes?, applyingUpdate: Bool) throws -> Self {
+        struct BuiltIn: Decodable {
+            let revision: UInt64
+            var entry: RecommendedProfile
+            let routes: ProfileRoutes
+        }
+        let selection = try routes.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) } ?? key
+        var built: BuiltIn = try run(applyingUpdate ? "catalog-configure-apply" : "catalog-configure",
+                                     directory: directory, arguments: [selection])
+        built.entry.routes = built.routes
+        return Self(revision: built.revision, profiles: [built.entry])
     }
 
     static func checkForUpdate(directory: URL) throws -> Bool {
         try run("catalog-check", directory: directory)
     }
 
-    private static func run<T: Decodable>(_ command: String, directory: URL) throws -> T {
+    private static func run<T: Decodable>(_ command: String, directory: URL, arguments: [String] = []) throws -> T {
         let process = Process(), output = Pipe(), errors = Pipe()
-        process.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/v2dpi-update")
-        process.arguments = [command, directory.path]
+        process.executableURL = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("v2dpi-update")
+        process.arguments = [command, directory.path] + arguments
         process.standardOutput = output
         process.standardError = errors
         try process.run()

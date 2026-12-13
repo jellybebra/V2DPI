@@ -96,11 +96,7 @@ impl History {
                 "ручной"
             }
         );
-        let profile = model
-            .catalog
-            .profiles
-            .iter()
-            .find(|p| p.key() == settings.profile);
+        let profile = Some(&model.built_in.entry).filter(|p| p.key() == settings.profile);
         let _ = writeln!(
             text,
             "Профиль: {}",

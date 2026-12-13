@@ -15,3 +15,6 @@ tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_ApplicationInstallationAndServicing", "Win32_System_SystemInformation"] }
+
+[dev-dependencies]
+v2dpi-profile = { path = "../v2dpi-profile" }

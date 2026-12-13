@@ -47,6 +47,9 @@ enum Action {
         name: String,
         value: String,
     },
+    ConfigureProfile {
+        routes: v2dpi_update::routes::Routes,
+    },
     SelectProfile {
         id: String,
     },
@@ -329,8 +332,10 @@ impl Desktop {
         if id.is_empty() {
             return self.model.new_profile().map(|(_, json)| json);
         }
-        if let Some(entry) = self.model.catalog.profiles.iter().find(|e| e.key() == id) {
-            return serde_json::to_string_pretty(&entry.document).map_err(|e| e.to_string());
+        let entry = &self.model.built_in.entry;
+        if entry.key() == id {
+            return serde_json::to_string_pretty(&self.model.built_in_document()?)
+                .map_err(|e| e.to_string());
         }
         self.model.profile_json(id)
     }
@@ -392,7 +397,7 @@ impl Desktop {
             "selectedServer": selected.and_then(|i| servers.get(i)).map(|s| &s["id"]),
             "needsVless": settings.current_profile().is_some() && settings.needs_vless().unwrap_or(true),
             "selectedProfile": (!settings.profile.is_empty()).then_some(&settings.profile),
-            "servers": servers, "profiles": profiles,
+            "servers": servers, "profiles": profiles, "routes": self.model.built_in.routes,
             "catalogUpdate": {"available": self.model.catalog_update_available(),
                               "busy": self.model.checking_catalog(), "error": self.model.catalog_error},
             "refreshingGroup": self.model.refreshing_subscription().map(server_id),
@@ -514,6 +519,7 @@ impl Desktop {
             SaveFinderOptions { options } => self.finder.save_options(&mut self.model, options)?,
             Check => self.model.check_servers(|_| true),
             SelectServer { id } => self.model.choose_server(self.server_index(&id)?, hwnd),
+            ConfigureProfile { routes } => self.model.configure_profile(routes)?,
             SelectProfile { id } => {
                 if !self
                     .model

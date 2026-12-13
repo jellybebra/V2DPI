@@ -202,7 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         command(model.isConnected ? "Выключить прокси" : "Включить прокси",
                 #selector(toggleProxy), in: menu, enabled: !model.busy)
         menu.addItem(.separator())
-        let profiles = model.catalog.profiles.map { ($0.key, $0.document.name) }
+        let profiles = model.catalog.profiles.map { ($0.key, "Встроенный профиль") }
             + model.personalConfigurations.map { ($0.key, $0.name) }
         let profileName = profiles.first { $0.0 == model.state.selectedProfileID }?.1 ?? "Выбрать профиль"
         let profileMenu = submenu("Профиль: " + profileName, enabled: !model.busy && !profiles.isEmpty)
@@ -356,7 +356,8 @@ private struct ProfileMenu: View {
     @ObservedObject var model: ProxyModel
 
     var body: some View {
-        let name = model.state.configurations.first { $0.key == model.state.selectedProfileID }?.name ?? "Выбрать профиль"
+        let name = model.state.selectedProfileID?.hasPrefix("recommended:") == true ? "Встроенный профиль" :
+            model.personalConfigurations.first { $0.key == model.state.selectedProfileID }?.name ?? "Выбрать профиль"
         SelectionMenu(title: "Профиль", name: name, switching: model.operation == .switchingProfile) {
             Picker("Профиль", selection: Binding(get: { model.state.selectedProfileID },
                 set: { key in
@@ -365,7 +366,7 @@ private struct ProfileMenu: View {
                     else { model.selectConfiguration(key) }
                 })) {
                 if model.state.selectedProfileID == nil { Text("Выбрать профиль").tag(String?.none) }
-                ForEach(model.catalog.profiles) { Text($0.document.name).tag(Optional($0.key)) }
+                ForEach(model.catalog.profiles) { Text("Встроенный профиль").tag(Optional($0.key)) }
                 ForEach(model.personalConfigurations) { Text($0.name).tag(Optional($0.key)) }
             }.pickerStyle(.inline).labelsHidden()
         }.disabled(model.working).allowsHitTesting(!model.busy)

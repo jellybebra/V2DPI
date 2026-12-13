@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import {
   Bot,
+  CircleCheck,
   ClipboardCopy,
   Copy,
   Download,
@@ -12,6 +13,7 @@ import {
   Trash2,
 } from "lucide-react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
+import { ProfileRoutes } from "./ProfileRoutes"
 import { SortableList } from "./SortableList"
 import { getPreviewProfileDocument } from "./preview"
 import { copyText, saveTextFile } from "./profileFiles"
@@ -44,8 +46,14 @@ export function Profiles({
   error,
   clearError,
   onImport,
-}: ScreenProps & { error: string; clearError: () => void; onImport: (target?: Profile) => void }) {
-  const [shareStatus, setShareStatus] = useState("")
+  addServer,
+}: ScreenProps & {
+  error: string
+  clearError: () => void
+  onImport: (target?: Profile) => void
+  addServer: () => void
+}) {
+  const [shareStatus, setShareStatus] = useState<{ id: string; message: string } | null>(null)
   const [form, setForm] = useState<{ item: Profile; remove: boolean } | null>(null)
   const [name, setName] = useState("")
   const [checkError, setCheckError] = useState("")
@@ -67,27 +75,102 @@ export function Profiles({
     }
   }, [preview])
   async function share(item: Profile, mode: "agent" | "copy" | "export") {
-    setShareStatus("")
+    setShareStatus(null)
+    const report = (message: string) => setShareStatus({ id: item.id, message })
     try {
       const json = preview
         ? (item.document ?? getPreviewProfileDocument(item.name))
         : await invoke<string>("profile_document", { id: item.id })
       if (mode === "agent") {
         await invoke("prepare_profile_for_agent", { json })
-        setShareStatus("Скопировано. Вставьте сообщение в чат с агентом и укажите проблемный сайт.")
+        report("Скопировано. Вставьте сообщение в чат с агентом и укажите проблемный сайт.")
       } else if (mode === "copy") {
         await copyText(json)
-        setShareStatus("JSON профиля скопирован")
+        report("JSON профиля скопирован")
       } else {
         await saveTextFile(json, item.name, "profile")
       }
     } catch (e) {
-      setShareStatus(e instanceof Error ? e.message : String(e))
+      report(e instanceof Error ? e.message : String(e))
     }
   }
+  useEffect(() => {
+    if (!shareStatus) return
+    const timeout = setTimeout(() => setShareStatus(null), 6500)
+    return () => clearTimeout(timeout)
+  }, [shareStatus])
   const close = () => {
     clearError()
     setForm(null)
+  }
+  const builtIn = s.profiles.find((p) => p.recommended)
+  const selected = !!builtIn && builtIn.id === s.selectedProfile
+  const personal = s.profiles.filter((p) => !p.recommended)
+  function menu(item: Profile) {
+    return (
+      <ItemActions>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Tool
+              label={
+                item.recommended
+                  ? "Действия со встроенным профилем"
+                  : "Действия с профилем " + item.name
+              }
+              disabled={locked}
+            >
+              <Ellipsis />
+            </Tool>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {isTauri() && (
+              <DropdownMenuItem onSelect={() => void share(item, "agent")}>
+                <Bot /> Передать агенту
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem onSelect={() => void share(item, "export")}>
+              <Download /> Экспортировать файл…
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void share(item, "copy")}>
+              <ClipboardCopy /> Скопировать JSON
+            </DropdownMenuItem>
+            {!item.recommended && (
+              <DropdownMenuItem onSelect={() => onImport(item)}>
+                <FileInput /> Заменить из файла…
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem onSelect={() => act({ type: "copyProfile", id: item.id })}>
+              <Copy />
+              Создать копию
+            </DropdownMenuItem>
+            {!item.recommended && (
+              <>
+                <DropdownMenuItem
+                  onSelect={() => {
+                    clearError()
+                    setName(item.name)
+                    setForm({ item, remove: false })
+                  }}
+                >
+                  <Pencil />
+                  Переименовать…
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={s.selectedProfile === item.id}
+                  onSelect={() => {
+                    clearError()
+                    setForm({ item, remove: true })
+                  }}
+                >
+                  <Trash2 />
+                  Удалить…
+                </DropdownMenuItem>
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </ItemActions>
+    )
   }
   return (
     <>
@@ -103,109 +186,98 @@ export function Profiles({
           <Plus />
         </Tool>
       </header>
-      {[true, false].map((rec) => {
-        const items = s.profiles.filter((p) => !!p.recommended === rec)
-        if (!rec && !items.length) return null
-        return (
-          <CatalogSection key={String(rec)} title={rec ? "Рекомендуемые" : "Мои профили"}>
-            {rec && s.catalogUpdate?.available && (
-              <button
-                type="button"
-                className="catalog-update-row"
-                aria-label="Обновить рекомендуемые профили"
-                disabled={locked || s.catalogUpdate.busy}
-                onClick={() => act({ type: "refreshProfiles" })}
-              >
-                <Download aria-hidden="true" />
-                <span className="text-foreground">Доступно обновление профилей</span>
-                <span className="catalog-update-action">Обновить</span>
+      <CatalogSection
+        title="Встроенный профиль"
+        actions={
+          builtIn && (
+            <>
+              {selected ? (
+                <span className="profile-selected">
+                  <CircleCheck aria-hidden="true" />
+                  Выбран
+                </span>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={locked}
+                  onClick={() => act({ type: "selectProfile", id: builtIn.id })}
+                >
+                  Выбрать
+                </Button>
+              )}
+              {menu(builtIn)}
+            </>
+          )
+        }
+      >
+        {shareStatus && shareStatus.id === builtIn?.id && (
+          <p role="status" className="fine px-4">
+            {shareStatus.message}
+          </p>
+        )}
+        {s.catalogUpdate?.available && (
+          <button
+            type="button"
+            className="catalog-update-row"
+            aria-label="Обновить правила"
+            disabled={locked || s.catalogUpdate.busy}
+            onClick={() => act({ type: "refreshProfiles" })}
+          >
+            <Download aria-hidden="true" />
+            <span className="text-foreground">Доступно обновление правил</span>
+            <span className="catalog-update-action">Обновить</span>
+          </button>
+        )}
+        {(checkError || s.catalogUpdate?.error) && (
+          <FieldError className="px-4 py-2">{checkError || s.catalogUpdate?.error}</FieldError>
+        )}
+        {selected && !s.selectedServer && !s.auto && (
+          <p className="fine px-4" role="status">
+            {s.needsVless ? "Маршруты VLESS недоступны." : "Для VLESS нужен сервер."}{" "}
+            {s.servers.length ? (
+              "Выберите сервер."
+            ) : (
+              <button className="underline" onClick={addServer} disabled={locked}>
+                Добавить сервер
               </button>
             )}
-            {rec && (checkError || s.catalogUpdate?.error) && (
-              <FieldError className="px-4 py-2">{checkError || s.catalogUpdate?.error}</FieldError>
+          </p>
+        )}
+        {s.routes && (
+          <ProfileRoutes
+            routes={s.routes}
+            act={act}
+            canVless={s.auto || !!s.selectedServer}
+            disabled={locked || !selected}
+          />
+        )}
+      </CatalogSection>
+      {personal.length > 0 && (
+        <CatalogSection title="Мои профили">
+          <SortableList
+            items={personal}
+            label="Мои профили"
+            onReorder={locked ? undefined : (ids) => void act({ type: "reorderProfiles", ids })}
+          >
+            {(item) => (
+              <>
+                <RowName
+                  name={item.name}
+                  icon={<FileSliders />}
+                  selected={s.selectedProfile === item.id}
+                  disabled={locked}
+                  select={() => act({ type: "selectProfile", id: item.id })}
+                />
+                {menu(item)}
+              </>
             )}
-            <SortableList
-              items={items}
-              label={rec ? "Рекомендуемые" : "Мои профили"}
-              onReorder={
-                rec || locked ? undefined : (ids) => void act({ type: "reorderProfiles", ids })
-              }
-            >
-              {(item) => (
-                <>
-                  <RowName
-                    name={item.name}
-                    icon={<FileSliders />}
-                    selected={s.selectedProfile === item.id}
-                    disabled={locked}
-                    select={() => act({ type: "selectProfile", id: item.id })}
-                  />
-                  <ItemActions>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Tool label={"Действия с профилем " + item.name} disabled={locked}>
-                          <Ellipsis />
-                        </Tool>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        {isTauri() && (
-                          <DropdownMenuItem onSelect={() => void share(item, "agent")}>
-                            <Bot /> Передать агенту
-                          </DropdownMenuItem>
-                        )}
-                        <DropdownMenuItem onSelect={() => void share(item, "export")}>
-                          <Download /> Экспортировать файл…
-                        </DropdownMenuItem>
-                        <DropdownMenuItem onSelect={() => void share(item, "copy")}>
-                          <ClipboardCopy /> Скопировать JSON
-                        </DropdownMenuItem>
-                        {!rec && (
-                          <DropdownMenuItem onSelect={() => onImport(item)}>
-                            <FileInput /> Заменить из файла…
-                          </DropdownMenuItem>
-                        )}
-                        <DropdownMenuItem
-                          onSelect={() => act({ type: "copyProfile", id: item.id })}
-                        >
-                          <Copy />
-                          Создать копию
-                        </DropdownMenuItem>
-                        {!rec && (
-                          <>
-                            <DropdownMenuItem
-                              onSelect={() => {
-                                clearError()
-                                setName(item.name)
-                                setForm({ item, remove: false })
-                              }}
-                            >
-                              <Pencil />
-                              Переименовать…
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              disabled={s.selectedProfile === item.id}
-                              onSelect={() => {
-                                clearError()
-                                setForm({ item, remove: true })
-                              }}
-                            >
-                              <Trash2 />
-                              Удалить…
-                            </DropdownMenuItem>
-                          </>
-                        )}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </ItemActions>
-                </>
-              )}
-            </SortableList>
-          </CatalogSection>
-        )
-      })}
-      {shareStatus && (
+          </SortableList>
+        </CatalogSection>
+      )}
+      {shareStatus && shareStatus.id !== builtIn?.id && (
         <p role="status" className="fine">
-          {shareStatus}
+          {shareStatus.message}
         </p>
       )}
       <Dialog

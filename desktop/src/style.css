@@ -224,3 +224,30 @@ body:has([role=dialog]) .page > .error { display: none; }
 .theme-picker span { @apply block rounded-md px-2.5 py-1 text-sm text-muted-foreground; }
 .theme-picker input:checked + span { @apply bg-background font-medium text-foreground shadow-sm; }
 .theme-picker input:focus-visible + span { @apply outline-2 outline-ring; }
+
+.profile-selected { @apply me-2 inline-flex items-center gap-1.5 text-xs font-medium text-foreground; }
+.profile-selected svg { @apply size-4; }
+.profile-routes { @apply divide-y px-4; }
+.route-row { @apply flex min-h-10 items-center justify-between gap-3 py-1 text-sm font-medium; }
+.route-label { @apply flex items-center gap-2.5; }
+.route-label svg { @apply size-4 shrink-0 text-muted-foreground; }
+.route-row [data-slot=select-trigger] { @apply w-56 shrink-0 justify-between; }
+.route-options { @apply grid w-56 shrink-0 grid-cols-[1.4fr_1fr_1fr] items-center rounded-lg bg-muted p-0.5; }
+.route-options button { @apply h-7 cursor-pointer rounded-md px-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-60; }
+.route-options button[data-state=checked] { @apply bg-background text-foreground shadow-sm ring-1 ring-border; }
+@container (max-width: 29rem) {
+  .profile-routes { @apply px-3; }
+  .route-row { @apply gap-2; }
+  .route-label { @apply gap-1.5; }
+  .route-row [data-slot=select-trigger], .route-options { @apply w-[12.5rem]; }
+}
+@container (max-width: 26rem) {
+  .route-row { @apply text-[13px] leading-4; }
+  .route-label svg { @apply hidden; }
+}
+
+@media (max-height: 540px) {
+  .page-profiles { @apply py-2 px-4; }
+  .page-profiles .page-heading { @apply mb-2; }
+  .route-row { @apply min-h-9 py-px; }
+}

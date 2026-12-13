@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::{collections::HashMap, time::SystemTime};
 use std::{env, net::TcpListener, path::PathBuf, sync::mpsc::TryRecvError};
 use v2dpi_update::catalog::{self, Catalog, Entry};
+use v2dpi_update::routes::{BuiltIn, Routes};
 use v2dpi_windows_network as network;
 
 pub enum CatalogRequest {
@@ -25,7 +26,8 @@ enum CatalogReply {
 
 pub struct Model {
     pub settings: Settings,
-    pub catalog: Catalog,
+    catalog: Catalog,
+    pub built_in: BuiltIn,
     pending_catalog: bool,
     pub catalog_error: Option<String>,
     catalog_request: Option<Receiver<Result<CatalogReply, String>>>,
@@ -97,6 +99,7 @@ impl Model {
                 .map_err(|e| format!("Не удалось сохранить настройки. {e}"))?;
         }
         Ok(Self {
+            built_in: settings.built_in(&catalog)?,
             settings,
             catalog,
             pending_catalog: false,
@@ -123,8 +126,14 @@ impl Model {
         })
     }
     fn persist(&mut self, next: Settings) -> Result<(), String> {
+        let changed = (next.routes != self.settings.routes)
+            .then(|| next.built_in(&self.catalog))
+            .transpose()?;
         next.save()
             .map_err(|e| format!("Не удалось сохранить настройки. {e}"))?;
+        if let Some(built) = changed {
+            self.built_in = built;
+        }
         self.settings = next;
         Ok(())
     }
@@ -449,6 +458,15 @@ impl Model {
                     match reply {
                         CatalogReply::Checked(available) => self.pending_catalog = available,
                         CatalogReply::Applied(catalog) => {
+                            self.built_in = match catalog
+                                .built_in(&self.built_in.entry.key(), self.settings.routes)
+                            {
+                                Ok(built) => built,
+                                Err(e) => {
+                                    self.catalog_error = Some(e.to_string());
+                                    return;
+                                }
+                            };
                             self.catalog = catalog;
                             self.pending_catalog = false;
                             self.apply_selected_recommendation();
@@ -683,14 +701,11 @@ impl Model {
     }
 
     pub fn is_recommended(&self, key: &str) -> bool {
-        self.catalog.profiles.iter().any(|entry| entry.key() == key)
+        key.starts_with(catalog::MANAGED_PREFIX)
     }
 
     pub fn profile_choices(&self) -> Vec<(String, String)> {
-        self.catalog
-            .profiles
-            .iter()
-            .map(|e| (e.key(), e.name().to_owned()))
+        std::iter::once((self.built_in.entry.key(), "Встроенный профиль".to_owned()))
             .chain(
                 self.settings
                     .profiles
@@ -712,10 +727,8 @@ impl Model {
     }
 
     fn selected_recommendation_update(&self) -> Option<&Entry> {
-        self.catalog
-            .profiles
-            .iter()
-            .find(|entry| entry.key() == self.settings.profile && !self.uses_latest(entry))
+        let entry = &self.built_in.entry;
+        (entry.key() == self.settings.profile && !self.uses_latest(entry)).then_some(entry)
     }
 
     fn apply_selected_recommendation(&mut self) {
@@ -735,33 +748,49 @@ impl Model {
         }
     }
 
+    pub fn configure_profile(&mut self, routes: Routes) -> Result<(), String> {
+        self.ready()?;
+        let built = self
+            .catalog
+            .built_in("", Some(routes))
+            .map_err(|e| e.to_string())?;
+        let mut next = self.settings.clone();
+        next.routes = Some(built.routes);
+        self.select_built_in(next, &built.entry)
+    }
+
+    fn select_built_in(&mut self, mut next: Settings, entry: &Entry) -> Result<(), String> {
+        let json = entry.document.to_string();
+        network::check_profile(&json, &self.app_dir)?;
+        next.profile = entry.key();
+        next.profiles.retain(|p| p.key != next.profile);
+        next.profiles.push(settings::Profile {
+            key: next.profile.clone(),
+            name: entry.name().into(),
+            json,
+        });
+        self.notice = None;
+        self.apply(next)
+    }
+
     pub fn choose_profile(&mut self, key: &str) {
         if self.ready().is_err() {
             return;
         }
         let mut next = self.settings.clone();
-        if let Some(entry) = self.catalog.profiles.iter().find(|e| e.key() == key) {
-            if self.uses_latest(entry) {
+        let result = if self.is_recommended(key) {
+            if key != self.built_in.entry.key() || self.uses_latest(&self.built_in.entry) {
                 return;
             }
-            let json = entry.document.to_string();
-            if let Err(e) = network::check_profile(&json, &self.app_dir) {
-                self.notice = Some(e);
+            self.select_built_in(next, &self.built_in.entry.clone())
+        } else {
+            if key == self.settings.profile || !next.profiles.iter().any(|p| p.key == key) {
                 return;
             }
-            let snapshot = settings::Profile {
-                key: key.into(),
-                name: entry.name().into(),
-                json,
-            };
-            next.profiles.retain(|p| p.key != key);
-            next.profiles.push(snapshot);
-        } else if key == self.settings.profile || !next.profiles.iter().any(|p| p.key == key) {
-            return;
-        }
-        next.profile = key.into();
-        self.notice = None;
-        let result = self.apply(next);
+            next.profile = key.into();
+            self.notice = None;
+            self.apply(next)
+        };
         self.remember_error(result);
     }
 
@@ -795,16 +824,27 @@ impl Model {
             self.persist(next)
         }
     }
+    // A failed update can leave the working snapshot behind the catalog.
+    pub fn built_in_document(&self) -> Result<serde_json::Value, String> {
+        let entry = &self.built_in.entry;
+        if let Some(active) = self
+            .settings
+            .current_profile()
+            .filter(|p| p.key == entry.key())
+        {
+            return serde_json::from_str(&active.json).map_err(|e| e.to_string());
+        }
+        Ok(entry.document.clone())
+    }
+
     pub fn copy_recommended(&mut self, key: &str) -> Result<(), String> {
         self.ready()?;
-        let entry = self
-            .catalog
-            .profiles
-            .iter()
-            .find(|e| e.key() == key)
-            .ok_or("Профиль не найден")?;
+        let entry = &self.built_in.entry;
+        if entry.key() != key {
+            return Err("Профиль не найден".into());
+        }
         let mut next = self.settings.clone();
-        next.copy_document(entry.document.clone())?;
+        next.copy_document(self.built_in_document()?)?;
         self.persist(next)
     }
     pub fn duplicate_profile(&mut self, key: &str) -> Result<(), String> {

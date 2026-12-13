@@ -8,6 +8,69 @@ use widgets::Icon;
 
 const MAX_JSON: u64 = 2 * 1024 * 1024;
 
+fn profile_routes(ui: &mut Ui, routes: &mut v2dpi_update::routes::Routes, can_vless: bool) {
+    use v2dpi_update::routes::{Other, Service, Telegram, TrafficRoute};
+    if !can_vless {
+        ui.label("Для VLESS добавьте или выберите сервер.");
+    }
+    for (label, service) in [
+        ("YouTube", &mut routes.youtube),
+        ("Discord", &mut routes.discord),
+        ("Instagram", &mut routes.meta),
+        ("X (Twitter)", &mut routes.twitter),
+    ] {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(label);
+            ui.selectable_value(service, Service::Zapret, "zapret");
+            ui.selectable_value(service, Service::Warp, "WARP");
+            ui.add_enabled_ui(can_vless, |ui| {
+                ui.selectable_value(service, Service::Vless, "VLESS");
+            });
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Telegram");
+        ui.selectable_value(&mut routes.telegram, Telegram::Ws, "WebSocket");
+        ui.selectable_value(&mut routes.telegram, Telegram::Warp, "WARP");
+        ui.add_enabled_ui(can_vless, |ui| {
+            ui.selectable_value(&mut routes.telegram, Telegram::Vless, "VLESS");
+        });
+    });
+    ui.label("Ресурсы, заблокированные РКН");
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut routes.other, Other::Zapret, "zapret");
+        ui.selectable_value(&mut routes.other, Other::MixedWarp, "zapret + WARP");
+        ui.selectable_value(&mut routes.other, Other::Warp, "WARP");
+        ui.add_enabled_ui(can_vless, |ui| {
+            ui.selectable_value(&mut routes.other, Other::Mixed, "zapret + VLESS");
+            ui.selectable_value(&mut routes.other, Other::Vless, "VLESS");
+        });
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Ресурсы, требующие зарубежный IP");
+        ui.label(if can_vless {
+            "VLESS"
+        } else {
+            "Нужен зарубежный сервер"
+        })
+        .on_hover_text("Для этих сайтов нужен сервер с IP за пределами РФ");
+    });
+    ui.weak("ChatGPT, Claude, Gemini, Notion и другие");
+    for (label, route) in [
+        ("Трафик РФ", &mut routes.ru),
+        ("Остальной трафик", &mut routes.remaining),
+    ] {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(label);
+            ui.selectable_value(route, TrafficRoute::Direct, "Напрямую");
+            ui.selectable_value(route, TrafficRoute::Warp, "WARP");
+            ui.add_enabled_ui(can_vless, |ui| {
+                ui.selectable_value(route, TrafficRoute::Vless, "VLESS");
+            });
+        });
+    }
+}
+
 impl Desktop {
     pub(super) fn manager_window(&self, parent: &Context) {
         let builder = ViewportBuilder::default()
@@ -400,11 +463,16 @@ impl Desktop {
                 .icon(picker_chevron)
                 .width(ui.available_width())
                 .truncate()
-                .selected_text(
-                    settings
-                        .current_profile()
-                        .map_or("Выбрать профиль", |p| p.name.as_str()),
-                )
+                .selected_text(settings.current_profile().map_or(
+                    "Выбрать профиль",
+                    |p| {
+                        if self.model.is_recommended(&p.key) {
+                            "Встроенный профиль"
+                        } else {
+                            &p.name
+                        }
+                    },
+                ))
                 .show_ui(ui, |ui| {
                     for (id, name) in self.model.profile_choices() {
                         ui.selectable_value(&mut key, id, name);
@@ -520,7 +588,6 @@ impl Desktop {
     }
 
     fn recommended_profiles(&mut self, ui: &mut Ui) {
-        ui.label(strong("Рекомендуемые", 16.));
         if self.model.catalog_update_available()
             && ui
                 .add_enabled(
@@ -539,7 +606,8 @@ impl Desktop {
         ui.add_enabled_ui(!self.model.show_busy(), |ui| {
             lock_during_switch(ui, self.model.busy);
             ui.spacing_mut().item_spacing.y = 0.;
-            for entry in &self.model.catalog.profiles {
+            {
+                let entry = &self.model.built_in.entry;
                 let key = entry.key();
                 let selected = self.model.settings.profile == key;
                 ui.push_id(&key, |ui| {
@@ -555,10 +623,14 @@ impl Desktop {
                                 Popup::menu(&more).show(|ui| {
                                     if ui.button("Экспортировать файл…").clicked()
                                     {
-                                        self.error =
-                                            export_json(entry.name(), &entry.document.to_string())
-                                                .err()
-                                                .map(|e| (Manager::Profiles, e));
+                                        self.error = self
+                                            .model
+                                            .built_in_document()
+                                            .and_then(|doc| {
+                                                export_json(entry.name(), &doc.to_string())
+                                            })
+                                            .err()
+                                            .map(|e| (Manager::Profiles, e));
                                         ui.close();
                                     }
                                     if ui.button("Создать копию").clicked() {
@@ -575,13 +647,13 @@ impl Desktop {
                                         WidgetType::SelectableLabel,
                                         ui.is_enabled(),
                                         selected,
-                                        entry.name(),
+                                        "Встроенный профиль",
                                     )
                                 });
                                 hover(ui, &response);
                                 catalog_tile(ui, rect, Icon::Profiles);
                                 let label = rect.with_min_x(rect.left() + 40.);
-                                catalog_name(ui, entry.name(), label, true, 2);
+                                catalog_name(ui, "Встроенный профиль", label, true, 2);
                                 if response.clicked() && !selected {
                                     choice = Some(key.clone());
                                 }
@@ -597,6 +669,24 @@ impl Desktop {
                 });
             }
         });
+        let mut routes = self.model.built_in.routes;
+        ui.add_enabled_ui(
+            !self.model.busy && self.model.settings.profile == self.model.built_in.entry.key(),
+            |ui| {
+                profile_routes(
+                    ui,
+                    &mut routes,
+                    self.model.settings.cascade.enabled || self.model.settings.selected.is_some(),
+                );
+            },
+        );
+        if routes != self.model.built_in.routes {
+            self.error = self
+                .model
+                .configure_profile(routes)
+                .err()
+                .map(|e| (Manager::Profiles, e));
+        }
         if let Some(key) = choice {
             self.model.choose_profile(&key);
         }

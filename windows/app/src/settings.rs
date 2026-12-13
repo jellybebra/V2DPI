@@ -50,6 +50,7 @@ pub struct Settings {
     pub cascade: Cascade,
     pub finder: v2dpi_finder::Settings,
     pub profile: String,
+    pub routes: Option<v2dpi_update::routes::Routes>,
     pub profiles: Vec<Profile>,
     pub port: u16,
     pub enabled: bool,
@@ -103,6 +104,7 @@ impl Default for Settings {
             cascade: Cascade::default(),
             finder: Default::default(),
             profile: String::new(),
+            routes: None,
             profiles: Vec::new(),
             port: 49956,
             enabled: false,
@@ -231,15 +233,15 @@ impl Settings {
             Ok(data) => data,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let mut fresh = Self::default();
-                let key = "recommended:direct-zapret".to_owned();
-                let json = v2dpi_windows_network::builtin_profile("direct-zapret.json")
-                    .map_err(io::Error::other)?;
+                let catalog = v2dpi_update::catalog::bundled();
+                let entry = fresh.built_in(&catalog).map_err(io::Error::other)?.entry;
+                fresh.profile = entry.key();
                 fresh.profiles.push(Profile {
-                    key: key.clone(),
-                    name: "Напрямую + zapret".into(),
-                    json,
+                    key: entry.key(),
+                    name: entry.name().into(),
+                    json: entry.document.to_string(),
                 });
-                fresh.profile = key;
+                fresh.catalog_revision = catalog.revision;
                 return Ok(fresh);
             }
             Err(e) => return Err(e),
@@ -310,6 +312,25 @@ impl Settings {
         self.profiles.iter().find(|p| p.key == self.profile)
     }
 
+    pub fn built_in(
+        &self,
+        catalog: &v2dpi_update::catalog::Catalog,
+    ) -> Result<v2dpi_update::routes::BuiltIn, String> {
+        let prefix = v2dpi_update::catalog::MANAGED_PREFIX;
+        let key = if self.profile.starts_with(prefix) {
+            &self.profile
+        } else {
+            self.profiles
+                .iter()
+                .rev()
+                .find(|p| p.key.starts_with(prefix))
+                .map_or("", |p| p.key.as_str())
+        };
+        catalog
+            .built_in(key, self.routes)
+            .map_err(|e| e.to_string())
+    }
+
     pub fn adopt_installed_catalog(&mut self, catalog: &v2dpi_update::catalog::Catalog) -> bool {
         // A downloaded catalog can already be on disk before validation or the
         // worker's reply. Only an application upgrade can migrate a snapshot here.
@@ -318,14 +339,20 @@ impl Settings {
         {
             return false;
         }
-        if let Some(entry) = catalog
-            .profiles
-            .iter()
-            .find(|entry| entry.key() == self.profile)
+        if self
+            .profile
+            .starts_with(v2dpi_update::catalog::MANAGED_PREFIX)
         {
-            if let Some(profile) = self.profiles.iter_mut().find(|p| p.key == self.profile) {
-                profile.name = entry.name().to_owned();
-                profile.json = entry.document.to_string();
+            let Ok(built) = self.built_in(catalog) else {
+                return false;
+            };
+            if let Some(profile) = self
+                .profiles
+                .iter_mut()
+                .find(|p| p.key == built.entry.key())
+            {
+                profile.name = built.entry.name().to_owned();
+                profile.json = built.entry.document.to_string();
             }
         }
         self.catalog_revision = catalog.revision;
@@ -381,9 +408,11 @@ impl Settings {
 
     pub(crate) fn unique_name(&self, base: &str, copy: bool) -> String {
         let used = |name: &str| {
-            self.profiles
-                .iter()
-                .any(|p| p.name.to_lowercase() == name.to_lowercase())
+            name.to_lowercase() == "встроенный профиль"
+                || self
+                    .profiles
+                    .iter()
+                    .any(|p| p.name.to_lowercase() == name.to_lowercase())
         };
         if !copy && !used(base) {
             return base.into();
@@ -449,10 +478,13 @@ impl Settings {
         if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
             return Err("Название профиля: от 1 до 100 символов".into());
         }
-        if self
-            .profiles
-            .iter()
-            .any(|p| Some(p.key.as_str()) != key && p.name.to_lowercase() == name.to_lowercase())
+        let lower_name = name.to_lowercase();
+        if lower_name == "встроенный профиль"
+            || self.profiles.iter().any(|p| {
+                !p.key.starts_with(v2dpi_update::catalog::MANAGED_PREFIX)
+                    && Some(p.key.as_str()) != key
+                    && p.name.to_lowercase() == lower_name
+            })
         {
             return Err("Профиль с таким названием уже существует".into());
         }
@@ -701,6 +733,56 @@ mod tests {
     }
 
     #[test]
+    fn foreign_sites_do_not_prevent_connecting_without_a_server() {
+        let catalog = v2dpi_update::catalog::bundled();
+        let mut settings = Settings::default();
+        let entry = settings.built_in(&catalog).unwrap().entry;
+        settings.profile = entry.key();
+        settings.profiles.push(Profile {
+            key: entry.key(),
+            name: entry.name().into(),
+            json: entry.document.to_string(),
+        });
+        assert!(settings.needs_vless().unwrap());
+        assert!(matches!(
+            settings.route().unwrap(),
+            v2dpi_windows_network::ServerRoute::WithoutServer
+        ));
+    }
+
+    #[test]
+    fn configured_routes_survive_a_personal_selection_and_export_without_metadata() {
+        let catalog = v2dpi_update::catalog::bundled();
+        let routes = v2dpi_update::routes::Routes {
+            ru: v2dpi_update::routes::TrafficRoute::Warp,
+            discord: v2dpi_update::routes::Service::Warp,
+            youtube: v2dpi_update::routes::Service::Vless,
+            ..Default::default()
+        };
+        let entry = catalog.built_in("", Some(routes)).unwrap().entry;
+        let mut settings = Settings {
+            routes: Some(routes),
+            profile: entry.key(),
+            profiles: vec![Profile {
+                key: entry.key(),
+                name: entry.name().into(),
+                json: entry.document.to_string(),
+            }],
+            ..Settings::default()
+        };
+        settings.profile = settings.copy_document(entry.document.clone()).unwrap();
+        let restored = Settings::from_data(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        let built = restored.built_in(&catalog).unwrap();
+        assert_eq!(built.routes, routes);
+        assert_eq!(built.entry.document, entry.document);
+        let mut copied: Value =
+            serde_json::from_str(&restored.current_profile().unwrap().json).unwrap();
+        assert_ne!(copied["name"], entry.name());
+        copied["name"] = entry.name().into();
+        assert_eq!(copied, entry.document);
+    }
+
+    #[test]
     fn restart_keeps_the_working_snapshot_after_a_downloaded_update_fails() {
         let mut catalog = v2dpi_update::catalog::bundled();
         let entry = &mut catalog.profiles[0];
@@ -751,7 +833,7 @@ mod tests {
             if key == entry.key() {
                 assert_eq!(
                     state.current_profile().unwrap().json,
-                    entry.document.to_string()
+                    state.built_in(&catalog).unwrap().entry.document.to_string()
                 );
             }
         }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
-import { advancePreviewUpdate, createPreview, previewAction } from "./preview"
+import { advancePreviewUpdate, createPreview, previewAction, previewRoutes } from "./preview"
 import type { Action, Page, Snapshot } from "./types"
 
 export function useDesktop() {
@@ -50,7 +50,8 @@ export function useDesktop() {
           return
         }
       }
-      if (!closed) setSnapshot(createPreview())
+      const preview = await createPreview()
+      if (!closed) setSnapshot(preview)
     }
     start().catch((e) => {
       if (!closed) setError(String(e))
@@ -113,6 +114,10 @@ export function useDesktop() {
         })
       }
       try {
+        if (mode === "preview" && action.type === "configureProfile") {
+          setSnapshot(await previewRoutes(snapshot, action.routes))
+          return true
+        }
         if (mode === "preview" && action.type === "refreshGroup") {
           await new Promise((resolve) => setTimeout(resolve, 350))
           setSnapshot(current => current && previewAction(current, action))

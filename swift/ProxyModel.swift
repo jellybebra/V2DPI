@@ -540,13 +540,15 @@ actor ProxyService {
     func useRecommended(_ entry: RecommendedProfile, copying: Bool) -> ProxyState {
         do {
             let key = copying ? UUID().uuidString : entry.key
-            var config = try configuration(from: entry.document, key: key)
+            let document = copying && selectedConfiguration?.key == entry.key
+                ? try selectedConfiguration.map(EditableProfileConfiguration.init) ?? entry.document
+                : entry.document
+            var config = try configuration(from: document, key: key)
             if copying {
                 config.name = ProfileConfiguration.copyName(config.name, among: (settings.configurations ?? []).map(\.name))
             }
-            let saved = storeConfiguration(config, refreshPolicy: true)
-            if copying || saved.error != nil || saved.selectedProfileID == key { return saved }
-            return selectConfiguration(key)
+            if !copying && entry.id == "configured" { config.routes = entry.routes }
+            return storeConfiguration(config, refreshPolicy: true, select: !copying)
         } catch { self.error = error.localizedDescription; return state() }
     }
 
@@ -607,7 +609,7 @@ actor ProxyService {
         error = nil
         do {
             settings.configurations = try reorderedSubset(old ?? [], ids: ids) {
-                !catalogKeys.contains($0.key)
+                !$0.key.hasPrefix("recommended:") && !catalogKeys.contains($0.key)
             }
             try save()
         } catch {
@@ -654,7 +656,7 @@ actor ProxyService {
         storeConfiguration(configuration, refreshPolicy: true)
     }
 
-    private func storeConfiguration(_ configuration: ProfileConfiguration, refreshPolicy: Bool) -> ProxyState {
+    private func storeConfiguration(_ configuration: ProfileConfiguration, refreshPolicy: Bool, select: Bool = false) -> ProxyState {
         let before = settings
         let wasEnabled = settings.lastEnabled
         var activationAttempted = false
@@ -663,7 +665,14 @@ actor ProxyService {
             var updated = configuration
             updated.name = updated.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !updated.name.isEmpty && updated.name.count <= 100 else { throw ProxyError("Название профиля: от 1 до 100 символов") }
-            guard updated.key.hasPrefix("recommended:") || !(settings.configurations ?? []).contains(where: { $0.key != updated.key && $0.name.localizedCaseInsensitiveCompare(updated.name) == .orderedSame }) else { throw ProxyError("Профиль с таким названием уже существует") }
+            if !updated.key.hasPrefix("recommended:") {
+                let taken = (settings.configurations ?? []).contains {
+                    $0.key != updated.key && !$0.key.hasPrefix("recommended:") && $0.name.localizedCaseInsensitiveCompare(updated.name) == .orderedSame
+                }
+                guard !taken && updated.name.localizedCaseInsensitiveCompare("Встроенный профиль") != .orderedSame else {
+                    throw ProxyError("Профиль с таким названием уже существует")
+                }
+            }
             guard updated.selection.networkProfiles?.isEmpty != false else { throw ProxyError("Профиль не должен содержать привязку к сети") }
             try NetworkRuleProfile.validate(updated.selection)
             if refreshPolicy {
@@ -676,7 +685,8 @@ actor ProxyService {
             if let index = configs.firstIndex(where: { $0.key == updated.key }) { configs[index] = updated }
             else { configs.append(updated) }
             settings.configurations = configs
-            let changed = previous?.selection != updated.selection || previous?.fastRetry != updated.fastRetry
+            if select { settings.selectedProfileID = updated.key }
+            let changed = previous?.key != updated.key || previous?.selection != updated.selection || previous?.fastRetry != updated.fastRetry
             if settings.selectedProfileID == updated.key && changed && wasEnabled {
                 activationAttempted = true
                 try stop(); try start(allowInstall: false)
@@ -765,8 +775,15 @@ final class ProxyModel: ObservableObject {
     var catalogUpdateAvailable: Bool { pendingCatalog || selectedRecommendationUpdate != nil }
 
     var personalConfigurations: [ProfileConfiguration] {
-        let managed = Set(catalog.profiles.map(\.key))
-        return state.configurations.filter { !managed.contains($0.key) }
+        state.configurations.filter { !$0.key.hasPrefix("recommended:") }
+    }
+
+    // When an update is pending or rejected, share the rules actually in use.
+    func documentForSharing(_ entry: RecommendedProfile) throws -> EditableProfileConfiguration {
+        if entry.key == state.selectedProfileID, let saved = state.configurations.first(where: { $0.key == entry.key }) {
+            return try EditableProfileConfiguration(saved)
+        }
+        return entry.document
     }
 
     func checkCatalogUpdates() {
@@ -785,12 +802,28 @@ final class ProxyModel: ObservableObject {
         }
     }
 
-    private func loadCatalog(applyingUpdate: Bool) async throws {
+    private func loadCatalog(applyingUpdate: Bool, routes: ProfileRoutes? = nil) async throws -> RecommendedCatalog {
         let directory = service.settingsURL.deletingLastPathComponent()
-        let loaded = try await Task.detached(priority: .utility) {
-            try RecommendedCatalog.load(directory: directory, applyingUpdate: applyingUpdate)
+        let current = await service.state()
+        let saved = current.configurations.first { $0.key == current.selectedProfileID && $0.key.hasPrefix("recommended:") }
+            ?? current.configurations.last { $0.key.hasPrefix("recommended:") }
+        let key = catalog.profiles.first?.key ?? saved?.key ?? "recommended:direct-zapret"
+        return try await Task.detached(priority: .utility) {
+            try RecommendedCatalog.load(directory: directory, key: key, routes: routes ?? saved?.routes,
+                                        applyingUpdate: applyingUpdate)
         }.value
-        if loaded.revision >= catalog.revision { catalog = loaded }
+    }
+
+    func configureProfile(_ routes: ProfileRoutes) async throws {
+        guard !busy else { throw ProxyError("Дождитесь завершения операции") }
+        operation = .working
+        defer { operation = .idle }
+        let next = try await loadCatalog(applyingUpdate: false, routes: routes)
+        guard let entry = next.profiles.first else { throw ProxyError("Нет встроенного профиля") }
+        if state.enabled { await probes.shutdown() }
+        update(await service.useRecommended(entry, copying: false))
+        if let error = state.error { throw ProxyError(error) }
+        catalog = next
     }
 
     func applyCatalogUpdate() async {
@@ -801,7 +834,7 @@ final class ProxyModel: ObservableObject {
         defer { catalogChecking = false; operation = .idle }
         do {
             if pendingCatalog {
-                try await loadCatalog(applyingUpdate: true)
+                catalog = try await loadCatalog(applyingUpdate: true)
                 pendingCatalog = false
             }
             if state.enabled, selectedRecommendationUpdate != nil { await probes.shutdown() }
@@ -1042,7 +1075,7 @@ final class ProxyModel: ObservableObject {
         self.service = service
         history.record("Запуск V2DPI")
         Task {
-            do { try await loadCatalog(applyingUpdate: false); update(await service.prepareInitialProfile(catalog)) }
+            do { catalog = try await loadCatalog(applyingUpdate: false); update(await service.prepareInitialProfile(catalog)) }
             catch { catalogError = error.localizedDescription }
         }
         wakeObserver = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)

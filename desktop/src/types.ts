@@ -45,7 +45,20 @@ export interface AppUpdate {
   total?: number | null
   error?: string | null
 }
+type Tunnel = "vless" | "warp"
+type Service = "zapret" | Tunnel
+export interface Routes {
+  youtube: Service
+  discord: Service
+  telegram: "ws" | Tunnel
+  meta: Service
+  twitter: Service
+  other: Service | "mixed" | "mixedWarp"
+  ru: "direct" | Tunnel
+  remaining: "direct" | Tunnel
+}
 export interface Snapshot {
+  routes?: Routes
   catalogUpdate?: { available: boolean; busy: boolean; error?: string | null }
   update?: AppUpdate
   theme?: Theme
@@ -74,6 +87,7 @@ export interface Snapshot {
 export type Action =
   | { type: "setTheme"; theme: Theme }
   | { type: "setHideOnStartup" | "setShowInDock"; enabled: boolean }
+  | { type: "configureProfile"; routes: Routes }
   | { type: "importProfile"; json: string; id?: string }
   | { type: "toggle" | "check" | "startFinder" | "stopFinder" | "checkProfiles" | "refreshProfiles" | "installUpdate" | "checkUpdate" | "copySubscription" }
   | { type: "copyProfile" | "removeProfile" | "addFound" | "copyFound" | "checkGroup" | "refreshGroup"; id: string }

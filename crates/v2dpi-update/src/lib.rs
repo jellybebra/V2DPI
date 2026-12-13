@@ -1,6 +1,7 @@
 //! Download signed GitHub release assets. Installation belongs to the native app.
 pub mod catalog;
 pub mod desktop;
+pub mod routes;
 
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -551,6 +552,22 @@ pub fn run_cli() -> Result<()> {
     match args.as_slice() {
         [cmd] if cmd == "catalog-bundled" => {
             println!("{}", serde_json::to_string(&catalog::bundled())?);
+        }
+        [cmd, routes] if cmd == "catalog-preview" => {
+            let routes = serde_json::from_str(routes.to_str().context("Некорректные параметры маршрутизации")?)?;
+            let built = catalog::bundled().built_in("", Some(routes))?;
+            println!("{}", serde_json::to_string(&built)?);
+        }
+        [cmd, directory, selection] if cmd == "catalog-configure" || cmd == "catalog-configure-apply" => {
+            let directory = Path::new(directory);
+            let catalog = if cmd == "catalog-configure-apply" {
+                catalog::apply_checked(directory)?
+            } else {
+                catalog::local(directory)
+            };
+            let selection = selection.to_str().context("Некорректные параметры маршрутизации")?;
+            let routes = if selection.starts_with('{') { Some(serde_json::from_str(selection)?) } else { None };
+            println!("{}", serde_json::to_string(&catalog.built_in(selection, routes)?)?);
         }
         [cmd, directory] if cmd == "catalog-check" => {
             println!("{}", catalog::check(Path::new(directory))?);

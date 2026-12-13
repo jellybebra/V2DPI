@@ -285,6 +285,7 @@ export default function App() {
               {page === "profiles" && (
                 <Profiles
                   {...props}
+                  addServer={() => openServerForm({ type: "add" })}
                   onImport={(target) => {
                     clearError()
                     setImportRequest({ target })

@@ -160,9 +160,13 @@ impl TrayMenu {
         menu.root.append(MF_SEPARATOR, 0, "")?;
         let settings = &model.settings;
         let profiles = model.profile_choices();
-        let name = settings
-            .current_profile()
-            .map_or("Выбрать профиль", |p| &p.name);
+        let name = settings.current_profile().map_or("Выбрать профиль", |p| {
+            if model.is_recommended(&p.key) {
+                "Встроенный профиль"
+            } else {
+                &p.name
+            }
+        });
         let sub = menu.submenu(&format!("Профиль: {name}"), ready && !profiles.is_empty())?;
         for (key, name) in profiles {
             let checked = key == settings.profile;

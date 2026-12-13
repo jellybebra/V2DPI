@@ -12,7 +12,6 @@ use bridge::NativeBridge;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::Mutex;
-#[cfg(not(windows))]
 use tauri::Manager;
 use tauri::State;
 
@@ -84,6 +83,15 @@ async fn finder_options(state: State<'_, Desktop>) -> Result<Value, String> {
 }
 
 #[tauri::command]
+fn preview_profile(
+    routes: v2dpi_update::routes::Routes,
+) -> Result<v2dpi_update::routes::BuiltIn, String> {
+    v2dpi_update::catalog::bundled()
+        .built_in("", Some(routes))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn profile_document(id: String, state: State<'_, Desktop>) -> Result<String, String> {
     let reply = state
         .native()?
@@ -145,6 +153,8 @@ fn main() {
         .setup(move |app| {
             if native {
                 NativeBridge::listen(app.handle().clone());
+            } else if let Some(window) = app.get_webview_window("main") {
+                window.set_title("V2DPI — Предпросмотр")?;
             }
             #[cfg(not(windows))]
             if let Some(window) = app.get_webview_window("main") {
@@ -158,6 +168,7 @@ fn main() {
             snapshot,
             action,
             profile_document,
+            preview_profile,
             finder_options,
             import_profile_file,
             export_profile_file,

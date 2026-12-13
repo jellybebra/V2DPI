@@ -6,15 +6,7 @@ import { Button } from "./components/ui/button"
 import { Spinner } from "./components/ui/spinner"
 import { Field, FieldGroup, FieldLabel, FieldTitle } from "./components/ui/field"
 import { useId, useMemo } from "react"
-import { getPreviewProfileDocument } from "./preview"
-
-function usesVless(json: string) {
-  const doc = JSON.parse(json)
-  const check = (r: {outbound?: string; rules?: typeof doc.routing.rules}): boolean =>
-    r.outbound === "vless" || !!r.rules?.some(check)
-  return doc.routing.final === "vless" || doc.routing.rules.some(check) ||
-    doc.dns.servers.some((s: {detour?: string}) => s.detour === "vless")
-}
+import { getPreviewProfileDocument, usesVless } from "./preview"
 
 interface PickerProps {
   title: string

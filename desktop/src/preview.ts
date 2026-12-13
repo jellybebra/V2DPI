@@ -1,10 +1,29 @@
-import directProfile from "../../profiles/direct-zapret.json?raw"
-import warpProfile from "../../profiles/warp-zapret.json?raw"
-import fullProfile from "../../profiles/all-vless.json?raw"
-import splitProfile from "../../profiles/all-except-ru-vless.json?raw"
-import zapretProfile from "../../profiles/youtube-3ggl-direct.json?raw"
-import blockedProfile from "../../profiles/blocked.json?raw"
-import type { Action, FinderOptions, Snapshot } from "./types"
+import { invoke, isTauri } from "@tauri-apps/api/core"
+import type { Action, FinderOptions, Routes, Snapshot } from "./types"
+
+export function usesVless(json: string) {
+  const doc = JSON.parse(json)
+  const check = (r: {outbound?: string; rules?: typeof doc.routing.rules}): boolean =>
+    r.outbound === "vless" || !!r.rules?.some(check)
+  return doc.routing.final === "vless" || doc.routing.rules.some(check) ||
+    doc.dns.servers.some((s: {detour?: string}) => s.detour === "vless")
+}
+
+export async function previewRoutes(current: Snapshot, routes: Routes): Promise<Snapshot> {
+  const builtIn = current.profiles.find(p => p.recommended)!
+  type BuiltIn = { routes: Routes; entry: { document: object } }
+  const built: BuiltIn = isTauri()
+    ? await invoke<BuiltIn>("preview_profile", { routes })
+    : await fetch("/__preview/profile?" + new URLSearchParams({ routes: JSON.stringify(routes) })).then(async r => {
+        if (!r.ok) throw Error(await r.text())
+        return r.json()
+      })
+  const json = JSON.stringify(built.entry.document, null, 2)
+  return {
+    ...current, routes: built.routes, selectedProfile: builtIn.id, needsVless: usesVless(json),
+    profiles: current.profiles.map(p => p.recommended ? { ...p, document: json } : p),
+  }
+}
 
 const cities = [
   ["🇳🇱 Амстердам", "ams", "Нидерланды", 32], ["🇫🇮 Хельсинки", "hel", "Финляндия", 24],
@@ -14,29 +33,25 @@ const previewRelease = "0.1.1"
 
 let options: FinderOptions = {sourceText:"https://example.com/sub", countries:"", requireUdp:true, continuous:true, speedTest:false, publish:false, worker:"", readToken:"", writeToken:"", r2:false}
 export function previewFinderOptions() { return {...options} }
-export function createPreview(): Snapshot {
+export async function createPreview(): Promise<Snapshot> {
   const theme = localStorage.getItem("preview-theme")
   const updated = localStorage.getItem("preview-app-version") === previewRelease
-  return {
+  const routes: Routes = { youtube: "zapret", discord: "zapret", telegram: "ws", meta: "zapret", twitter: "zapret", other: "zapret", ru: "direct", remaining: "direct" }
+  return previewRoutes({
     theme: theme === "light" || theme === "dark" ? theme : "system",
     hideOnStartup: localStorage.getItem("preview-hide-on-startup") !== "false", connectionReport: true,
     showInDock: navigator.platform.includes("Mac") ? localStorage.getItem("preview-show-in-dock") === "true" : undefined,
     servers: cities.map(([name, id, , latency], i) => ({ id, name, group: i ? "example.com" : null, groupId: i ? "feed":null, latency, address: id + ".example.com:443" })),
     profiles: [
-      { id:"direct-zapret", name:"Напрямую + zapret", document:directProfile, recommended:true },
-      { id:"warp-zapret", name:"WARP + zapret", document:warpProfile, recommended:true },
-      { id: "blocked", name: "Заблокированное", document: blockedProfile, recommended: true },
-      { id: "zapret", name: "Заблокированное + zapret", document: zapretProfile, recommended: true },
-      { id: "split", document: splitProfile, name: "Всё, кроме РФ", detail: "Российские ресурсы и локальная сеть доступны напрямую", recommended: true },
-      { id: "full", document: fullProfile, name: "Всё", detail: "Весь публичный трафик через выбранный сервер", recommended: true },
+      { id: "builtin", name: "Встроенный профиль", recommended: true },
       { id: "personal", name: "Рабочий", detail: "Личный профиль" },
     ],
     catalogUpdate: { available: true, busy: false },
-    selectedProfile: "split", selectedServer: "ams", auto: false, enabled: true, busy: false,
+    selectedProfile: "builtin", selectedServer: "ams", auto: false, enabled: true, busy: false,
     port: 49956, autostart: false, checking: false,
     update: { version: updated ? previewRelease : "0.1.0", nextVersion: updated ? null : previewRelease, available: !updated, busy: false, status: "" },
     finder: { running: false, phase: "", tested: 0, candidates: 0, found: 0 },
-  }
+  }, routes)
 }
 
 function reorder<T extends {id:string}>(all: T[], member: (item:T) => boolean, ids: string[]): T[] {
@@ -157,12 +172,6 @@ export function previewAction(current: Snapshot, action: Action): Snapshot {
       break
     case "refreshProfiles": {
       if (s.catalogUpdate?.available) {
-        const updated = s.profiles.find(p => p.id === "split" && p.recommended)
-        if (updated) {
-          const document = JSON.parse(updated.document ?? getPreviewProfileDocument(updated.name))
-          document.fastRetry = true
-          updated.document = JSON.stringify(document, null, 2)
-        }
         s.catalogUpdate.available = false
       }
       break
