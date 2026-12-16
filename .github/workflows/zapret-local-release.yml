@@ -65,6 +65,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # test-worker-install.ps1 reads the original updaters from tags v0.1.10 and v0.1.12.
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
