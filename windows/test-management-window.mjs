@@ -51,6 +51,7 @@ async function run(scale) {
   let firstSnapshot;
   let readyAttempts = 0;
   const readyAfter = scale > 1 ? 2 : 1;
+  let deferredSnapshots;
   let loadError = scale > 1 ? 'Ошибка загрузки' : null;
   function sendSnapshot(id) {
     const reply = loadError ? { id, error: loadError } : { id, result: state };
@@ -80,6 +81,7 @@ async function run(scale) {
     }
     if (command === 'snapshot') {
       if (firstSnapshot === undefined) firstSnapshot = id;
+      else if (deferredSnapshots) deferredSnapshots.push(id);
       else sendSnapshot(id);
       return;
     }
@@ -146,8 +148,14 @@ async function run(scale) {
     assert.equal(readyAttempts, readyAfter, 'An unsuccessful window_ready must be retried');
     await page.bringToFront();
     if (loadError) {
-      loadError = null;
+      // A periodic snapshot can otherwise remove the retry button while
+      // Playwright is checking its stability. Let the click clear the error.
+      deferredSnapshots = [];
       await page.getByRole('button', { name: 'Повторить' }).click();
+      await page.locator('.loading [role=alert]').waitFor({ state: 'hidden' });
+      loadError = null;
+      for (const id of deferredSnapshots) sendSnapshot(id);
+      deferredSnapshots = undefined;
     }
     await page.getByRole('button', { name: /Выбрать.*Запасной сервер/ }).click();
     await page.waitForFunction(() => document.readyState === 'complete');
