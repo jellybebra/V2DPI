@@ -23,6 +23,17 @@ if (!(Test-Path $env:V2DPI_PREVIOUS_MSI) -or (Get-FileHash $env:V2DPI_PREVIOUS_M
 }
 if ((Get-FileHash $env:V2DPI_PREVIOUS_MSI).Hash -ne $Digest) { throw 'Previous MSI digest mismatch' }
 Invoke-Checked python windows/build-engine.py --cache-name
+# Use the same WiX as the hosted build without installing an SDK or a global tool.
+$wix = Join-Path $PWD '.build\wix-4.0.6'
+$package = "$wix.nupkg"
+$sha = 'a94dd42ae1fb56b32da180e2173ceda4f0d10b4c8871c5ee59ecb502131a1eb6'
+if (!(Test-Path $package) -or (Get-FileHash $package).Hash -ne $sha) {
+    Invoke-Checked curl.exe -fsSL --retry 2 --max-time 180 -o $package https://api.nuget.org/v3-flatcontainer/wix/4.0.6/wix.4.0.6.nupkg
+}
+if ((Get-FileHash $package).Hash -ne $sha) { throw 'WiX digest mismatch' }
+[void][IO.Directory]::CreateDirectory($wix)
+Invoke-Checked tar.exe -xf $package -C $wix
+$env:PATH = "$wix\tools\net6.0\any;$env:PATH"
 Invoke-Checked wix --version
 Invoke-Checked npm.cmd ci --prefix desktop
 Push-Location dns

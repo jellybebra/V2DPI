@@ -169,19 +169,38 @@ mod tests {
         }
     }
 
+    // The catalog owns the list. Validate its scope, uniqueness and agreement
+    // between DNS, TCP and UDP without copying hostnames into the app sources.
+    fn cache_hosts(value: &Value, suffix: &str) -> bool {
+        let Some(hosts) = value.as_array() else {
+            return false;
+        };
+        let mut unique = std::collections::HashSet::new();
+        !hosts.is_empty()
+            && hosts.iter().all(|host| {
+                let Some(name) = host.as_str().and_then(|h| h.strip_suffix(suffix)) else {
+                    return false;
+                };
+                let Some((number, edge)) =
+                    name.strip_prefix("rr").and_then(|s| s.split_once("---sn-"))
+                else {
+                    return false;
+                };
+                !number.is_empty()
+                    && number.bytes().all(|c| c.is_ascii_digit())
+                    && !edge.is_empty()
+                    && edge
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                    && unique.insert(name)
+            })
+    }
+
     // The VLESS-only profile does not inherit the zapret-specific cache exclusions.
     fn base_without_direct_cache_exclusions() -> Value {
         let mut base = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
-        let hosts = [
-            "rr4---sn-5goeen7y.googlevideo.com",
-            "rr5---sn-u14g55-5m.googlevideo.com",
-            "rr5---sn-aj5go5-5i.googlevideo.com",
-            "rr4---sn-aj5goc-5x.googlevideo.com",
-            "rr2---sn-aj5go5-5p.googlevideo.com",
-            "rr2---sn-aj5go5-53.googlevideo.com",
-            "rr5---sn-aj5goc-5j.googlevideo.com",
-            "rr3---sn-aj5goc-5j.googlevideo.com",
-        ];
+        let hosts = base["dns"]["rules"][0]["domain"].clone();
+        assert!(cache_hosts(&hosts, ".googlevideo.com"));
         for (section, expected) in [
             (
                 "dns",
@@ -305,11 +324,8 @@ mod tests {
         let relay = rules
             .iter()
             .position(|r| {
-                *r == json!({
-                    "domain": ["rr3---sn-5goeen7y.c.youtube.com", "rr5---sn-aj5go5-5i.c.youtube.com",
-                               "rr1---sn-5go7yner.c.youtube.com", "rr3---sn-aj5goc-5j.c.youtube.com",
-                               "rr4---sn-aj5goc-5j.c.youtube.com", "rr5---sn-aj5goc-5x.c.youtube.com",
-                               "rr1---sn-aj5go5-5i.c.youtube.com"], "port": 443,
+                cache_hosts(&r["domain"], ".c.youtube.com") && *r == json!({
+                    "domain": r["domain"], "port": 443,
                     "override_address": "rr3---sn-q4fl6nd7.googlevideo.com", "outbound": "dpi"
                 })
             })
