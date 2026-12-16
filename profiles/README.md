@@ -25,7 +25,7 @@
 
 Во всех профилях «Заблокированное» онлайн-установщик Microsoft Office Click-to-Run получает конфигурацию и загружает пакеты через выбранный VLESS-сервер.
 
-Во всех пяти рекомендуемых профилях с zapret плеер YouTube может получать видео с `googlevideo.com` по HTTP/3 через zapret. Для семи исключённых кэшей и трёх групп региональных кэшей DNS возвращает NXDOMAIN, а подключения к порту 443 отклоняются по TCP и UDP. Для `rr3---sn-5goeen7y.c.youtube.com`, `rr5---sn-aj5go5-5i.c.youtube.com` и `rr1---sn-5go7yner.c.youtube.com` запросы на порт 443 направляются к запасному узлу Google `rr3---sn-q4fl6nd7.googlevideo.com` с проверкой сертификата исходного имени.
+Во всех пяти рекомендуемых профилях с zapret плеер YouTube может получать видео с `googlevideo.com` по HTTP/3 через zapret. Для восьми исключённых кэшей и трёх групп региональных кэшей DNS возвращает NXDOMAIN, а подключения к порту 443 отклоняются по TCP и UDP. Запросы на порт 443 семи указанных в правилах адресов `*.c.youtube.com`, включая `rr3---sn-aj5goc-5j.c.youtube.com`, направляются к запасному узлу Google `rr3---sn-q4fl6nd7.googlevideo.com` с проверкой сертификата исходного имени.
 
 В профилях «Заблокированное» домен `portwatch-vi.xyz` использует VLESS. Для `rutracker.net` и `rutracker.org` эти профили, «Напрямую + zapret» и «WARP + zapret» переключают HTTP/3 на HTTPS по TCP. Профили с zapret применяют `hostfakesplit`, а «Заблокированное» отправляет HTTPS через VLESS.
 

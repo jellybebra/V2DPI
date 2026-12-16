@@ -180,6 +180,7 @@ mod tests {
             "rr2---sn-aj5go5-5p.googlevideo.com",
             "rr2---sn-aj5go5-53.googlevideo.com",
             "rr5---sn-aj5goc-5j.googlevideo.com",
+            "rr3---sn-aj5goc-5j.googlevideo.com",
         ];
         for (section, expected) in [
             (
@@ -306,7 +307,9 @@ mod tests {
             .position(|r| {
                 *r == json!({
                     "domain": ["rr3---sn-5goeen7y.c.youtube.com", "rr5---sn-aj5go5-5i.c.youtube.com",
-                               "rr1---sn-5go7yner.c.youtube.com"], "port": 443,
+                               "rr1---sn-5go7yner.c.youtube.com", "rr3---sn-aj5goc-5j.c.youtube.com",
+                               "rr4---sn-aj5goc-5j.c.youtube.com", "rr5---sn-aj5goc-5x.c.youtube.com",
+                               "rr1---sn-aj5go5-5i.c.youtube.com"], "port": 443,
                     "override_address": "rr3---sn-q4fl6nd7.googlevideo.com", "outbound": "dpi"
                 })
             })
