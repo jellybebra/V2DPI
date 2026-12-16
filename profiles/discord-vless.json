@@ -7,7 +7,12 @@
         "action": "predefined",
         "domain": [
           "rr4---sn-5goeen7y.googlevideo.com",
-          "rr5---sn-u14g55-5m.googlevideo.com"
+          "rr5---sn-u14g55-5m.googlevideo.com",
+          "rr5---sn-aj5go5-5i.googlevideo.com",
+          "rr4---sn-aj5goc-5x.googlevideo.com",
+          "rr2---sn-aj5go5-5p.googlevideo.com",
+          "rr2---sn-aj5go5-53.googlevideo.com",
+          "rr5---sn-aj5goc-5j.googlevideo.com"
         ],
         "rcode": "NXDOMAIN"
       },
@@ -434,7 +439,12 @@
         "action": "reject",
         "domain": [
           "rr4---sn-5goeen7y.googlevideo.com",
-          "rr5---sn-u14g55-5m.googlevideo.com"
+          "rr5---sn-u14g55-5m.googlevideo.com",
+          "rr5---sn-aj5go5-5i.googlevideo.com",
+          "rr4---sn-aj5goc-5x.googlevideo.com",
+          "rr2---sn-aj5go5-5p.googlevideo.com",
+          "rr2---sn-aj5go5-53.googlevideo.com",
+          "rr5---sn-aj5goc-5j.googlevideo.com"
         ],
         "no_drop": true,
         "port": 443
@@ -491,6 +501,20 @@
       {
         "action": "reject",
         "domain": "pbs.twimg.com",
+        "network": "udp",
+        "no_drop": true,
+        "port": 443
+      },
+      {
+        "domain": "video.twimg.com",
+        "network": "tcp",
+        "outbound": "dpi",
+        "override_address": "video.twimg.com",
+        "port": 443
+      },
+      {
+        "action": "reject",
+        "domain": "video.twimg.com",
         "network": "udp",
         "no_drop": true,
         "port": 443
@@ -598,7 +622,11 @@
         "port": 443
       },
       {
-        "domain": "rr3---sn-5goeen7y.c.youtube.com",
+        "domain": [
+          "rr3---sn-5goeen7y.c.youtube.com",
+          "rr5---sn-aj5go5-5i.c.youtube.com",
+          "rr1---sn-5go7yner.c.youtube.com"
+        ],
         "outbound": "dpi",
         "override_address": "rr3---sn-q4fl6nd7.googlevideo.com",
         "port": 443

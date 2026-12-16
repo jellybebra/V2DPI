@@ -175,6 +175,11 @@ mod tests {
         let hosts = [
             "rr4---sn-5goeen7y.googlevideo.com",
             "rr5---sn-u14g55-5m.googlevideo.com",
+            "rr5---sn-aj5go5-5i.googlevideo.com",
+            "rr4---sn-aj5goc-5x.googlevideo.com",
+            "rr2---sn-aj5go5-5p.googlevideo.com",
+            "rr2---sn-aj5go5-53.googlevideo.com",
+            "rr5---sn-aj5goc-5j.googlevideo.com",
         ];
         for (section, expected) in [
             (
@@ -252,6 +257,34 @@ mod tests {
     }
 
     #[test]
+    fn media_exceptions_precede_general_cdn_routes() {
+        let base = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
+        let routes = base["routing"]["rules"].as_array().unwrap();
+        let general = routes
+            .iter()
+            .position(|r| {
+                r["domain_suffix"]
+                    .as_array()
+                    .is_some_and(|domains| domains.contains(&json!("twimg.com")))
+            })
+            .unwrap();
+        for rule in [
+            json!({"domain":"video.twimg.com", "network":"udp", "port":443, "action":"reject", "no_drop":true}),
+            json!({"domain":"video.twimg.com", "network":"tcp", "port":443, "outbound":"dpi", "override_address":"video.twimg.com"}),
+        ] {
+            assert!(routes[..general].contains(&rule));
+        }
+        let quic = routes
+            .iter()
+            .position(|r| r["domain_suffix"] == json!(["googlevideo.com"]) && r["network"] == "udp")
+            .unwrap();
+        let exclusions = &base["dns"]["rules"][0]["domain"];
+        assert!(routes[..quic].iter().any(|r| r["domain"] == *exclusions
+            && r["action"] == "reject"
+            && r.get("network").is_none()));
+    }
+
+    #[test]
     fn blocked_keeps_base_policy_and_replaces_each_dpi_route() {
         let mut base = base_without_direct_cache_exclusions();
         let blocked = builtin(Path::new("blocked.json")).unwrap();
@@ -272,12 +305,14 @@ mod tests {
             .iter()
             .position(|r| {
                 *r == json!({
-                    "domain": "rr3---sn-5goeen7y.c.youtube.com", "port": 443,
+                    "domain": ["rr3---sn-5goeen7y.c.youtube.com", "rr5---sn-aj5go5-5i.c.youtube.com",
+                               "rr1---sn-5go7yner.c.youtube.com"], "port": 443,
                     "override_address": "rr3---sn-q4fl6nd7.googlevideo.com", "outbound": "dpi"
                 })
             })
             .expect("YouTube cache probe route");
         rules.remove(relay);
+        rules.retain(|rule| rule["domain"] != "video.twimg.com");
         for rule in rules {
             if *rule
                 == json!({"domain_suffix":["googlevideo.com"], "network":"udp", "port":443, "outbound":"dpi"})

@@ -559,7 +559,7 @@ fn meta_rule(rule: &Value) -> bool {
 fn twitter_rule(rule: &Value) -> bool {
     matches!(
         rule["domain"].as_str(),
-        Some("abs.twimg.com" | "pbs.twimg.com")
+        Some("abs.twimg.com" | "pbs.twimg.com" | "video.twimg.com")
     )
 }
 // Extract only the services requiring a foreign exit. Shared sign-in hosts
@@ -951,6 +951,17 @@ mod tests {
         assert_eq!(
             ordered.iter().any(twitter_rule),
             options.twitter == Service::Zapret
+        );
+        assert_eq!(
+            ordered
+                .iter()
+                .filter(|r| r["domain"] == "video.twimg.com")
+                .count(),
+            if options.twitter == Service::Zapret {
+                2
+            } else {
+                0
+            }
         );
         assert_eq!(options.ai, None);
         for domain in [
