@@ -7,8 +7,9 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot\.."
 function Invoke-Checked {
-    param($program)
-    & $program @args
+    $program = $args[0]
+    $arguments = $args[1..($args.Length - 1)]
+    & $program @arguments
     if ($LASTEXITCODE -ne 0) { throw "$program failed with exit code $LASTEXITCODE" }
 }
 $env:V2DPI_VERSION = $Version
