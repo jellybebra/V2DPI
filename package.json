@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "release:local": "node scripts/local-release.mjs",
+    "release:publish": "node scripts/local-release.mjs publish",
     "build": "node scripts/platform.mjs build",
     "test": "node scripts/platform.mjs test"
   }

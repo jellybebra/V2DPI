@@ -1,167 +1,133 @@
 name: V2DPI release
 
 on:
-  push:
-    branches: [main]
-    paths-ignore: ['profiles/**']
   workflow_dispatch:
+    inputs:
+      version:
+        type: string
+        required: true
+      commit:
+        type: string
+        required: true
+      draft:
+        type: string
+        required: true
+      digest:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
+concurrency:
+  group: v2dpi-publish-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  V2DPI_VERSION: ${{ inputs.version }}
+  V2DPI_RELEASE_REPOSITORY: ${{ github.repository }}
+  STAGING_DRAFT: ${{ inputs.draft }}
+  PACKAGE_SHA256: ${{ inputs.digest }}
+
 jobs:
   prepare:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.commit == github.sha
     runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.version.outputs.version }}
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
-      - name: Check Rust formatting
+          persist-credentials: false
+      - name: Verify the local package archive and source commit
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt
-          cargo +stable fmt --all -- --check
-      - id: version
-        name: Assign release version
-        run: |
-          node --input-type=module <<'JS'
-          import { appendFileSync, readFileSync } from 'node:fs';
-          const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
-          if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Expected a numeric package version');
-          const [major, minor, patch] = version.split('.');
-          const next = BigInt(patch) + BigInt(process.env.GITHUB_RUN_NUMBER);
-          appendFileSync(process.env.GITHUB_OUTPUT, `version=${major}.${minor}.${next}\n`);
-          JS
-
-  build:
-    needs: prepare
-    name: macOS Apple Silicon
-    runs-on: macos-26
-    timeout-minutes: 60
-    env:
-      MACOSX_DEPLOYMENT_TARGET: '14.0'
-      V2DPI_VERSION: ${{ needs.prepare.outputs.version }}
-      V2DPI_RELEASE_REPOSITORY: ${{ github.repository }}
-      BUILD_TARGET: aarch64-apple-darwin
-      BUILD_ARCH: arm64
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            desktop/package-lock.json
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Prepare Rust toolchain
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy
-          rustup default stable
-          rustup target add "$BUILD_TARGET"
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cache-bin: false
-          env-vars: MACOSX_DEPLOYMENT_TARGET
-      - name: Install locked build dependencies
-        run: |
-          npm ci
-          npm ci --prefix desktop
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: dns/go.mod
-          cache-dependency-path: dns/go.sum
-      - name: Prepare bundled engine and helper
-        run: node scripts/prepare-release.mjs --target "$BUILD_TARGET"
-      - name: Test DNS and VLESS priority failover through packaged Xray
-        working-directory: dns
-        run: V2DPI_TEST_XRAY="$GITHUB_WORKSPACE/binaries/network-$BUILD_TARGET/xray" go test -timeout 4m ./...
-      - name: Test broker and privileged-helper logic
-        run: cargo test --locked --package zapret-core --package zapret-helper --package v2dpi-update --package v2dpi-profile --package v2dpi-finder
-      - name: Test app lifecycle and helper timeouts
-        run: node scripts/test-swift.mjs
-      - name: Check Rust diagnostics
-        run: cargo clippy --package zapret-core --package zapret-helper --package v2dpi-update --package v2dpi-profile --package v2dpi-finder --all-targets --locked -- -D warnings
-      - name: Build native app and sealed DMG
-        run: npm run build -- --target "$BUILD_TARGET" --ui-only
-      - name: Test compact app update and full-package fallback
-        run: .build/tests/lifecycle-tests --packaged-update "dist/$BUILD_TARGET/V2DPI.app" .build/dist/V2DPI-macos-aarch64-*.zip .build/dist/V2DPI-macos-aarch64.zip
-      - name: Test private subscription Worker
-        run: node --test cloudflare/subscription/worker.test.mjs
-      - name: Test packaged REALITY discovery and subscription publication on loopback
-        run: python3 tests/finder-loopback.py "dist/$BUILD_TARGET/V2DPI.app"
-      - name: Verify app dependencies and signatures
-        run: |
-          codesign --verify --deep --strict "dist/$BUILD_TARGET/V2DPI.app"
-          test "$(plutil -extract CFBundleShortVersionString raw "dist/$BUILD_TARGET/V2DPI.app/Contents/Info.plist")" = "$V2DPI_VERSION"
-          revision=$(plutil -extract V2DPIHelperRevision raw "dist/$BUILD_TARGET/V2DPI.app/Contents/Info.plist")
-          [[ $revision =~ ^[0-9a-f]{64}$ ]]
-          test "$("dist/$BUILD_TARGET/V2DPI.app/Contents/MacOS/zapret-helper" --version)" = "$revision"
-          for binary in Contents/MacOS/v2dpi-desktop Contents/MacOS/v2dpi-update Contents/MacOS/zapret-helper Contents/Resources/network/xray Contents/Resources/network/sing-box Contents/Resources/network/cudy-dns; do
-            arches="$(/usr/bin/lipo -archs "dist/$BUILD_TARGET/V2DPI.app/$binary")"
-            [[ " $arches " == *" $BUILD_ARCH "* ]]
-          done
-          cd .build/dist
-          shasum -a 256 -c SHA256SUMS.txt
+          node scripts/receive-packages.mjs
       - uses: actions/upload-artifact@v4
         with:
-          name: zapret-local-release-aarch64-apple-darwin
-          path: |
-            .build/dist/*.dmg
-            .build/dist/V2DPI-macos-*.zip
-            .build/dist/flowseal-source-*.tar.gz
-            .build/dist/SHA256SUMS.txt
-          overwrite: true
-          include-hidden-files: true
+          name: windows-test
+          path: packages/windows/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-archive
+          path: packages.tar
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
 
   windows:
     needs: prepare
-    uses: ./.github/workflows/windows.yml
-    with:
-      ref: ${{ github.sha }}
-      version: ${{ needs.prepare.outputs.version }}
-
-  release:
-    needs: [prepare, build, windows]
-    runs-on: ubuntu-latest
-    concurrency:
-      group: v2dpi-publish-${{ github.repository }}
-      queue: max
-    permissions:
-      contents: write
-    env:
-      V2DPI_VERSION: ${{ needs.prepare.outputs.version }}
-      V2DPI_RELEASE_REPOSITORY: ${{ github.repository }}
+    runs-on: windows-2022
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --prefix desktop
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-test
+          path: dist/windows
+      - name: Prepare installation inventory
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force .build/windows | Out-Null
+          Move-Item dist/windows/installed-files.json .build/windows/
+          if ((Get-Content .build/windows/installed-files.json -Raw | ConvertFrom-Json).'version.txt' -ne
+              [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($env:V2DPI_VERSION)))) {
+            throw 'Unexpected installer version'
+          }
+      - name: Ensure WebView2 Runtime is available for the installed window
+        shell: pwsh
+        run: |
+          $runtime = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $keys = "HKLM:\SOFTWARE\WOW6432Node\$runtime", "HKCU:\SOFTWARE\$runtime"
+          $installed = $keys | ForEach-Object { Get-ItemPropertyValue $_ pv -ErrorAction SilentlyContinue } | Where-Object { $_ -and $_ -ne '0.0.0.0' }
+          if (!$installed) {
+            $setup = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup
+            $signature = Get-AuthenticodeSignature $setup
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw 'Invalid WebView2 installer signature' }
+            $install = Start-Process $setup '/silent /install' -Wait -PassThru
+            if ($install.ExitCode) { throw "WebView2 setup exited with $($install.ExitCode)" }
+          }
+      - name: Verify clean installation and legacy migrations
+        run: ./windows/test-worker-install.ps1
+      - name: Save management window screenshots
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v2dpi-windows-management
+          path: dist/windows/screenshots/*.png
+          if-no-files-found: ignore
+  release:
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - uses: actions/download-artifact@v4
         with:
-          pattern: zapret-local-release-*
-          path: release
-      - name: Collect installers and updater archives
+          name: verified-archive
+      - name: Collect verified packages
         run: |
-          mkdir publish
-          cp release/zapret-local-release-windows-x64/{V2DPI-windows-x64.zip,V2DPI-windows-x64.msi,V2DPI-windows-desktop-*.exe} publish/
-          find release/zapret-local-release-windows-x64 -maxdepth 1 -name 'V2DPI-windows-from-*.delta' -exec cp {} publish/ \;
-          package=release/zapret-local-release-aarch64-apple-darwin
-          (cd "$package" && sha256sum --check SHA256SUMS.txt)
-          cp "$package/V2DPI_${V2DPI_VERSION}_aarch64.dmg" "$package"/V2DPI-macos-aarch64*.zip "$package"/flowseal-source-*.tar.gz publish/
+          echo "$PACKAGE_SHA256  packages.tar" | sha256sum --check
+          mkdir packages publish
+          tar -xf packages.tar -C packages
+          rm packages/windows/installed-files.json
+          cp packages/{windows,macos}/* publish/
       - name: Sign updater manifest
         env:
           V2DPI_UPDATE_SIGNING_KEY: ${{ secrets.V2DPI_UPDATE_SIGNING_KEY }}
@@ -169,7 +135,11 @@ jobs:
           node scripts/sign-update.mjs publish "$V2DPI_VERSION"
           shopt -s nullglob
           (cd publish && sha256sum *.dmg *.zip *.msi *.exe *.delta *.tar.gz update.json update.json.sig > SHA256SUMS.txt)
-      - name: Publish complete release
+      - name: Publish complete release and remove staging draft
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/publish-release.sh publish
+        run: |
+          bash scripts/publish-release.sh publish
+          if [[ $(gh api "repos/$GITHUB_REPOSITORY/releases/$STAGING_DRAFT" --jq .draft) == true ]]; then
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$STAGING_DRAFT"
+          fi
