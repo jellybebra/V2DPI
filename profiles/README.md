@@ -27,7 +27,7 @@
 
 Во всех пяти рекомендуемых профилях с zapret плеер YouTube может получать видео с `googlevideo.com` по HTTP/3 через zapret. Для восьми исключённых кэшей и трёх групп региональных кэшей DNS возвращает NXDOMAIN, а подключения к порту 443 отклоняются по TCP и UDP. Запросы на порт 443 семи указанных в правилах адресов `*.c.youtube.com`, включая `rr3---sn-aj5goc-5j.c.youtube.com`, направляются к запасному узлу Google `rr3---sn-q4fl6nd7.googlevideo.com` с проверкой сертификата исходного имени.
 
-В профилях с zapret страница загрузки конфигураций Proton VPN на `account.protonvpn.com` открывается через `hostfakesplit` по TCP. Для этого адреса QUIC отключён.
+В профилях с zapret страница загрузки конфигураций Proton VPN на `account.protonvpn.com` открывается через `hostfakesplit` по TCP. В режиме «Заблокированное» тот же адрес использует VLESS. В обоих случаях QUIC для этого адреса отключён.
 
 В профилях «Заблокированное» домен `portwatch-vi.xyz` использует VLESS. Для `rutracker.net` и `rutracker.org` эти профили, «Напрямую + zapret» и «WARP + zapret» переключают HTTP/3 на HTTPS по TCP. Профили с zapret применяют `hostfakesplit`, а «Заблокированное» отправляет HTTPS через VLESS.
 

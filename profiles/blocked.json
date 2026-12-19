@@ -108,7 +108,8 @@
         "action": "reject",
         "domain": [
           "rutracker.net",
-          "rutracker.org"
+          "rutracker.org",
+          "account.protonvpn.com"
         ],
         "network": "udp",
         "no_drop": true,
@@ -117,7 +118,8 @@
       {
         "domain": [
           "rutracker.net",
-          "rutracker.org"
+          "rutracker.org",
+          "account.protonvpn.com"
         ],
         "network": "tcp",
         "outbound": "vless",
