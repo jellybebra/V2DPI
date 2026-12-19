@@ -53,7 +53,7 @@
     "--ipcache-hostname=1",
     "--ipcache-lifetime=1800",
     "--filter-tcp=443",
-    "--hostlist-domains=^rutracker.net,^rutracker.org",
+    "--hostlist-domains=^rutracker.net,^rutracker.org,^account.protonvpn.com",
     "--dpi-desync=hostfakesplit",
     "--dpi-desync-hostfakesplit-mod=host=www.google.com",
     "--dpi-desync-repeats=4",
@@ -307,7 +307,8 @@
         "action": "reject",
         "domain": [
           "rutracker.net",
-          "rutracker.org"
+          "rutracker.org",
+          "account.protonvpn.com"
         ],
         "network": "udp",
         "no_drop": true,
@@ -316,7 +317,8 @@
       {
         "domain": [
           "rutracker.net",
-          "rutracker.org"
+          "rutracker.org",
+          "account.protonvpn.com"
         ],
         "network": "tcp",
         "outbound": "dpi",

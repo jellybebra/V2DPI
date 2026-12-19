@@ -4,6 +4,7 @@ pub mod probe;
 pub mod transport;
 pub mod validation;
 pub mod vless;
+pub mod wireguard;
 
 #[cfg(target_os = "macos")]
 mod swift;

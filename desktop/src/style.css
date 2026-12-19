@@ -236,6 +236,8 @@ body:has([role=dialog]) .page > .error { display: none; }
 .route-options button { @apply h-7 cursor-pointer rounded-md px-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-60; }
 .route-options button[data-state=checked] { @apply bg-background text-foreground shadow-sm ring-1 ring-border; }
 @container (max-width: 29rem) {
+  .proton-name { @apply hidden; }
+  .proton-compact { @apply block; }
   .profile-routes { @apply px-3; }
   .route-row { @apply gap-2; }
   .route-label { @apply gap-1.5; }
@@ -251,3 +253,5 @@ body:has([role=dialog]) .page > .error { display: none; }
   .page-profiles .page-heading { @apply mb-2; }
   .route-row { @apply min-h-9 py-px; }
 }
+
+.proton-list { max-height: clamp(7rem, calc(95vh - 21rem), 13.75rem); }

@@ -1,6 +1,7 @@
 //! Download signed GitHub release assets. Installation belongs to the native app.
 pub mod catalog;
 pub mod desktop;
+pub mod proton;
 pub mod routes;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -156,6 +157,7 @@ fn fetch(
     url: &str,
     mut sink: impl Write,
     limit: u64,
+    timeout_secs: u16,
     no_release_ok: bool,
     stopping: Option<&AtomicBool>,
 ) -> Result<bool> {
@@ -183,7 +185,7 @@ fn fetch(
             "--connect-timeout",
             "12",
             "--max-time",
-            if limit > META_LIMIT { "600" } else { "30" },
+            &timeout_secs.to_string(),
             "--user-agent",
             "V2DPI-updater",
             "--write-out",
@@ -266,7 +268,15 @@ fn fetch_bytes(
 ) -> Result<Option<Vec<u8>>> {
     retry_transfer(|| {
         let mut bytes = Vec::new();
-        Ok(fetch(url, &mut bytes, limit, optional, stopping)?.then_some(bytes))
+        Ok(fetch(
+            url,
+            &mut bytes,
+            limit,
+            if limit > META_LIMIT { 600 } else { 30 },
+            optional,
+            stopping,
+        )?
+        .then_some(bytes))
     })
 }
 fn verify_signature(data: &[u8], sig: &[u8], key: &str) -> Result<()> {
@@ -422,6 +432,7 @@ fn download_asset(
             &format!("{}/download/v{v}/{}", release_url(), name),
             output,
             asset.size,
+            600,
             false,
             stopping,
         )?;
@@ -621,7 +632,7 @@ mod tests {
         let stopping = AtomicBool::new(false);
         thread::scope(|scope| {
             let worker =
-                scope.spawn(|| fetch(&url, Vec::new(), META_LIMIT, false, Some(&stopping)));
+                scope.spawn(|| fetch(&url, Vec::new(), META_LIMIT, 30, false, Some(&stopping)));
             let deadline = std::time::Instant::now() + Duration::from_secs(8);
             let _waiting_connection = loop {
                 match listener.accept() {

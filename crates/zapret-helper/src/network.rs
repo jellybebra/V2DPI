@@ -275,6 +275,7 @@ pub(super) fn check_custom(
         .as_array_mut()
         .unwrap()
         .push(v2dpi_profile::transport::outbound("telegram-ws", 49961));
+    v2dpi_profile::wireguard::check_outbounds(&mut config);
     let file = stage.join("check.json");
     atomic_write(&file, &serde_json::to_vec(&config)?, 0o600)?;
     checked(
@@ -520,6 +521,10 @@ fn launch_private(executable: &Path, args: &[&str], config: &Value, log: &File) 
             Ok(())
         });
     }
+    launch_config(command, config)
+}
+
+fn launch_config(mut command: Command, config: &Value) -> Result<Child> {
     let mut child = command.spawn()?;
     if let Err(error) = serde_json::to_writer(child.stdin.take().context("engine stdin")?, config) {
         stop_child(&mut child);
@@ -533,7 +538,7 @@ pub fn start(
     stage: &Path,
     net: &Network,
     dpi: u16,
-    route: Option<&Route>,
+    (route, wireguard): (Option<&Route>, Option<&str>),
     rules: &[super::strategies::DomainRule],
     custom: Option<&super::custom::CustomPolicy>,
 ) -> Result<()> {
@@ -710,6 +715,7 @@ pub fn start(
         dpi,
         ports: &ports,
         log: &log,
+        wireguard,
         rules,
         custom,
     };
@@ -750,6 +756,7 @@ pub fn start(
 }
 
 struct Capture<'a> {
+    wireguard: Option<&'a str>,
     stage: &'a Path,
     net: &'a Network,
     dpi: u16,
@@ -769,10 +776,10 @@ impl Capture<'_> {
             log,
             rules,
             custom,
+            wireguard,
         } = *self;
         let bin = Path::new(INSTALL).join("network");
         let (_, tun, _) = choose_utun()?;
-        let config = stage.join("tun.json");
         let mut policy = sing(&net.interface, net.source, &tun, dpi, ports);
         apply_network_rules(&mut policy, rules);
         if let Some(custom) = custom {
@@ -798,21 +805,23 @@ impl Capture<'_> {
                 "telegram-ws",
                 telegram_ws,
             ));
-        // Validate before launching or modifying system routing.
-        let check = stage.join("check.json");
-        atomic_write(&check, &serde_json::to_vec(&policy)?, 0o600)?;
-        checked(
-            bin.join("sing-box").to_str().unwrap(),
-            &["check", "-c", check.to_str().unwrap()],
-            None,
-        )?;
+        // Never put WireGuard credentials on disk or in a process argument.
+        v2dpi_profile::wireguard::configure(&mut policy, wireguard)?;
         policy["inbounds"][0]["stack"] = json!(stack);
-        atomic_write(&config, &serde_json::to_vec(&policy)?, 0o600)?;
-        runtime.tun = Some(spawn(
-            &bin.join("sing-box"),
-            &["run", "-c", config.to_str().unwrap()],
-            log,
-        )?);
+        let sing = bin.join("sing-box");
+        checked(
+            sing.to_str().unwrap(),
+            &["check", "-c", "stdin"],
+            Some(&policy.to_string()),
+        )?;
+        let mut command = Command::new(sing);
+        command
+            .args(["run", "-c", "stdin"])
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(log.try_clone()?)
+            .stderr(log.try_clone()?);
+        runtime.tun = Some(launch_config(command, &policy)?);
         let route_probe = "9.9.9.9";
         for _ in 0..60 {
             interrupted()?;

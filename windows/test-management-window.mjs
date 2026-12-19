@@ -85,6 +85,12 @@ async function run(scale) {
       else sendSnapshot(id);
       return;
     }
+    if (command === 'probeProton') {
+      assert.equal(payload.hop, 'warp');
+      assert.ok(payload.selection.source.includes('US-FREE#7'));
+      child.stdin.write(JSON.stringify({ id, result: { metric: { country: 'US', ms: 853 } } }) + '\n');
+      return;
+    }
     if (command === 'action' && payload.type === 'checkProfiles') {
       catalogChecks++;
       state.catalogUpdate.available = newerCatalog;
@@ -100,7 +106,11 @@ async function run(scale) {
       Object.assign(state.update, { busy: true, phase: 'download', received: 37, total: 100 });
     }
     if (command === 'action' && payload.type === 'selectProfile') state.selectedProfile = payload.id;
-    if (command === 'action' && payload.type === 'configureProfile') state.routes = payload.routes;
+    if (command === 'action' && payload.type === 'configureProfile') {
+      state.routes = payload.routes;
+      if (payload.proton) state.proton = { original: 'US-FREE#7', selected: payload.proton.server?.name };
+      if (payload.removeProton) state.proton = null;
+    }
     if (command === 'action' && payload.type === 'selectServer') state.selectedServer = payload.id;
     if (command === 'action' && payload.type === 'saveFinderOptions') {
       if (holdFinderSaves) {
@@ -207,10 +217,43 @@ async function run(scale) {
         assert.ok(await youtube.isDisabled(), 'Personal profile stays independent');
         await page.getByRole('button', { name: 'Выбрать', exact: true }).click();
         await youtube.click();
-        assert.equal(await page.getByRole('switch', { name: /ChatGPT/ }).count(), 0);
+        const chatgpt = page.getByRole('combobox', { name: 'ChatGPT', exact: true });
+        const selectChat = async name => {
+          await chatgpt.click();
+          await page.getByRole('option', { name, exact: true }).click();
+        };
+        await chatgpt.click();
+        await page.getByRole('listbox').waitFor();
+        const choices = ['VLESS', 'WARP → Proton VPN', 'VLESS → Proton VPN'];
+        assert.deepEqual(await page.getByRole('option').allTextContents(), choices);
+        await page.getByRole('option', { name: choices[2], exact: true }).click();
+        const dialog = page.getByRole('dialog');
+        await dialog.getByRole('heading', { name: choices[2] }).waitFor();
+        await dialog.getByRole('button', { name: 'Отмена', exact: true }).click();
+        await dialog.waitFor({ state: 'hidden' });
+        assert.equal(await chatgpt.textContent(), 'VLESS');
+        await selectChat(choices[1]);
+        assert.equal(await dialog.getByRole('textbox').count(), 0);
+        assert.equal(await dialog.getByRole('checkbox').count(), 0);
+        assert.equal(await dialog.getByRole('link', {name: /Скачать .conf/}).getAttribute('href'), 'https://account.protonvpn.com/downloads');
+        await dialog.locator('input[type=file]').setInputFiles({
+          name: 'test.conf', mimeType: 'text/plain', buffer: Buffer.from('[Interface]\n[Peer]\n# US-FREE#7'),
+        });
+        const us = dialog.getByRole('radio', { name: /US-FREE#7(?![0-9])/ });
+        assert.ok((await us.innerText()).includes('🇺🇸'));
+        await dialog.getByRole('button', { name: 'Проверить US-FREE#7', exact: true }).click();
+        await us.getByText('853 мс').waitFor();
+        await dialog.getByRole('button', { name: 'Подключить', exact: true }).click();
+        await dialog.waitFor({ state: 'hidden' });
+        await chatgpt.getByText(choices[1], { exact: true }).waitFor();
+        for (const name of [choices[2], choices[0], choices[1], choices[0]]) {
+          await selectChat(name);
+          await chatgpt.getByText(name, { exact: true }).waitFor();
+          assert.equal(await dialog.count(), 0);
+        }
         const foreign = page.locator('.route-row').filter({ hasText: 'Ресурсы, требующие зарубежный IP' });
         assert.ok(await foreign.getByText('VLESS', { exact: true }).isVisible());
-        assert.ok(await foreign.getByText(/ChatGPT, Claude, Gemini, Notion/).isVisible());
+        assert.ok(await foreign.getByText(/Claude, Gemini, Notion/).isVisible());
         await page.getByRole('radiogroup', { name: 'Discord' }).getByRole('radio', { name: 'WARP' }).click();
         const rest = page.getByRole('radiogroup', { name: 'Остальной трафик' });
         const other = page.getByRole('combobox', { name: 'Ресурсы, заблокированные РКН', exact: true });

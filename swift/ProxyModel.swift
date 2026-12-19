@@ -20,6 +20,7 @@ struct ProxySettings: Codable, Sendable {
     var selectedProfileID: String?
     var configurations: [ProfileConfiguration]?
     var warpAccepted: Bool?
+    var wireguard: String?
     var lastEnabled = false
     var fastRetry: Bool?
     var selection: StrategySelection?
@@ -40,6 +41,8 @@ struct ProxySettings: Codable, Sendable {
 }
 
 struct ProxyState: Sendable {
+    var proton: [String:String]?
+    var hasWireGuard: Bool { proton != nil }
     var priorityIndex: Int?
     var port: UInt16 = 49956
     var running = false
@@ -53,6 +56,58 @@ struct ProxyState: Sendable {
 }
 
 actor ProxyService {
+    private func protonRequest(_ selection: Data? = nil) throws -> [String:Any] {
+        var request: [String:Any] = [:]
+        if let source = settings.wireguard { request["previous"] = source }
+        if let selection { request["selection"] = try JSONSerialization.jsonObject(with: selection) }
+        let bytes = try JSONSerialization.data(withJSONObject: request)
+        guard let reply = bytes.withUnsafeBytes({ v2dpi_proton($0.bindMemory(to: UInt8.self).baseAddress, $0.count) })
+            else { throw ProxyError("Ошибка чтения настроек Proton VPN") }
+        defer { v2dpi_free_string(reply) }
+        let object = try JSONSerialization.jsonObject(with: Data(String(cString: reply).utf8)) as? [String:Any] ?? [:]
+        if let error = object["error"] as? String { throw ProxyError(error) }
+        return object
+    }
+
+    private var protonInfo: [String:String]? {
+        guard settings.wireguard != nil, let info = try? protonRequest() else { return nil }
+        return info.compactMapValues { $0 as? String }
+    }
+
+    func protonProbe(_ payload: Data) async throws -> Data {
+        guard let request = try JSONSerialization.jsonObject(with: payload) as? [String:Any],
+              let hop = request["hop"] as? String else { throw ProxyError("Выберите маршрут") }
+        var input: [String:Any] = ["hop":hop]
+        input["selection"] = request["selection"]
+        input["previous"] = settings.wireguard
+        input["active"] = activeConfiguration?.routes?.wireguardVia
+        let data = try JSONSerialization.data(withJSONObject: input)
+        return try await Task.detached(priority: .utility) {
+            let process = Process(), pipe = Pipe(), output = Pipe()
+            process.executableURL = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("v2dpi-agent")
+            process.arguments = ["__proton"]
+            process.standardInput = pipe
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            defer { if process.isRunning { _ = ProcessShutdown.stop(process) } }
+            try pipe.fileHandleForWriting.write(contentsOf: data)
+            try pipe.fileHandleForWriting.close()
+            let deadline = ContinuousClock.now.advanced(by: .seconds(25))
+            while process.isRunning {
+                guard ContinuousClock.now < deadline else { throw ProxyError("Время проверки истекло") }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            return output.fileHandleForReading.readDataToEndOfFile()
+        }.value
+    }
+
+    func protonCredential(_ selection: Data) throws -> String {
+        guard let credential = try protonRequest(selection)["credential"] as? String
+            else { throw ProxyError("Выберите файл .conf из Proton VPN") }
+        return credential
+    }
+
     private let checkTunnel: () throws -> Void
     private let profile: () throws -> Data
     private let clientFactory: () throws -> HelperClient
@@ -245,7 +300,8 @@ actor ProxyService {
         let node = try VLESSProfile.connectionProfile(connection, fastRetry: configuration?.fastRetry ?? settings.fastRetry ?? false)
         try checkTunnel()
         try checkPort(port)
-        let reply = try client!.request("start", port: port, selection: selection, node: node)
+        let wireguard = selection.custom?.usesExit("wireguard") == true ? settings.wireguard : nil
+        let reply = try client!.request("start", port: port, selection: selection, node: node, wireguard: wireguard)
         activeConfiguration = configuration
         priorityIndex = reply.priorityIndex
         running = reply.running
@@ -286,7 +342,7 @@ actor ProxyService {
     }
 
     func state() -> ProxyState {
-        return ProxyState(priorityIndex: running ? priorityIndex : nil, port: settings.port, running: running, enabled: settings.lastEnabled, fastRetry: selectedConfiguration?.fastRetry ?? settings.fastRetry ?? false, error: error, selection: selection, configurations: settings.configurations ?? [], selectedProfileID: settings.selectedProfileID, activeConfiguration: activeConfiguration)
+        return ProxyState(proton: protonInfo, priorityIndex: running ? priorityIndex : nil, port: settings.port, running: running, enabled: settings.lastEnabled, fastRetry: selectedConfiguration?.fastRetry ?? settings.fastRetry ?? false, error: error, selection: selection, configurations: settings.configurations ?? [], selectedProfileID: settings.selectedProfileID, activeConfiguration: activeConfiguration)
     }
 
     func choose(_ candidate: ProxyServer) -> ProxyState {
@@ -537,7 +593,7 @@ actor ProxyService {
         return useRecommended(entry, copying: false)
     }
 
-    func useRecommended(_ entry: RecommendedProfile, copying: Bool) -> ProxyState {
+    func useRecommended(_ entry: RecommendedProfile, copying: Bool, wireguard: String? = nil) -> ProxyState {
         do {
             let key = copying ? UUID().uuidString : entry.key
             let document = copying && selectedConfiguration?.key == entry.key
@@ -548,7 +604,7 @@ actor ProxyService {
                 config.name = ProfileConfiguration.copyName(config.name, among: (settings.configurations ?? []).map(\.name))
             }
             if !copying && entry.id == "configured" { config.routes = entry.routes }
-            return storeConfiguration(config, refreshPolicy: true, select: !copying)
+            return storeConfiguration(config, refreshPolicy: true, select: !copying, wireguard: wireguard)
         } catch { self.error = error.localizedDescription; return state() }
     }
 
@@ -656,13 +712,28 @@ actor ProxyService {
         storeConfiguration(configuration, refreshPolicy: true)
     }
 
-    private func storeConfiguration(_ configuration: ProfileConfiguration, refreshPolicy: Bool, select: Bool = false) -> ProxyState {
+    private func storeConfiguration(_ configuration: ProfileConfiguration, refreshPolicy: Bool, select: Bool = false, wireguard: String? = nil) -> ProxyState {
         let before = settings
         let wasEnabled = settings.lastEnabled
         var activationAttempted = false
         error = nil
         do {
             var updated = configuration
+            if let wireguard {
+                if !wireguard.isEmpty {
+                    if let message = Data(wireguard.utf8).withUnsafeBytes({ bytes in
+                        v2dpi_wireguard_error(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+                    }) {
+                        defer { v2dpi_free_string(message) }
+                        throw ProxyError(String(cString: message))
+                    }
+                }
+                settings.wireguard = wireguard.isEmpty ? nil : wireguard
+            }
+            let usesWireGuard = updated.selection.custom?.usesExit("wireguard") == true
+            if usesWireGuard {
+                guard settings.wireguard != nil else { throw ProxyError("Выберите файл .conf из Proton VPN") }
+            }
             updated.name = updated.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !updated.name.isEmpty && updated.name.count <= 100 else { throw ProxyError("Название профиля: от 1 до 100 символов") }
             if !updated.key.hasPrefix("recommended:") {
@@ -686,7 +757,7 @@ actor ProxyService {
             else { configs.append(updated) }
             settings.configurations = configs
             if select { settings.selectedProfileID = updated.key }
-            let changed = previous?.key != updated.key || previous?.selection != updated.selection || previous?.fastRetry != updated.fastRetry
+            let changed = (usesWireGuard && before.wireguard != settings.wireguard) || previous?.key != updated.key || previous?.selection != updated.selection || previous?.fastRetry != updated.fastRetry
             if settings.selectedProfileID == updated.key && changed && wasEnabled {
                 activationAttempted = true
                 try stop(); try start(allowInstall: false)
@@ -814,14 +885,22 @@ final class ProxyModel: ObservableObject {
         }.value
     }
 
-    func configureProfile(_ routes: ProfileRoutes) async throws {
+    func probeProton(_ payload: Data) async throws -> Data {
+        guard !busy && state.running else { throw ProxyError("Включите подключение V2DPI для проверки") }
+        return try await service.protonProbe(payload)
+    }
+
+    func configureProfile(_ routes: ProfileRoutes, wireguard: String? = nil, proton: Data? = nil) async throws {
         guard !busy else { throw ProxyError("Дождитесь завершения операции") }
         operation = .working
         defer { operation = .idle }
+        let credential: String?
+        if let proton { credential = try await service.protonCredential(proton) }
+        else { credential = wireguard }
         let next = try await loadCatalog(applyingUpdate: false, routes: routes)
         guard let entry = next.profiles.first else { throw ProxyError("Нет встроенного профиля") }
         if state.enabled { await probes.shutdown() }
-        update(await service.useRecommended(entry, copying: false))
+        update(await service.useRecommended(entry, copying: false, wireguard: credential))
         if let error = state.error { throw ProxyError(error) }
         catalog = next
     }

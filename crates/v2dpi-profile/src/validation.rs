@@ -49,7 +49,15 @@ fn rules(v: &Value, dns: bool) -> Result<()> {
             ensure!(
                 matches!(
                     tag.as_str(),
-                    Some("direct" | "vless" | "dpi" | "warp" | "telegram-ws")
+                    Some(
+                        "direct"
+                            | "vless"
+                            | "dpi"
+                            | "warp"
+                            | "telegram-ws"
+                            | "wireguard-warp"
+                            | "wireguard-vless"
+                    )
                 ),
                 "Неизвестный исходящий маршрут"
             );
@@ -270,8 +278,10 @@ pub fn parse(text: &str) -> Result<Value> {
             "Нужен тег DNS"
         );
         ensure!(
-            srv.get("detour")
-                .is_none_or(|d| matches!(d.as_str(), Some("direct" | "vless" | "dpi" | "warp"))),
+            srv.get("detour").is_none_or(|d| matches!(
+                d.as_str(),
+                Some("direct" | "vless" | "dpi" | "warp" | "wireguard-warp" | "wireguard-vless")
+            )),
             "Неизвестный маршрут DNS"
         );
     }

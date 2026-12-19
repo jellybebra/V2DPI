@@ -36,6 +36,7 @@ use v2dpi_windows_network::{ServerRoute, SessionError};
 
 #[derive(Serialize, Deserialize)]
 struct Request {
+    wireguard: Option<String>,
     uri: ServerRoute,
     profile: String,
     port: u16,
@@ -73,9 +74,20 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn reconfigure(&self, uri: ServerRoute, profile: String, port: u16) -> Result<(), String> {
+    pub fn reconfigure(
+        &self,
+        uri: ServerRoute,
+        profile: String,
+        port: u16,
+        wireguard: Option<String>,
+    ) -> Result<(), String> {
         self.changes
-            .send(Request { uri, profile, port })
+            .send(Request {
+                uri,
+                profile,
+                port,
+                wireguard,
+            })
             .map_err(|_| "Сетевой помощник завершился".into())
     }
 }
@@ -153,13 +165,23 @@ fn available(pipe: &File) -> Result<u32, String> {
     Ok(size)
 }
 
-pub fn connect(uri: ServerRoute, profile: String, port: u16) -> Connection {
+pub fn connect(
+    uri: ServerRoute,
+    profile: String,
+    port: u16,
+    wireguard: Option<String>,
+) -> Connection {
     let (updates, events) = mpsc::channel();
     let (stop, interrupt) = mpsc::channel();
     let (changes, pending) = mpsc::channel();
     thread::spawn(move || {
         let end = supervise(
-            Request { uri, profile, port },
+            Request {
+                uri,
+                profile,
+                port,
+                wireguard,
+            },
             &interrupt,
             &pending,
             &updates,
@@ -374,7 +396,13 @@ fn run_session(pipe: &mut File, directory: &Path) -> Result<(), String> {
             // A new session already resolves the post-resume interface. A wake
             // during startup is still observed by the next health check.
             service::take_resume();
-            v2dpi_windows_network::try_start_route(&r.uri, &r.profile, r.port, directory)
+            v2dpi_windows_network::try_start_with_wireguard(
+                &r.uri,
+                &r.profile,
+                r.port,
+                directory,
+                r.wireguard.as_deref(),
+            )
         },
         |s| {
             if service::take_resume() {
@@ -579,6 +607,7 @@ mod tests {
         });
         wait_for_client(&pipe);
         let mut r = Request {
+            wireguard: None,
             uri: ServerRoute::Single(
                 "vless://00000000-0000-4000-8000-000000000001@vpn.example:443?security=tls".into(),
             ),
@@ -629,6 +658,7 @@ mod tests {
         });
         wait_for_client(&pipe);
         let mut r = Request {
+            wireguard: None,
             uri: ServerRoute::WithoutServer,
             profile: include_str!("../../network/src/legacy-default.json").into(),
             port: 52000,
@@ -675,6 +705,7 @@ mod tests {
         let client = thread::spawn(move || worker_for(pid, &env::current_exe().unwrap()));
         wait_for_client(&pipe);
         let bad_request = Request {
+            wireguard: None,
             uri: ServerRoute::Single(String::new()),
             profile: " ".repeat(280_000),
             port: 0,

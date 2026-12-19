@@ -313,7 +313,13 @@ impl Endpoint {
     }
 }
 
-fn start_session(uri: &ServerRoute, json: &str, port: u16, app: &Path) -> Result<Session> {
+fn start_session(
+    uri: &ServerRoute,
+    json: &str,
+    port: u16,
+    app: &Path,
+    wireguard: Option<&str>,
+) -> Result<Session> {
     let policy = validation::parse(json)?;
     let needs = |tag| {
         v2dpi_profile::transport::uses(
@@ -485,6 +491,7 @@ fn start_session(uri: &ServerRoute, json: &str, port: u16, app: &Path) -> Result
     } else {
         None
     };
+    v2dpi_profile::wireguard::configure(&mut config, wireguard)?;
     let config = serde_json::to_vec(&config)?;
     let tunnel = launch(
         &network,
@@ -541,7 +548,17 @@ pub fn try_start_route(
     port: u16,
     app: &Path,
 ) -> Result<Session, SessionError> {
-    start_session(uri, json, port, app).map_err(|e| {
+    try_start_with_wireguard(uri, json, port, app, None)
+}
+
+pub fn try_start_with_wireguard(
+    uri: &ServerRoute,
+    json: &str,
+    port: u16,
+    app: &Path,
+    wireguard: Option<&str>,
+) -> Result<Session, SessionError> {
+    start_session(uri, json, port, app, wireguard).map_err(|e| {
         if e.is::<NetworkUnavailable>() {
             SessionError::Network(format!("{e:#}"))
         } else {
@@ -555,7 +572,8 @@ pub fn check_profile(json: &str, app: &Path) -> Result<(), String> {
     fn check(json: &str, app: &Path) -> Result<()> {
         let profile = validation::parse(json)?;
         let network = app.join("network");
-        let conf = profile::sing_config(&profile, 49880, 49222, 49223)?;
+        let mut conf = profile::sing_config(&profile, 49880, 49222, 49223)?;
+        v2dpi_profile::wireguard::check_outbounds(&mut conf);
         let engine_profile = profile::engine_profile(&profile)?;
         let args = profile::winws_args(&engine_profile, 1)?;
         let mut child = Command::new(network.join("sing-box.exe"))

@@ -247,6 +247,9 @@ export function Profiles({
         {s.routes && (
           <ProfileRoutes
             routes={s.routes}
+            saved={s.proton}
+            error={error}
+            clearError={clearError}
             act={act}
             canVless={s.auto || !!s.selectedServer}
             disabled={locked || !selected}

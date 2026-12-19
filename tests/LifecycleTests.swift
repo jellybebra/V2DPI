@@ -1018,6 +1018,18 @@ struct LifecycleTests {
         try files.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: root) }
         let child = root.appendingPathComponent("v2dpi-desktop")
+        let secret = Data(repeating: 1, count: 32).base64EncodedString()
+        let peerKey = Data(repeating: 3, count: 32).base64EncodedString()
+        let conf = """
+        [Interface]
+        PrivateKey = \(secret)
+        Address = 10.2.0.2/32
+        [Peer]
+        PublicKey = \(Data(repeating: 2, count: 32).base64EncodedString())
+        AllowedIPs = 0.0.0.0/0
+        Endpoint = 192.0.2.5:51820
+        """
+        let jsonConf = String(decoding: try JSONEncoder().encode(conf), as: UTF8.self)
         let fixture = """
         #!/bin/sh
         set -eu
@@ -1031,6 +1043,8 @@ struct LifecycleTests {
         IFS= read -r line && printf '%s' "$line" > configured
         echo '{"id":4,"command":"profileDocument","payload":{"id":"recommended:configured"}}'
         IFS= read -r line && printf '%s' "$line" > exported
+        printf '%s\\n' '{"id":5,"command":"action","payload":{"type":"configureProfile","proton":{"source":\(jsonConf),"server":{"name":"US-FREE#46","ip":"192.0.2.46","publicKey":"\(peerKey)"}},"routes":{"ru":"warp","youtube":"vless","discord":"warp","telegram":"ws","meta":"zapret","twitter":"warp","other":"mixedWarp","remaining":"direct"}}}'
+        IFS= read -r line && printf '%s' "$line" > proton
         IFS= read -r line && printf '%s' "$line" > navigation
         IFS= read -r line && printf '%s' "$line" > reopen
         """
@@ -1079,6 +1093,11 @@ struct LifecycleTests {
         precondition((configured?["routes"] as? [String: Any])?["other"] as? String == "mixedWarp")
         precondition((configured?["routes"] as? [String: Any])?["ai"] == nil)
         let exported = try await response("exported")["result"] as? String
+        let reply = try await response("proton")
+        let updated = reply["result"] as? [String: Any]
+        precondition(updated?["proton"] as? [String: String] == ["original":"Из файла","selected":"US-FREE#46"])
+        let rendered = try JSONSerialization.data(withJSONObject: reply)
+        precondition(!String(decoding: rendered, as: UTF8.self).contains(secret))
         let portable = try EditableProfileConfiguration.parse(exported ?? "")
         let restored = await ProxyService(settingsURL: settings).state()
         let saved = restored.configurations.first { $0.key == restored.selectedProfileID }!
@@ -1086,6 +1105,39 @@ struct LifecycleTests {
         precondition(saved.routes?.remaining == "direct" && saved.routes?.youtube == "vless" && saved.routes?.discord == "warp")
         let reloaded = try RecommendedCatalog.load(directory: root, key: saved.key, routes: saved.routes, applyingUpdate: false)
         precondition(reloaded.profiles.first?.document == portable && reloaded.update(for: saved) == nil)
+        var choices = saved.routes!
+        try await model.configureProfile(saved.routes!, wireguard: conf)
+        precondition(model.state.hasWireGuard && model.state.configurations.first { $0.key == saved.key }?.routes?.wireguardVia == nil)
+        let peer: [String:Any] = ["name": "US-FREE#46", "ip": "192.0.2.46", "publicKey": peerKey]
+        try await model.configureProfile(saved.routes!, proton: JSONSerialization.data(withJSONObject: ["server":peer]))
+        let protonRestored = await ProxyService(settingsURL: settings).state()
+        precondition(protonRestored.proton == ["original":"Из файла","selected":"US-FREE#46"])
+        try await model.configureProfile(saved.routes!, proton: Data("{}".utf8))
+        precondition(model.state.proton == ["original":"Из файла"])
+        choices.wireguardVia = "warp"
+        try await model.configureProfile(choices)
+        precondition(model.state.configurations.first { $0.key == saved.key }?.routes?.wireguardVia == "warp")
+        choices.wireguardVia = "vless"
+        try await model.configureProfile(choices)
+        let wireguardState = await ProxyService(settingsURL: settings).state()
+        let built = wireguardState.configurations.first { $0.key == saved.key }!
+        precondition(wireguardState.hasWireGuard && built.routes == choices)
+        let exportedWireGuard = try EditableProfileConfiguration(built).text()
+        precondition(exportedWireGuard.contains("wireguard-vless") && !exportedWireGuard.contains(secret))
+        precondition(!model.connectionReport(version: "test").contains(secret))
+        do {
+            try await model.configureProfile(choices, wireguard: "invalid")
+            preconditionFailure("Accepted an invalid WireGuard configuration")
+        } catch { precondition(!error.localizedDescription.contains(secret)) }
+        let afterError = try JSONDecoder().decode(ProxySettings.self, from: Data(contentsOf: settings))
+        precondition(afterError.wireguard == conf)
+        try await model.configureProfile(saved.routes!)
+        precondition(model.state.hasWireGuard)
+        try await model.configureProfile(choices)
+        try await model.configureProfile(saved.routes!, wireguard: "")
+        let deleted = try JSONDecoder().decode(ProxySettings.self, from: Data(contentsOf: settings))
+        precondition(deleted.wireguard == nil && !model.state.hasWireGuard)
+        print("PASS: WireGuard import, private storage, rejected replacement, reactivation and removal")
         let copy = await service.useRecommended(reloaded.profiles[0], copying: true)
         precondition(copy.configurations.last?.routes == nil && copy.selectedProfileID == saved.key)
         try window.show(.profiles)

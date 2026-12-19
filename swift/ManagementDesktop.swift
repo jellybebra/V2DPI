@@ -110,6 +110,20 @@ final class ManagementDesktop {
               let id = request["id"] as? Int else { throw ProxyError("Некорректный запрос окна управления") }
         do {
             switch request["command"] as? String {
+            case "probeProton":
+                guard let payload = request["payload"] as? [String:Any] else { throw ProxyError("Нет параметров проверки") }
+                let data = try JSONSerialization.data(withJSONObject: payload)
+                // Keep processing snapshots while the network check is in flight.
+                Task {
+                    do {
+                        let reply = try await model.probeProton(data)
+                        guard let result = try JSONSerialization.jsonObject(with: reply) as? [String:Any]
+                            else { throw ProxyError("Нет результата проверки") }
+                        if let error = result["error"] as? String { throw ProxyError(error) }
+                        try send(["id":id, "result":result], to: writer)
+                    } catch { try? send(["id":id, "error":error.localizedDescription], to: writer) }
+                }
+                return
             case "connectionReport":
                 try send(["id": id, "result": model.connectionReport(version: updates.installedVersion)], to: writer)
                 return
@@ -234,7 +248,7 @@ final class ManagementDesktop {
         return [
             "theme": AppearanceSettings.shared.theme.rawValue, "hideOnStartup": AppearanceSettings.shared.hideOnStartup,
             "showInDock": AppearanceSettings.shared.showInDock,
-            "connectionReport": true,
+            "connectionReport": true, "proton": model.state.proton as Any,
             "port": model.state.port, "autostart": loginStatus == .enabled || loginStatus == .requiresApproval,
             "servers": servers, "profiles": profiles, "routes": routes as Any, "finder": finderState,
             "catalogUpdate": ["available": model.catalogUpdateAvailable, "busy": model.catalogChecking,
@@ -376,7 +390,8 @@ final class ManagementDesktop {
                 }
             case "configureProfile":
                 guard let object = action["routes"] as? [String: Any] else { throw ProxyError("Нет настроек маршрутизации") }
-                try await model.configureProfile(JSONDecoder().decode(ProfileRoutes.self, from: JSONSerialization.data(withJSONObject: object)))
+                try await model.configureProfile(JSONDecoder().decode(ProfileRoutes.self, from: JSONSerialization.data(withJSONObject: object)), wireguard: action["removeProton"] as? Bool == true ? "" : nil,
+                    proton: try action["proton"].map { try JSONSerialization.data(withJSONObject: $0) })
             case "selectProfile":
                 let id = try string("id")
                 if let profile = model.catalog.profiles.first(where: { $0.key == id }) { model.useRecommended(profile) }

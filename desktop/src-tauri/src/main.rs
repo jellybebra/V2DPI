@@ -83,6 +83,25 @@ async fn finder_options(state: State<'_, Desktop>) -> Result<Value, String> {
 }
 
 #[tauri::command]
+async fn probe_proton(state: State<'_, Desktop>, payload: Value) -> Result<Value, String> {
+    state.native()?.request("probeProton", payload).await
+}
+
+#[tauri::command]
+fn open_proton_downloads() -> Result<(), String> {
+    webbrowser::open("https://account.protonvpn.com/downloads")
+        .map_err(|_| "Не удалось открыть страницу загрузки Proton VPN".to_string())
+}
+
+#[tauri::command]
+async fn proton_servers() -> Result<Vec<Value>, String> {
+    tauri::async_runtime::spawn_blocking(v2dpi_update::proton::servers)
+        .await
+        .map_err(|_| "Ошибка загрузки каталога Proton VPN".to_owned())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn preview_profile(
     routes: v2dpi_update::routes::Routes,
 ) -> Result<v2dpi_update::routes::BuiltIn, String> {
@@ -169,6 +188,9 @@ fn main() {
             action,
             profile_document,
             preview_profile,
+            open_proton_downloads,
+            proton_servers,
+            probe_proton,
             finder_options,
             import_profile_file,
             export_profile_file,

@@ -5443,6 +5443,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "v2dpi-update",
+ "webbrowser",
 ]
 
 [[package]]

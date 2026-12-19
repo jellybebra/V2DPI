@@ -131,6 +131,29 @@ private struct NativeRoutes: View {
     var body: some View {
         VStack(spacing: 10) {
             if !canVless { Text("Для VLESS добавьте или выберите сервер.").font(.caption) }
+            HStack {
+                Picker("ChatGPT", selection: binding(\.wireguardVia)) {
+                    Text("VLESS").tag(nil as String?).disabled(!canVless)
+                    Text("VLESS → Proton VPN").tag("vless" as String?).disabled(!canVless)
+                    Text("WARP → Proton VPN").tag("warp" as String?)
+                }
+                Button("Загрузить .conf") {
+                    let panel = NSOpenPanel()
+                    panel.allowedContentTypes = [UTType(filenameExtension: "conf") ?? .plainText]
+                    guard panel.runModal() == .OK, let url = panel.url else { return }
+                    Task {
+                        do {
+                            let file = try FileHandle(forReadingFrom: url)
+                            defer { try? file.close() }
+                            guard let data = try file.read(upToCount: 16385), !data.isEmpty,
+                                  let text = String(data: data, encoding: .utf8) else { throw ProxyError("Не удалось прочитать файл Proton VPN") }
+                            var next = routes
+                            next.wireguardVia = next.wireguardVia ?? "warp"
+                            try await model.configureProfile(next, wireguard: text)
+                        } catch { model.notice = error.localizedDescription }
+                    }
+                }
+            }
             service("YouTube", \.youtube)
             service("Discord", \.discord)
             service("Telegram", \.telegram, local: "WebSocket", tag: "ws")
@@ -146,7 +169,7 @@ private struct NativeRoutes: View {
             HStack {
                 VStack(alignment: .leading) {
                     Text("Ресурсы, требующие зарубежный IP")
-                    Text("ChatGPT, Claude, Gemini, Notion и другие").font(.caption).foregroundStyle(.secondary)
+                    Text("Claude, Gemini, Notion и другие").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Text(canVless ? "VLESS" : "Нужен зарубежный сервер")

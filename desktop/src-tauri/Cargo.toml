@@ -13,6 +13,7 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+webbrowser = "1.2.8"
 v2dpi-update = { path = "../../crates/v2dpi-update" }
 tauri = { version = "2", features = [] }
 serde.workspace = true

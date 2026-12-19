@@ -1,5 +1,6 @@
 mod profile;
 pub use v2dpi_profile::probe::ProbeTransport;
+pub use v2dpi_profile::wireguard::{proton_info, select_proton, validate as validate_wireguard};
 #[cfg(any(windows, test))]
 mod uplink;
 mod validation;
@@ -19,7 +20,8 @@ mod xray;
 pub use probe::{finder, probe, system_curl};
 #[cfg(windows)]
 pub use session::{
-    check_profile, start_profile, start_route, try_start_route, Session, SessionError,
+    check_profile, start_profile, start_route, try_start_route, try_start_with_wireguard, Session,
+    SessionError,
 };
 #[cfg(windows)]
 pub use stage::prepare_worker_environment;

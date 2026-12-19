@@ -82,9 +82,10 @@ extern "C" fn stop_signal(_: libc::c_int) {
     STOP.store(true, Ordering::SeqCst);
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
+    wireguard: Option<String>,
     command: String,
     node: Option<serde_json::Value>,
     port: Option<u16>,
@@ -189,6 +190,7 @@ impl Network {
 
 #[derive(Deserialize)]
 struct WorkerInput {
+    wireguard: Option<String>,
     #[serde(default)]
     network_key: Option<String>,
     node: Option<network::Route>,
@@ -975,6 +977,7 @@ fn worker(
     node: Option<network::Route>,
     capture: bool,
     expected_network: Option<String>,
+    wireguard: Option<&str>,
 ) -> Result<()> {
     root_required()?;
     signals();
@@ -1127,7 +1130,7 @@ fn worker(
             stage.path(),
             &network,
             port,
-            node.as_ref(),
+            (node.as_ref(), wireguard),
             rules,
             selection.custom.as_ref(),
         )?;
@@ -1169,6 +1172,7 @@ impl WorkerProcess {
         port: u16,
         selection: &Selection,
         node: Option<&network::Route>,
+        wireguard: Option<&str>,
         network_key: Option<&str>,
     ) -> Result<Self> {
         let mut child = Command::new(Path::new(INSTALL).join("zapret-helper"))
@@ -1189,7 +1193,7 @@ impl WorkerProcess {
         let mut lifetime = child.stdin.take().context("Worker stdin")?;
         serde_json::to_writer(
             &mut lifetime,
-            &serde_json::json!({"node":node,"selection":selection,"network_key":network_key}),
+            &serde_json::json!({"node":node,"wireguard":wireguard,"selection":selection,"network_key":network_key}),
         )?;
         lifetime.write_all(b"\n")?;
         let output = BufReader::new(child.stdout.take().context("Worker has no output")?);
@@ -1392,7 +1396,16 @@ impl Controller {
         if let Err(e) = valid_port(port) {
             return self.reject(e);
         }
-        if self.worker.is_some() && self.status.port == port && self.status.selection == selection {
+        if let Some(text) = &req.wireguard {
+            if let Err(e) = v2dpi_profile::wireguard::validate(text) {
+                return self.reject(e);
+            }
+        }
+        if req.wireguard.is_none()
+            && self.worker.is_some()
+            && self.status.port == port
+            && self.status.selection == selection
+        {
             return self.status.clone();
         }
         // Check a new port before stopping an existing listener.
@@ -1415,7 +1428,13 @@ impl Controller {
             Ok(value) => value,
             Err(e) => return self.reject(e),
         };
-        match WorkerProcess::start(port, &selection, node.as_ref(), req.network_key.as_deref()) {
+        match WorkerProcess::start(
+            port,
+            &selection,
+            node.as_ref(),
+            req.wireguard.as_deref(),
+            req.network_key.as_deref(),
+        ) {
             Ok(worker) => {
                 let probe = worker.probe.clone();
                 self.worker = Some(worker);
@@ -1685,13 +1704,13 @@ fn main_inner() -> Result<()> {
         Some("--serve") => serve()?,
         Some("--uninstall") => uninstall()?,
         #[cfg(debug_assertions)]
-        Some("--probe-dpi") => worker(port, selection, None, false, None)?,
+        Some("--probe-dpi") => worker(port, selection, None, false, None, None)?,
         Some("--worker") => {
             let mut data = String::new();
             std::io::stdin().lock().take(1_200_000).read_line(&mut data)?;
             let input: WorkerInput = serde_json::from_str(&data)?;
             input.selection.validate()?;
-            worker(port, input.selection, input.node, true, input.network_key)?
+            worker(port, input.selection, input.node, true, input.network_key, input.wireguard.as_deref())?
         },
         Some("--broker") => broker(value(&args, "--interface")?.context("Missing interface")?, value(&args, "--source-ip")?.context("Missing source IP")?.parse()?, port, args.iter().any(|a| a == "--youtube-startup-retry"))?,
         Some("--check") => {

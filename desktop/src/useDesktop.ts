@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
+import { originalServer } from "./proton"
 import { advancePreviewUpdate, createPreview, previewAction, previewRoutes } from "./preview"
 import type { Action, Page, Snapshot } from "./types"
 
@@ -115,7 +116,13 @@ export function useDesktop() {
       }
       try {
         if (mode === "preview" && action.type === "configureProfile") {
-          setSnapshot(await previewRoutes(snapshot, action.routes))
+          const next = await previewRoutes(snapshot, action.routes)
+          if (action.removeProton) next.proton = null
+          if (action.proton) next.proton = {
+            original: action.proton.source ? originalServer(action.proton.source) : snapshot.proton?.original,
+            selected: action.proton.server?.name,
+          }
+          setSnapshot(next)
           return true
         }
         if (mode === "preview" && action.type === "refreshGroup") {

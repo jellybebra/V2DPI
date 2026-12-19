@@ -48,6 +48,9 @@ enum Action {
         value: String,
     },
     ConfigureProfile {
+        proton: Option<Value>,
+        #[serde(default, rename = "removeProton")]
+        remove_proton: bool,
         routes: v2dpi_update::routes::Routes,
     },
     SelectProfile {
@@ -219,6 +222,21 @@ pub(super) fn server_id(uri: &str) -> String {
     format!("{:x}", Sha256::digest(uri.as_bytes()))
 }
 
+fn proton_probe(input: Value) -> std::io::Result<Value> {
+    use std::os::windows::process::CommandExt;
+    let mut child = Command::new(std::env::current_exe()?.with_file_name("v2dpi-agent.exe"))
+        .arg("__proton")
+        .creation_flags(0x08000000)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let wrote = serde_json::to_writer(child.stdin.take().unwrap(), &input);
+    let output = child.wait_with_output()?;
+    wrote?;
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
 impl Manager {
     fn identifier(self) -> &'static str {
         match self {
@@ -305,6 +323,30 @@ impl Desktop {
                 "connectionReport" => Ok(Value::String(
                     self.history.report(&self.model, self.updater.version()),
                 )),
+                "probeProton" => {
+                    if !self.model.enabled || self.model.busy {
+                        Err("Включите подключение V2DPI для проверки".to_string())
+                    } else {
+                        let settings = &self.model.settings;
+                        let input = json!({"previous":settings.wireguard,
+                            "active":settings.routes.and_then(|r|r.wireguard_via),
+                            "selection":req.payload["selection"],"hop":req.payload["hop"]});
+                        let sender = session.outgoing.clone();
+                        std::thread::spawn(move || {
+                            let reply = match proton_probe(input) {
+                                Ok(result) if result["error"].is_string() => {
+                                    json!({"id":req.id,"error":result["error"]})
+                                }
+                                Ok(result) => json!({"id":req.id,"result":result}),
+                                Err(_) => {
+                                    json!({"id":req.id,"error":"Не удалось проверить сервер Proton VPN"})
+                                }
+                            };
+                            let _ = sender.send(reply);
+                        });
+                        continue;
+                    }
+                }
                 "snapshot" => Ok(self.desktop_snapshot()),
                 "finderOptions" => {
                     serde_json::to_value(&self.model.settings.finder).map_err(|e| e.to_string())
@@ -397,7 +439,7 @@ impl Desktop {
             "selectedServer": selected.and_then(|i| servers.get(i)).map(|s| &s["id"]),
             "needsVless": settings.current_profile().is_some() && settings.needs_vless().unwrap_or(true),
             "selectedProfile": (!settings.profile.is_empty()).then_some(&settings.profile),
-            "servers": servers, "profiles": profiles, "routes": self.model.built_in.routes,
+            "servers": servers, "profiles": profiles, "routes": self.model.built_in.routes, "proton": settings.wireguard.as_deref().and_then(v2dpi_windows_network::proton_info),
             "catalogUpdate": {"available": self.model.catalog_update_available(),
                               "busy": self.model.checking_catalog(), "error": self.model.catalog_error},
             "refreshingGroup": self.model.refreshing_subscription().map(server_id),
@@ -519,7 +561,26 @@ impl Desktop {
             SaveFinderOptions { options } => self.finder.save_options(&mut self.model, options)?,
             Check => self.model.check_servers(|_| true),
             SelectServer { id } => self.model.choose_server(self.server_index(&id)?, hwnd),
-            ConfigureProfile { routes } => self.model.configure_profile(routes)?,
+            ConfigureProfile {
+                routes,
+                proton,
+                remove_proton,
+            } => {
+                let wireguard = if remove_proton {
+                    Some(String::new())
+                } else {
+                    proton
+                        .map(|selection| {
+                            v2dpi_windows_network::select_proton(
+                                self.model.settings.wireguard.as_deref(),
+                                &selection,
+                            )
+                        })
+                        .transpose()
+                        .map_err(|e| e.to_string())?
+                };
+                self.model.configure_profile(routes, wireguard)?
+            }
             SelectProfile { id } => {
                 if !self
                     .model

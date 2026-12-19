@@ -9,7 +9,7 @@ use widgets::Icon;
 const MAX_JSON: u64 = 2 * 1024 * 1024;
 
 fn profile_routes(ui: &mut Ui, routes: &mut v2dpi_update::routes::Routes, can_vless: bool) {
-    use v2dpi_update::routes::{Other, Service, Telegram, TrafficRoute};
+    use v2dpi_update::routes::{Other, Service, Telegram, TrafficRoute, WireGuardHop};
     if !can_vless {
         ui.label("Для VLESS добавьте или выберите сервер.");
     }
@@ -55,7 +55,23 @@ fn profile_routes(ui: &mut Ui, routes: &mut v2dpi_update::routes::Routes, can_vl
         })
         .on_hover_text("Для этих сайтов нужен сервер с IP за пределами РФ");
     });
-    ui.weak("ChatGPT, Claude, Gemini, Notion и другие");
+    ui.weak("Claude, Gemini, Notion и другие");
+    ui.horizontal_wrapped(|ui| {
+        ui.label("ChatGPT");
+        ui.add_enabled_ui(can_vless, |ui| {
+            ui.selectable_value(&mut routes.wireguard_via, None, "VLESS");
+            ui.selectable_value(
+                &mut routes.wireguard_via,
+                Some(WireGuardHop::Vless),
+                "VLESS → Proton VPN",
+            );
+        });
+        ui.selectable_value(
+            &mut routes.wireguard_via,
+            Some(WireGuardHop::Warp),
+            "WARP → Proton VPN",
+        );
+    });
     for (label, route) in [
         ("Трафик РФ", &mut routes.ru),
         ("Остальной трафик", &mut routes.remaining),
@@ -670,6 +686,7 @@ impl Desktop {
             }
         });
         let mut routes = self.model.built_in.routes;
+        let mut wireguard = None;
         ui.add_enabled_ui(
             !self.model.busy && self.model.settings.profile == self.model.built_in.entry.key(),
             |ui| {
@@ -678,12 +695,37 @@ impl Desktop {
                     &mut routes,
                     self.model.settings.cascade.enabled || self.model.settings.selected.is_some(),
                 );
+                if ui.button("Загрузить .conf Proton VPN").clicked() {
+                    if let Some(file) = rfd::FileDialog::new()
+                        .add_filter("Proton VPN", &["conf"])
+                        .pick_file()
+                    {
+                        match File::open(file).and_then(|f| {
+                            let mut text = String::new();
+                            f.take(16385).read_to_string(&mut text)?;
+                            Ok(text)
+                        }) {
+                            Ok(text) if !text.is_empty() => {
+                                wireguard = Some(text);
+                                routes
+                                    .wireguard_via
+                                    .get_or_insert(v2dpi_update::routes::WireGuardHop::Warp);
+                            }
+                            _ => {
+                                self.error = Some((
+                                    Manager::Profiles,
+                                    "Не удалось прочитать файл Proton VPN".into(),
+                                ))
+                            }
+                        }
+                    }
+                }
             },
         );
-        if routes != self.model.built_in.routes {
+        if routes != self.model.built_in.routes || wireguard.is_some() {
             self.error = self
                 .model
-                .configure_profile(routes)
+                .configure_profile(routes, wireguard)
                 .err()
                 .map(|e| (Manager::Profiles, e));
         }

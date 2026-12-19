@@ -48,6 +48,7 @@ export interface AppUpdate {
 type Tunnel = "vless" | "warp"
 type Service = "zapret" | Tunnel
 export interface Routes {
+  wireguardVia?: Tunnel
   youtube: Service
   discord: Service
   telegram: "ws" | Tunnel
@@ -57,7 +58,11 @@ export interface Routes {
   ru: "direct" | Tunnel
   remaining: "direct" | Tunnel
 }
+export interface ProtonInfo { original?: string | null; selected?: string | null }
+export interface ProtonPeer { name: string; ip: string; publicKey: string }
+export interface ProtonSelection { source?: string; server?: ProtonPeer }
 export interface Snapshot {
+  proton?: ProtonInfo | null
   routes?: Routes
   catalogUpdate?: { available: boolean; busy: boolean; error?: string | null }
   update?: AppUpdate
@@ -87,7 +92,7 @@ export interface Snapshot {
 export type Action =
   | { type: "setTheme"; theme: Theme }
   | { type: "setHideOnStartup" | "setShowInDock"; enabled: boolean }
-  | { type: "configureProfile"; routes: Routes }
+  | { type: "configureProfile"; routes: Routes; proton?: ProtonSelection; removeProton?: boolean }
   | { type: "importProfile"; json: string; id?: string }
   | { type: "toggle" | "check" | "startFinder" | "stopFinder" | "checkProfiles" | "refreshProfiles" | "installUpdate" | "checkUpdate" | "copySubscription" }
   | { type: "copyProfile" | "removeProfile" | "addFound" | "copyFound" | "checkGroup" | "refreshGroup"; id: string }

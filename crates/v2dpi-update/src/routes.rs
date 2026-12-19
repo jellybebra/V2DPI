@@ -45,6 +45,22 @@ impl Service {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WireGuardHop {
+    Warp,
+    Vless,
+}
+
+impl WireGuardHop {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Warp => "warp",
+            Self::Vless => "vless",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TrafficRoute {
@@ -71,6 +87,8 @@ pub struct Routes {
     pub scope: Option<LegacyScope>,
     #[serde(default)]
     pub ru: TrafficRoute,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wireguard_via: Option<WireGuardHop>,
     pub youtube: Service,
     pub discord: Service,
     pub meta: Service,
@@ -95,6 +113,7 @@ impl Routes {
         Self {
             scope: None,
             ru,
+            wireguard_via: None,
             youtube: Service::Vless,
             discord: Service::Vless,
             meta: Service::Vless,
@@ -144,8 +163,9 @@ impl Catalog {
             .with_context(|| format!("В каталоге нет правил {id}"))
     }
 
-    pub fn built_in(&self, key: &str, routes: Option<Routes>) -> Result<BuiltIn> {
-        let (mut entry, routes) = if let Some(mut routes) = routes {
+    pub fn built_in(&self, key: &str, mut routes: Option<Routes>) -> Result<BuiltIn> {
+        let via = routes.as_mut().and_then(|r| r.wireguard_via.take());
+        let (mut entry, mut routes) = if let Some(mut routes) = routes {
             if let Some(scope) = routes.scope.take() {
                 match scope {
                     LegacyScope::Services => routes.ru = routes.remaining,
@@ -190,6 +210,39 @@ impl Catalog {
                 .position(|r| r["action"] == "sniff")
                 .context("Нет правила распознавания доменов")?;
             rules.splice(sniff + 1..sniff + 1, foreign_rules(mixed)?);
+        }
+        routes.wireguard_via = via;
+        if let Some(hop) = via {
+            let tag = format!("wireguard-{}", hop.tag());
+            let [sites, _] = foreign_rules(&self.source("youtube-3ggl-direct")?.document)?;
+            let names: Vec<_> = sites["domain_suffix"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|v| is_openai(v))
+                .collect();
+            let sites = json!({"domain_suffix": names, "outbound": tag});
+            ensure!(
+                contains(&sites["domain_suffix"], "chatgpt.com")
+                    && contains(&sites["domain_suffix"], "openai.com"),
+                "В каталоге нет доменов ChatGPT"
+            );
+            let dns = &mut entry.document["dns"];
+            let mut resolver = self.source("all-vless")?.document["dns"]["servers"]
+                .as_array()
+                .and_then(|servers| servers.iter().find(|s| s["tag"] == "vless-dns"))
+                .context("Нет DNS для туннеля")?
+                .clone();
+            resolver["tag"] = json!("wireguard-dns");
+            resolver["detour"] = json!(tag);
+            array(&mut dns["servers"])?.push(resolver);
+            array(&mut dns["rules"])?.insert(0, json!({"domain_suffix":sites["domain_suffix"],"query_type":"A","action":"route","server":"wireguard-dns"}));
+            let rules = array(&mut entry.document["routing"]["rules"])?;
+            let sniff = rules
+                .iter()
+                .position(|r| r["action"] == "sniff")
+                .context("Нет правила распознавания доменов")?;
+            rules.insert(sniff + 1, sites);
         }
         Ok(BuiltIn {
             revision: self.revision,
@@ -576,7 +629,7 @@ fn foreign_rules(mixed: &Value) -> Result<[Value; 2]> {
     Ok([sites, gemini])
 }
 
-fn is_foreign_site(d: &Value) -> bool {
+fn is_openai(d: &Value) -> bool {
     matches!(
         d.as_str(),
         Some(
@@ -585,16 +638,24 @@ fn is_foreign_site(d: &Value) -> bool {
                 | "chatgpt.site"
                 | "oaistatic.com"
                 | "oaiusercontent.com"
-                | "anthropic.com"
-                | "claude.ai"
                 | "cdn.openaimerge.com"
-                | "notion.com"
-                | "notion.so"
-                | "notion.site"
-                | "notionusercontent.com"
-                | "notion-static.com"
         )
     )
+}
+fn is_foreign_site(d: &Value) -> bool {
+    is_openai(d)
+        || matches!(
+            d.as_str(),
+            Some(
+                "anthropic.com"
+                    | "claude.ai"
+                    | "notion.com"
+                    | "notion.so"
+                    | "notion.site"
+                    | "notionusercontent.com"
+                    | "notion-static.com"
+            )
+        )
 }
 fn is_gemini(d: &Value) -> bool {
     // Keep shared Google sign-in, Play and unrelated future rules independent.
@@ -675,6 +736,52 @@ mod tests {
     use super::*;
     use crate::catalog::bundled;
     use v2dpi_profile::{transport, validation};
+
+    #[test]
+    fn wireguard_requires_a_tunnel_as_first_hop() {
+        let mut routes = json!(Routes::default());
+        routes["wireguardVia"] = json!("zapret");
+        assert!(serde_json::from_value::<Routes>(routes).is_err());
+    }
+
+    #[test]
+    fn wireguard_only_overrides_openai_and_its_dns_in_every_template() {
+        let catalog = bundled();
+        for entry in &catalog.profiles {
+            let base = catalog.built_in(&entry.key(), None).unwrap().routes;
+            let original = catalog.built_in("", Some(base)).unwrap().entry.document;
+            for hop in [WireGuardHop::Vless, WireGuardHop::Warp] {
+                let choice = Routes {
+                    wireguard_via: Some(hop),
+                    ..base
+                };
+                let built = catalog.built_in("", Some(choice)).unwrap();
+                assert_eq!(built.routes, choice);
+                let mut doc = built.entry.document;
+                validation::parse(&doc.to_string()).unwrap();
+                let expected = format!("wireguard-{}", hop.tag());
+                assert!(transport::uses(
+                    &doc["routing"],
+                    &doc["dns"],
+                    None,
+                    hop.tag()
+                ));
+                let rules = array(&mut doc["routing"]["rules"]).unwrap();
+                let index = rules.iter().position(|v| v["action"] == "sniff").unwrap() + 1;
+                let rule = rules.remove(index);
+                assert_eq!(rule["outbound"], expected);
+                let names = &rule["domain_suffix"];
+                assert_eq!(names.as_array().unwrap().len(), 6);
+                assert!(names.as_array().unwrap().iter().all(is_openai));
+                let dns = array(&mut doc["dns"]["rules"]).unwrap().remove(0);
+                assert_eq!(dns["domain_suffix"], *names);
+                let server = array(&mut doc["dns"]["servers"]).unwrap().pop().unwrap();
+                assert_eq!(server["tag"], dns["server"]);
+                assert_eq!(server["detour"], expected);
+                assert_eq!(doc, original);
+            }
+        }
+    }
 
     #[test]
     fn keeps_legacy_keys_and_adds_only_missing_foreign_routes() {

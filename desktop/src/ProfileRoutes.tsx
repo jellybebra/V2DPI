@@ -1,3 +1,4 @@
+import { ChatGPTRoute } from "./ChatGPTRoute"
 import { useId } from "react"
 import { RadioGroup } from "radix-ui"
 import { AtSign, Camera, Gamepad2, Globe, MapPin, Play, Send } from "lucide-react"
@@ -8,7 +9,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "./components/ui/select"
-import type { Act, Routes } from "./types"
+import type { Act, ProtonInfo, Routes } from "./types"
 
 const tunnels = { warp: "WARP", vless: "VLESS" }
 const traffic = { direct: "Напрямую", ...tunnels }
@@ -36,10 +37,14 @@ export function ProfileRoutes({
   act,
   disabled,
   canVless,
+  saved, error, clearError,
 }: {
   routes: Routes
   act: Act
   disabled: boolean
+  saved?: ProtonInfo | null
+  error: string
+  clearError: () => void
   canVless: boolean
 }) {
   const id = useId()
@@ -77,7 +82,7 @@ export function ProfileRoutes({
           <div>
             Ресурсы, требующие зарубежный IP
             <p className="text-balance text-xs font-normal text-muted-foreground">
-              ChatGPT, Claude, Gemini, Notion и другие
+              Claude, Gemini, Notion и другие
             </p>
           </div>
           <span
@@ -92,6 +97,7 @@ export function ProfileRoutes({
   }
   return (
     <div className="profile-routes">
+      <ChatGPTRoute {...{routes, saved, act, disabled, canVless, error, clearError}} />
       {rows.map(([field, label, Icon, options]) =>
         field === "other" ? (
           otherSites(label)

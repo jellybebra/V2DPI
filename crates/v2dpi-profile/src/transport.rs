@@ -2,8 +2,14 @@
 use serde_json::{json, Value};
 
 pub fn uses(routing: &Value, dns: &Value, fallback: Option<&str>, tag: &str) -> bool {
+    fn exit(value: &Value, tag: &str) -> bool {
+        value == tag
+            || value
+                .as_str()
+                .is_some_and(|s| crate::wireguard::matches(s, tag))
+    }
     fn matches(rule: &Value, tag: &str) -> bool {
-        rule["outbound"] == tag
+        exit(&rule["outbound"], tag)
             || rule["rules"]
                 .as_array()
                 .is_some_and(|rs| rs.iter().any(|r| matches(r, tag)))
@@ -44,7 +50,7 @@ pub fn uses(routing: &Value, dns: &Value, fallback: Option<&str>, tag: &str) -> 
             continue;
         }
         if let Some(s) = servers.iter().find(|s| s["tag"] == name) {
-            if s["detour"] == tag {
+            if exit(&s["detour"], tag) {
                 return true;
             }
             if let Some(bootstrap) = s["domain_resolver"].as_str() {

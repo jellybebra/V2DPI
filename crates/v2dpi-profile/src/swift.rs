@@ -124,3 +124,44 @@ pub unsafe extern "C" fn v2dpi_uses_exit(data: *const u8, len: usize, tag: *cons
         tag,
     )
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn v2dpi_wireguard_error(text: *const u8, len: usize) -> *mut c_char {
+    let bytes = if text.is_null() {
+        &[][..]
+    } else {
+        unsafe { slice::from_raw_parts(text, len) }
+    };
+    crate::wireguard::validate(str::from_utf8(bytes).unwrap_or_default())
+        .err()
+        .map(|e| CString::new(e.to_string()).unwrap_or_default().into_raw())
+        .unwrap_or(ptr::null_mut())
+}
+
+// Only the native settings owner can access the credential. The window receives
+// the two display names from proton_info, never the source or the stored peer.
+#[no_mangle]
+pub unsafe extern "C" fn v2dpi_proton(text: *const u8, len: usize) -> *mut c_char {
+    use serde_json::{json, Value};
+    if text.is_null() {
+        return ptr::null_mut();
+    }
+    let Ok(input) = serde_json::from_slice::<Value>(unsafe { slice::from_raw_parts(text, len) })
+    else {
+        return ptr::null_mut();
+    };
+    let previous = input["previous"].as_str();
+    let result = if let Some(selection) = input.get("selection") {
+        match crate::wireguard::select_proton(previous, selection) {
+            Ok(credential) => json!({"credential":credential}),
+            Err(e) => json!({"error":e.to_string()}),
+        }
+    } else {
+        previous
+            .and_then(crate::wireguard::proton_info)
+            .unwrap_or_default()
+    };
+    CString::new(result.to_string())
+        .unwrap_or_default()
+        .into_raw()
+}

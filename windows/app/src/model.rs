@@ -314,6 +314,10 @@ impl Model {
             uri,
             profile.json.clone(),
             self.settings.port,
+            self.settings
+                .wireguard
+                .clone()
+                .filter(|_| network::uses_exit(&profile.json, "wireguard").unwrap_or(false)),
         ));
         self.busy = true;
         Ok(())
@@ -362,7 +366,14 @@ impl Model {
         let uri = next.route()?;
         let config = &next.current_profile().ok_or("Выберите профиль")?.json;
         network::validate_profile(config)?;
-        c.reconfigure(uri, config.clone(), next.port)?;
+        c.reconfigure(
+            uri,
+            config.clone(),
+            next.port,
+            next.wireguard
+                .clone()
+                .filter(|_| network::uses_exit(config, "wireguard").unwrap_or(false)),
+        )?;
         self.candidate = Some(next);
         self.busy = true;
         Ok(())
@@ -748,13 +759,35 @@ impl Model {
         }
     }
 
-    pub fn configure_profile(&mut self, routes: Routes) -> Result<(), String> {
+    pub fn configure_profile(
+        &mut self,
+        routes: Routes,
+        wireguard: Option<String>,
+    ) -> Result<(), String> {
         self.ready()?;
         let built = self
             .catalog
             .built_in("", Some(routes))
             .map_err(|e| e.to_string())?;
         let mut next = self.settings.clone();
+        if let Some(text) = wireguard {
+            if text.is_empty() {
+                next.wireguard = None;
+            } else {
+                network::validate_wireguard(&text).map_err(|e| e.to_string())?;
+                next.wireguard = Some(text);
+            }
+        }
+        if built.routes.wireguard_via.is_some() {
+            next.wireguard
+                .as_ref()
+                .ok_or("Выберите файл .conf из Proton VPN")?;
+        } else if next.wireguard != self.settings.wireguard
+            && self.settings.routes == Some(built.routes)
+            && self.settings.profile == built.entry.key()
+        {
+            return self.persist(next);
+        }
         next.routes = Some(built.routes);
         self.select_built_in(next, &built.entry)
     }
