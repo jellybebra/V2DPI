@@ -69,6 +69,7 @@ async function run(scale) {
     pendingSave = undefined;
     return save;
   }
+  const protonChecks = [];
   let catalogChecks = 0;
   let appInstalls = 0;
   let newerCatalog = true;
@@ -88,6 +89,7 @@ async function run(scale) {
     if (command === 'probeProton') {
       assert.equal(payload.hop, 'warp');
       assert.ok(payload.selection.source.includes('US-FREE#7'));
+      protonChecks.push(payload.selection.server?.name ?? 'US-FREE#7');
       child.stdin.write(JSON.stringify({ id, result: { metric: { country: 'US', ms: 853 } } }) + '\n');
       return;
     }
@@ -243,6 +245,13 @@ async function run(scale) {
         assert.ok((await us.innerText()).includes('🇺🇸'));
         await dialog.getByRole('button', { name: 'Проверить US-FREE#7', exact: true }).click();
         await us.getByText('853 мс').waitFor();
+        assert.deepEqual(protonChecks.splice(0), ['US-FREE#7']);
+        const checkAll = dialog.getByRole('button', { name: 'Проверить все · WARP', exact: true });
+        await checkAll.click();
+        await checkAll.waitFor();
+        const serverNames = await dialog.getByRole('button', { name: /^Проверить US-/ }).evaluateAll(
+          buttons => buttons.map(button => button.getAttribute('aria-label').replace('Проверить ', '')));
+        assert.deepEqual(protonChecks.sort(), serverNames.sort(), 'Check every US server including the one just tested');
         await dialog.getByRole('button', { name: 'Подключить', exact: true }).click();
         await dialog.waitFor({ state: 'hidden' });
         await chatgpt.getByText(choices[1], { exact: true }).waitFor();

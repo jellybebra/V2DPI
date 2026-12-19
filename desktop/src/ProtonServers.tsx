@@ -22,7 +22,8 @@ export function ProtonServers({items, country, choice, choose, loading, refresh,
   loading: boolean; refresh: () => void; hop: string; disabled: boolean
   hasKey: boolean; source: () => string | undefined; onBusy: (busy: boolean) => void; busy: boolean
 }) {
-  const [checking, setChecking] = useState("")
+  const [checking, setChecking] = useState<{ name: string; position: number; total: number }>()
+  const stopRequested = useRef(false)
   const [error, setError] = useState("")
   const cancel = useRef(false)
   const list = useRef<HTMLDivElement>(null)
@@ -40,19 +41,11 @@ export function ProtonServers({items, country, choice, choose, loading, refresh,
     return m === undefined ? Infinity : m?.country === country ? m.ms : Number.MAX_SAFE_INTEGER
   }
   const rows = [...items].sort((a,b) => score(a) - score(b))
-  const untested = items.filter(item => results[item.name] === undefined)
-  // Sample different cities before spending a whole batch on a single location.
-  const pool = untested.length ? untested : items
-  const cities = new Set<string>()
-  const batch = pool.filter(item => {
-    const city = item.city || item.name
-    if (cities.has(city)) return false
-    cities.add(city)
-    return true
-  }).slice(0, 5)
-  for (const item of pool) {
-    if (batch.length === 5) break
-    if (!batch.includes(item)) batch.push(item)
+  const canStop = checking && checking.position < checking.total
+
+  function stop() {
+    stopRequested.current = true
+    setChecking(undefined)
   }
 
   async function measure(nodes: Candidate[]) {
@@ -60,14 +53,16 @@ export function ProtonServers({items, country, choice, choose, loading, refresh,
     setError("")
     onBusy(true)
     cancel.current = false
+    stopRequested.current = false
     const fresh: Record<string, Metric> = {}
     try {
       // Only one candidate at a time. Parallel tunnels contend for Proton Free sessions.
-      for (const item of nodes) {
-        setChecking(item.name)
+      for (const [index, item] of nodes.entries()) {
+        setChecking({ name: item.name, position: index + 1, total: nodes.length })
         fresh[item.name] = await checkProton(item, hop, source())
-        if (cancel.current) break
+        if (cancel.current) return
         setResults(prev => ({ ...prev, [item.name]: fresh[item.name] }))
+        if (stopRequested.current) return
       }
       if (!cancel.current) {
         const measured = { ...results, ...fresh }
@@ -80,7 +75,7 @@ export function ProtonServers({items, country, choice, choose, loading, refresh,
       if (!cancel.current) setError(String(e))
     } finally {
       if (!cancel.current) {
-        setChecking("")
+        setChecking(undefined)
         onBusy(false)
       }
     }
@@ -89,12 +84,19 @@ export function ProtonServers({items, country, choice, choose, loading, refresh,
   return <>
     <div className="flex items-center gap-2">
       <span className="mr-auto font-medium">Сервер</span>
-      <Button variant="outline" size="xs" disabled={disabled || !hasKey || busy || !batch.length}
-        title={hasKey ? "Проверить время ответа ChatGPT через " + hop.toUpperCase() : "Выберите файл .conf из Proton VPN"}
-        onClick={() => void measure(batch)}>
-        {busy ? <LoaderCircle className="animate-spin" /> : <Activity />}
-        {busy ? "Проверка" : "Проверить " + (batch.length || "")} · {hop.toUpperCase()}
-      </Button>
+      {busy ? (
+        <Button variant="outline" size="xs" disabled={!canStop} onClick={stop} className="tabular-nums">
+          <LoaderCircle className="animate-spin" />
+          {checking ? canStop ? "Остановить" : "Проверка" : "Остановка…"}
+          {checking && checking.total > 1 && ` · ${checking.position} из ${checking.total}`}
+        </Button>
+      ) : (
+        <Button variant="outline" size="xs" disabled={disabled || !hasKey || loading || !items.length}
+          title={hasKey ? "Проверить время ответа ChatGPT через " + hop.toUpperCase() : "Выберите файл .conf из Proton VPN"}
+          onClick={() => void measure(items)}>
+          <Activity />Проверить все · {hop.toUpperCase()}
+        </Button>
+      )}
       <Button variant="ghost" size="icon-xs" aria-label="Обновить серверы" title="Обновить серверы"
         disabled={loading || disabled || busy} onClick={() => { setResults({}); setError(""); refresh() }}>
         <RefreshCw className={loading ? "animate-spin" : ""} />
@@ -115,7 +117,7 @@ export function ProtonServers({items, country, choice, choose, loading, refresh,
             <span className="shrink-0">{item.name}</span>
             <span className="truncate text-xs text-muted-foreground">{item.city}</span>
             <span className="ml-auto shrink-0 text-xs" aria-live="polite">
-              {checking === item.name ? <LoaderCircle aria-label="Проверка" className="size-4 animate-spin" />
+              {checking?.name === item.name ? <LoaderCircle aria-label="Проверка" className="size-4 animate-spin" />
                 : <Quality metric={results[item.name]} country={country} />}
             </span>
           </RadioGroup.Item>
