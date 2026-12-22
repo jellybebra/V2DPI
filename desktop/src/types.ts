@@ -46,17 +46,20 @@ export interface AppUpdate {
   error?: string | null
 }
 type Tunnel = "vless" | "warp"
-type Service = "zapret" | Tunnel
+type Exit = Tunnel | "proton"
+type Service = "zapret" | Exit
 export interface Routes {
   wireguardVia?: Tunnel
+  chatgpt?: "vless" | "proton"
+  foreign?: "vless" | "proton"
   youtube: Service
   discord: Service
-  telegram: "ws" | Tunnel
+  telegram: "ws" | Exit
   meta: Service
   twitter: Service
-  other: Service | "mixed" | "mixedWarp"
-  ru: "direct" | Tunnel
-  remaining: "direct" | Tunnel
+  other: Service | "mixed" | "mixedWarp" | "mixedProton"
+  ru: "direct" | Exit
+  remaining: "direct" | Exit
 }
 export interface ProtonInfo { original?: string | null; selected?: string | null }
 export interface ProtonPeer { name: string; ip: string; publicKey: string }

@@ -85,7 +85,7 @@
   h2 { @apply text-base font-semibold; }
 }
 
-.management { @apply h-dvh min-w-[calc(41rem+1px)]; }
+.management { @apply h-dvh min-w-[calc(40.5rem+1px)]; }
 .left-panel { @apply grid h-full min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] gap-0; }
 .tabs-bar { @apply border-b px-5 py-3; }
 .page-heading, .section-heading, .toolbar { @apply flex items-center gap-2; }
@@ -231,20 +231,35 @@ body:has([role=dialog]) .page > .error { display: none; }
 .route-row { @apply flex min-h-10 items-center justify-between gap-3 py-1 text-sm font-medium; }
 .route-label { @apply flex items-center gap-2.5; }
 .route-label svg { @apply size-4 shrink-0 text-muted-foreground; }
-.route-row [data-slot=select-trigger] { @apply w-56 shrink-0 justify-between; }
-.route-options { @apply grid w-56 shrink-0 grid-cols-[1.4fr_1fr_1fr] items-center rounded-lg bg-muted p-0.5; }
+.route-row [data-slot=select-trigger] { @apply w-[17.5rem] shrink-0 justify-between; }
+.route-options { @apply grid w-[17.5rem] shrink-0 grid-cols-[1.3fr_0.85fr_0.9fr_1.25fr] items-center rounded-lg bg-muted p-0.5; }
+.route-options[data-count="2"] { @apply grid-cols-2; }
+.connection-panel { container-type: inline-size; }
+@container (max-width: 13rem) {
+  .connection-panel [data-slot=select-trigger], .connection-panel [data-slot=dropdown-menu-trigger] { @apply px-2 text-[13px]; }
+}
+@media (max-width: 700px) {
+  .connection-panel { @apply px-3; }
+}
+.connection-panel .with-proton { @apply gap-4; }
+.connection-panel .with-proton [data-slot=field] { @apply gap-2; }
+@media (max-height: 540px) {
+  .connection-panel:has(.with-proton) { @apply py-3; }
+  .connection-panel:has(.with-proton) .power-area button { @apply size-28 gap-2; }
+}
 .route-options button { @apply h-7 cursor-pointer rounded-md px-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-60; }
 .route-options button[data-state=checked] { @apply bg-background text-foreground shadow-sm ring-1 ring-border; }
 @container (max-width: 29rem) {
-  .proton-name { @apply hidden; }
-  .proton-compact { @apply block; }
   .profile-routes { @apply px-3; }
   .route-row { @apply gap-2; }
   .route-label { @apply gap-1.5; }
-  .route-row [data-slot=select-trigger], .route-options { @apply w-[12.5rem]; }
+  .route-row [data-slot=select-trigger], .route-options { @apply w-[16.25rem]; }
+  .route-options button { @apply px-px; }
 }
 @container (max-width: 26rem) {
   .route-row { @apply text-[13px] leading-4; }
+  .route-options button { @apply text-[11px]; }
+  .route-row [data-slot=select-trigger], .route-options { @apply w-[15.5rem]; }
   .route-label svg { @apply hidden; }
 }
 

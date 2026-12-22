@@ -9,9 +9,33 @@ use widgets::Icon;
 const MAX_JSON: u64 = 2 * 1024 * 1024;
 
 fn profile_routes(ui: &mut Ui, routes: &mut v2dpi_update::routes::Routes, can_vless: bool) {
-    use v2dpi_update::routes::{Other, Service, Telegram, TrafficRoute, WireGuardHop};
+    use v2dpi_update::routes::{ForeignExit, Other, Service, Telegram, TrafficRoute, WireGuardHop};
     if !can_vless {
         ui.label("Для VLESS добавьте или выберите сервер.");
+    }
+    let mut chatgpt = routes.chatgpt.unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        ui.label("ChatGPT");
+        ui.add_enabled_ui(can_vless, |ui| {
+            ui.selectable_value(&mut chatgpt, ForeignExit::Vless, "VLESS");
+        });
+        ui.selectable_value(&mut chatgpt, ForeignExit::Proton, "Proton VPN");
+    });
+    if routes.chatgpt.is_some() || chatgpt == ForeignExit::Proton {
+        routes.chatgpt = Some(chatgpt);
+    }
+    if routes.wireguard_via.is_some() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Proton VPN");
+            ui.selectable_value(&mut routes.wireguard_via, Some(WireGuardHop::Warp), "WARP");
+            ui.add_enabled_ui(can_vless, |ui| {
+                ui.selectable_value(
+                    &mut routes.wireguard_via,
+                    Some(WireGuardHop::Vless),
+                    "VLESS",
+                );
+            });
+        });
     }
     for (label, service) in [
         ("YouTube", &mut routes.youtube),
@@ -26,6 +50,7 @@ fn profile_routes(ui: &mut Ui, routes: &mut v2dpi_update::routes::Routes, can_vl
             ui.add_enabled_ui(can_vless, |ui| {
                 ui.selectable_value(service, Service::Vless, "VLESS");
             });
+            ui.selectable_value(service, Service::Proton, "Proton VPN");
         });
     }
     ui.horizontal_wrapped(|ui| {
@@ -35,6 +60,7 @@ fn profile_routes(ui: &mut Ui, routes: &mut v2dpi_update::routes::Routes, can_vl
         ui.add_enabled_ui(can_vless, |ui| {
             ui.selectable_value(&mut routes.telegram, Telegram::Vless, "VLESS");
         });
+        ui.selectable_value(&mut routes.telegram, Telegram::Proton, "Proton VPN");
     });
     ui.label("Ресурсы, заблокированные РКН");
     ui.horizontal_wrapped(|ui| {
@@ -45,33 +71,17 @@ fn profile_routes(ui: &mut Ui, routes: &mut v2dpi_update::routes::Routes, can_vl
             ui.selectable_value(&mut routes.other, Other::Mixed, "zapret + VLESS");
             ui.selectable_value(&mut routes.other, Other::Vless, "VLESS");
         });
+        ui.selectable_value(&mut routes.other, Other::MixedProton, "zapret + Proton VPN");
+        ui.selectable_value(&mut routes.other, Other::Proton, "Proton VPN");
     });
     ui.horizontal_wrapped(|ui| {
         ui.label("Ресурсы, требующие зарубежный IP");
-        ui.label(if can_vless {
-            "VLESS"
-        } else {
-            "Нужен зарубежный сервер"
-        })
-        .on_hover_text("Для этих сайтов нужен сервер с IP за пределами РФ");
+        ui.add_enabled_ui(can_vless, |ui| {
+            ui.selectable_value(&mut routes.foreign, ForeignExit::Vless, "VLESS");
+        });
+        ui.selectable_value(&mut routes.foreign, ForeignExit::Proton, "Proton VPN");
     });
     ui.weak("Claude, Gemini, Notion и другие");
-    ui.horizontal_wrapped(|ui| {
-        ui.label("ChatGPT");
-        ui.add_enabled_ui(can_vless, |ui| {
-            ui.selectable_value(&mut routes.wireguard_via, None, "VLESS");
-            ui.selectable_value(
-                &mut routes.wireguard_via,
-                Some(WireGuardHop::Vless),
-                "VLESS → Proton VPN",
-            );
-        });
-        ui.selectable_value(
-            &mut routes.wireguard_via,
-            Some(WireGuardHop::Warp),
-            "WARP → Proton VPN",
-        );
-    });
     for (label, route) in [
         ("Трафик РФ", &mut routes.ru),
         ("Остальной трафик", &mut routes.remaining),
@@ -83,6 +93,7 @@ fn profile_routes(ui: &mut Ui, routes: &mut v2dpi_update::routes::Routes, can_vl
             ui.add_enabled_ui(can_vless, |ui| {
                 ui.selectable_value(route, TrafficRoute::Vless, "VLESS");
             });
+            ui.selectable_value(route, TrafficRoute::Proton, "Proton VPN");
         });
     }
 }
@@ -707,9 +718,6 @@ impl Desktop {
                         }) {
                             Ok(text) if !text.is_empty() => {
                                 wireguard = Some(text);
-                                routes
-                                    .wireguard_via
-                                    .get_or_insert(v2dpi_update::routes::WireGuardHop::Warp);
                             }
                             _ => {
                                 self.error = Some((

@@ -1,26 +1,27 @@
-import { useId, useRef, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./components/ui/select"
-import { Bot, ExternalLink, Settings2 } from "lucide-react"
+import { Check, ChevronDown, ExternalLink, Settings2 } from "lucide-react"
 import { Button } from "./components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./components/ui/dialog"
-import { FieldError } from "./components/ui/field"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "./components/ui/dropdown-menu"
+import { Field, FieldLabel, FieldError } from "./components/ui/field"
 import { ProtonServers } from "./ProtonServers"
-import { flag, selectionFor, type Candidate, type Metric, originalServer, protonServers, type ProtonNode } from "./proton"
+import { flag, withoutProton, selectionFor, type Candidate, type Metric, originalServer, protonServers, type ProtonNode } from "./proton"
 import type { Act, ProtonInfo, ProtonSelection, Routes } from "./types"
 
 type Hop = NonNullable<Routes["wireguardVia"]>
-const chains = { warp: "WARP → Proton VPN", vless: "VLESS → Proton VPN" }
 const regions = new Intl.DisplayNames(["ru"], { type: "region" })
 const countryName = (code: string) => code === "US" ? "США" : regions.of(code) ?? code
 const countryOf = (name?: string | null) => name?.match(/^[A-Z]{2}/)?.[0] ?? "US"
 const freeNode = (name?: string | null) => !name || name === "Из файла" || name.includes("-FREE")
 
-export function ChatGPTRoute({ routes, saved, act, canVless, disabled, error, clearError }: {
+export function ProtonPicker({ routes, saved, act, request, closeRequest, disabled, error, clearError }: {
   routes: Routes
   saved?: ProtonInfo | null
   act: Act
-  canVless: boolean
+  request?: Routes
+  closeRequest: () => void
   disabled: boolean
   error: string
   clearError: () => void
@@ -28,7 +29,8 @@ export function ChatGPTRoute({ routes, saved, act, canVless, disabled, error, cl
   const active = routes.wireguardVia
   const current = saved?.selected || saved?.original
   const [open, setOpen] = useState(false)
-  const [pending, setPending] = useState<Hop>()
+  const [menuOpen, setMenuOpen] = useState(false)
+  const hop = request?.wireguardVia ?? active ?? "warp"
   const [message, setMessage] = useState("")
   const [source, setSource] = useState("")
   const [imported, setImported] = useState<string | null>(null)
@@ -54,9 +56,12 @@ export function ChatGPTRoute({ routes, saved, act, canVless, disabled, error, cl
     catch { setFailed(true) }
     finally { setLoading(false) }
   }
-  function show(value: boolean, requested?: Hop) {
-    const next = requested ?? active ?? (canVless ? "vless" : "warp")
-    if (value && (tested.current?.hop !== next || Date.now() - tested.current.at > 300000)) setResults({})
+  useEffect(() => {
+    if (request) show(true)
+  }, [request])
+
+  function show(value: boolean) {
+    if (value && (tested.current?.hop !== hop || Date.now() - tested.current.at > 300000)) setResults({})
     if (!value && config.current) setResults({})
     ++revision.current
     config.current = undefined
@@ -66,12 +71,12 @@ export function ChatGPTRoute({ routes, saved, act, canVless, disabled, error, cl
     clearError()
     setTesting(false)
     setRemoving(false)
-    setPending(requested)
+    if (!value) closeRequest()
     setOpen(value)
     setLinkError(false)
     setCountry(freeNode(current) ? countryOf(current) : "US")
     setChoice(!freeNode(current) ? "auto" : saved?.selected ? "current" : saved?.original ? "file" : "auto")
-    if (value && !loading && !nodes.length) void refresh()
+    if (value && saved && !loading && !nodes.length) void refresh()
   }
   async function read(file: File) {
     const request = ++revision.current
@@ -89,6 +94,7 @@ export function ChatGPTRoute({ routes, saved, act, canVless, disabled, error, cl
       const name = originalServer(text)
       if (!name || !text.includes("[Peer]")) return setMessage("Выберите файл WireGuard .conf из Proton VPN")
       config.current = text
+      if (!nodes.length && !loading) void refresh()
       setSource(file.name)
       setImported(name)
       setCountry(freeNode(name) ? countryOf(name) : "US")
@@ -118,9 +124,9 @@ export function ChatGPTRoute({ routes, saved, act, canVless, disabled, error, cl
   const selected = items.find(n => n.id === choice)
   const random = items.filter(n => n.node && (results[n.name] === undefined || results[n.name]?.country === country))
   const canSave = (source || saved) && !message && !testing && (choice === "auto" ? random.length : selected)
-  const hop = pending ?? active ?? (canVless ? "vless" : "warp")
-  async function apply(wireguardVia?: Hop, proton?: ProtonSelection, removeProton?: boolean) {
-    if (await act({ type: "configureProfile", routes: { ...routes, wireguardVia }, proton, removeProton })) {
+  async function apply(proton?: ProtonSelection, removeProton = false) {
+    const next = removeProton ? withoutProton(routes) : request ?? routes
+    if (await act({ type: "configureProfile", routes: next, proton, removeProton })) {
       if (removeProton) setResults({})
       config.current = undefined
       show(false)
@@ -128,44 +134,70 @@ export function ChatGPTRoute({ routes, saved, act, canVless, disabled, error, cl
   }
   function save() {
     const item = choice === "auto" ? random[Math.floor(Math.random() * random.length)] : selected
-    if (item) void apply(pending ?? active, selectionFor(item, config.current))
+    if (item) void apply(selectionFor(item, config.current))
   }
+  const quick = new Map<string, Candidate[]>()
+  function add(item: Candidate) {
+    const code = countryOf(item.name)
+    if (!quick.has(code)) quick.set(code, [])
+    quick.get(code)!.push(item)
+  }
+  if (current) add({ id: "current", name: current })
+  if (saved?.original && saved.original !== current && freeNode(saved.original)) {
+    add({ id: "file", name: saved.original })
+  }
+  if (menuOpen) for (const node of nodes) {
+    if (node.name !== current && node.name !== saved?.original) add({ id: node.name, name: node.name, node })
+  }
+  const shortName = current?.match(/^([A-Z]{2})-FREE(#\d+)$/)
   return (
-    <div className="route-row">
-      <div>
-        <label className="route-label" htmlFor={id + "-route"}><Bot aria-hidden="true" />ChatGPT</label>
-        {active && current && <span className="proton-compact hidden text-[11px] font-normal text-muted-foreground">{flag(current.slice(0, 2))} {current}</span>}
-      </div>
-      <div className="flex items-center gap-1">
-        <Button size="sm" variant="ghost" className="text-muted-foreground px-2"
-          aria-label="Настроить Proton VPN" title="Настроить Proton VPN" disabled={disabled}
-          onClick={() => show(true)}>
-          {active && current && <span className="proton-name text-xs">{flag(current.slice(0, 2))} {current}</span>}
-          <Settings2 aria-hidden="true" />
-        </Button>
-        <Select value={active ?? "plain"} disabled={disabled} onValueChange={value => {
-          if (value === "plain") void apply()
-          else if (value === "warp" || value === "vless") {
-            if (saved) void apply(value)
-            else show(true, value)
-          }
+    <>
+      {active && <Field>
+        <FieldLabel htmlFor={id}>Сервер Proton VPN</FieldLabel>
+        <DropdownMenu open={menuOpen} onOpenChange={opening => {
+          setMenuOpen(opening)
+          if (opening && saved && !nodes.length && !loading) void refresh()
         }}>
-          <SelectTrigger size="sm" id={id + "-route"}><SelectValue /></SelectTrigger>
-          <SelectContent align="end" position="popper">
-            <SelectItem value="plain" disabled={!canVless}>VLESS</SelectItem>
-            <SelectItem value="warp">{chains.warp}</SelectItem>
-            <SelectItem value="vless" disabled={!canVless}>{chains.vless}</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
+          <DropdownMenuTrigger asChild>
+            <Button id={id} variant="outline" aria-label="Сервер Proton VPN" disabled={disabled}
+              className="justify-between font-normal">
+              <span className="truncate">
+                {shortName ? flag(shortName[1]) + " " + countryName(shortName[1]) + " " + shortName[2] : current || "Выбрать сервер"}
+              </span>
+              <ChevronDown className="opacity-50" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" side="top" className="w-(--radix-dropdown-menu-trigger-width) max-h-[min(22rem,var(--radix-dropdown-menu-content-available-height))]">
+            <DropdownMenuItem className="sticky -top-1 z-10 bg-popover" onSelect={() => show(true)}>
+              <Settings2 />Настройки Proton VPN…
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            {loading && <DropdownMenuLabel>Загрузка…</DropdownMenuLabel>}
+            {failed && <DropdownMenuItem onSelect={() => void refresh()}>Повторить загрузку</DropdownMenuItem>}
+            {[...quick].map(([code, list]) => (
+              <div key={code}>
+                <DropdownMenuLabel className="text-xs text-muted-foreground">{countryName(code)}</DropdownMenuLabel>
+                {list.map(item => (
+                  <DropdownMenuItem key={item.id} onSelect={() => {
+                    if (item.id !== "current") void apply(selectionFor(item))
+                  }}>
+                    {flag(code)} {item.name}
+                    {item.id === "current" && <Check className="ml-auto" />}
+                  </DropdownMenuItem>
+                ))}
+              </div>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </Field>}
       <Dialog open={open} onOpenChange={value => { if (!disabled) show(value) }}>
         <DialogContent className="max-h-[96vh] overflow-y-auto gap-3 p-5 sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>{pending ? chains[pending] : "Proton VPN для ChatGPT"}</DialogTitle>
-            <DialogDescription className="break-all">
+            <DialogTitle>Proton VPN</DialogTitle>
+            <DialogDescription className={saved && !source && !removing ? "sr-only" : "break-words"}>
               {removing
-                ? active ? "Удалить конфигурацию? ChatGPT вернётся на VLESS." : "Удалить конфигурацию Proton VPN с устройства?"
-                : source || (saved ? "Конфигурация сохранена" : "На странице загрузок выберите WireGuard configuration.")}
+                ? active ? "Удалить конфигурацию? Все маршруты Proton VPN во встроенном профиле переключатся на VLESS." : "Удалить конфигурацию Proton VPN с устройства?"
+                : source || (saved ? "Конфигурация сохранена" : "Выберите файл WireGuard из Proton VPN.")}
             </DialogDescription>
           </DialogHeader>
           {!removing && <>
@@ -191,7 +223,7 @@ export function ChatGPTRoute({ routes, saved, act, canVless, disabled, error, cl
             </div>
             {linkError && <FieldError>Откройте в браузере account.protonvpn.com/downloads</FieldError>}
             {message && <FieldError>{message}</FieldError>}
-            <div className="grid gap-2 text-sm">
+            {(source || saved) && <div className="grid gap-2 text-sm">
               <label htmlFor={id + "-country"} className="font-medium">Страна</label>
               <Select value={country} disabled={disabled || testing || !nodes.length} onValueChange={v => { setCountry(v); setChoice("auto") }}>
                 <SelectTrigger className="w-full" id={id + "-country"}><SelectValue /></SelectTrigger>
@@ -199,7 +231,8 @@ export function ChatGPTRoute({ routes, saved, act, canVless, disabled, error, cl
                   {countries.map(code => <SelectItem key={code} value={code} textValue={countryName(code)}>{flag(code)} {countryName(code)}</SelectItem>)}
                 </SelectContent>
               </Select>
-              <ProtonServers key={hop + "-" + revision.current} items={items} country={country}
+              <ProtonServers skipActive={active && routes.chatgpt === "vless" && !source ? current ?? undefined : undefined}
+                key={hop + "-" + revision.current} items={items} country={country}
                 choice={choice} choose={setChoice} loading={loading} refresh={() => void refresh()}
                 hop={hop} disabled={disabled} hasKey={!!(source || saved) && !message}
                 results={results} setResults={setResults} source={() => config.current}
@@ -209,18 +242,18 @@ export function ChatGPTRoute({ routes, saved, act, canVless, disabled, error, cl
                 Вернуться к серверу из файла
               </Button>}
               {failed && <FieldError>Не удалось обновить каталог Gluetun. Повторите загрузку или загрузите .conf.</FieldError>}
-            </div>
+            </div>}
           </>}
           {error && <FieldError>{error}</FieldError>}
           <DialogFooter>
             {saved && !removing && <Button variant="ghost" className="mr-auto" disabled={disabled || testing} onClick={() => setRemoving(true)}>Удалить .conf</Button>}
             <Button variant="outline" disabled={disabled} onClick={() => removing ? setRemoving(false) : show(false)}>Отмена</Button>
-            {removing ? <Button variant="destructive" disabled={disabled} onClick={() => void apply(undefined, undefined, true)}>Удалить</Button>
-              : <Button disabled={disabled || !canSave || (pending === "vless" && !canVless)}
-                  onClick={save}>{pending ? "Подключить" : "Сохранить"}</Button>}
+            {removing ? <Button variant="destructive" disabled={disabled} onClick={() => void apply(undefined, true)}>Удалить</Button>
+              : (source || saved) && <Button disabled={disabled || !canSave}
+                  onClick={save}>{!saved ? "Подключить" : "Сохранить"}</Button>}
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </>
   )
 }

@@ -1,7 +1,7 @@
 import { FileSliders, Server, Settings2 } from "lucide-react"
 import { useEffect, useState, type ReactNode } from "react"
 import { ScrollArea } from "radix-ui"
-import type { Page } from "./types"
+import type { Page, Routes } from "./types"
 import { invoke, isTauri } from "@tauri-apps/api/core"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { ProfileImport, type ImportRequest } from "./ProfileImport"
@@ -51,6 +51,7 @@ export default function App() {
   const { snapshot, mode, page, setPage, act, pending, reordering, error, clearError, retry } =
     useDesktop()
   const [importRequest, setImportRequest] = useState<ImportRequest | null>(null)
+  const [protonRequest, setProtonRequest] = useState<Routes>()
   const [serverForm, setServerForm] = useState<ServerForm | null>(null)
   function openServerForm(form: ServerForm) {
     clearError()
@@ -285,6 +286,7 @@ export default function App() {
               {page === "profiles" && (
                 <Profiles
                   {...props}
+                  setupProton={routes => { clearError(); setProtonRequest(routes) }}
                   addServer={() => openServerForm({ type: "add" })}
                   onImport={(target) => {
                     clearError()
@@ -318,8 +320,8 @@ export default function App() {
           </Tabs>
         </ResizablePanel>
         <ResizableHandle aria-label="Ширина левой панели" />
-        <ResizablePanel id="connection" defaultSize="42%" minSize="14.5rem">
-          <Connection {...props} reordering={reordering} pending={pending} addServer={() => openServerForm({ type: "add" })} />
+        <ResizablePanel id="connection" defaultSize="42%" minSize="14rem">
+          <Connection {...props} protonRequest={protonRequest} closeProton={() => setProtonRequest(undefined)} reordering={reordering} pending={pending} addServer={() => openServerForm({ type: "add" })} />
         </ResizablePanel>
       </ResizablePanelGroup>
       {serverForm && (

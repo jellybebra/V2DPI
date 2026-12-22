@@ -1,5 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core"
-import type { ProtonPeer } from "./types"
+import type { ProtonPeer, Routes } from "./types"
 
 export interface ProtonNode extends ProtonPeer { country: string; city: string }
 
@@ -37,4 +37,27 @@ export async function checkProton(item: Candidate, hop: string, source?: string)
   const payload = { selection: selectionFor(item, source), hop }
   const reply = await invoke<{metric: Metric}>("probe_proton", { payload })
   return reply.metric
+}
+
+export function withProtonRoute(routes: Routes, patch: Partial<Routes>): Routes {
+  // A missing chatgpt field in older snapshots meant "follow wireguardVia".
+  const next: Routes = { ...routes, chatgpt: routes.chatgpt ?? (routes.wireguardVia ? "proton" : "vless"), ...patch }
+  const active = Object.values(next).some(value => value === "proton" || value === "mixedProton")
+  if (active) next.wireguardVia ??= "warp"
+  else {
+    delete next.wireguardVia
+    delete next.chatgpt
+  }
+  return next
+}
+
+export function withoutProton(routes: Routes): Routes {
+  const next = { ...routes }
+  for (const key of ["youtube", "discord", "telegram", "twitter", "meta", "ru", "remaining", "other", "foreign"] as const) {
+    if (next[key] === "proton") next[key] = "vless"
+  }
+  if (next.other === "mixedProton") next.other = "mixed"
+  delete next.chatgpt
+  delete next.wireguardVia
+  return next
 }

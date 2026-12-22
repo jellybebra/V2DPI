@@ -140,6 +140,8 @@ struct EditableProfileConfiguration: Codable, Equatable, Sendable {
 struct ProfileRoutes: Codable, Equatable, Sendable {
     var scope: String? // Forward older mode selections to the catalog for migration.
     var wireguardVia: String?
+    var chatgpt: String?
+    var foreign: String?
     var ru: String?
     var youtube: String
     var discord: String

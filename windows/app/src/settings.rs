@@ -753,6 +753,125 @@ mod tests {
     }
 
     #[test]
+    fn only_selected_exits_require_servers() {
+        use v2dpi_update::routes::{ForeignExit, Routes, WireGuardHop};
+        use v2dpi_windows_network::{uses_exit, ServerRoute};
+        let catalog = v2dpi_update::catalog::bundled();
+        for (chatgpt, foreign, via, needs_vless, needs_proton) in [
+            (None, ForeignExit::Vless, None, true, false),
+            (
+                Some(ForeignExit::Proton),
+                ForeignExit::Vless,
+                Some(WireGuardHop::Warp),
+                true,
+                true,
+            ),
+            (
+                Some(ForeignExit::Proton),
+                ForeignExit::Proton,
+                Some(WireGuardHop::Warp),
+                false,
+                true,
+            ),
+            (
+                Some(ForeignExit::Proton),
+                ForeignExit::Proton,
+                Some(WireGuardHop::Vless),
+                true,
+                true,
+            ),
+        ] {
+            let built = catalog
+                .built_in(
+                    "",
+                    Some(Routes {
+                        chatgpt,
+                        foreign,
+                        wireguard_via: via,
+                        ..Default::default()
+                    }),
+                )
+                .unwrap();
+            let entry = built.entry;
+            let json = entry.document.to_string();
+            assert_eq!(uses_exit(&json, "wireguard").unwrap(), needs_proton);
+            let mut settings = Settings {
+                profile: entry.key(),
+                routes: Some(built.routes),
+                profiles: vec![Profile {
+                    key: entry.key(),
+                    name: entry.name().into(),
+                    json,
+                }],
+                ..Default::default()
+            };
+            assert_eq!(settings.needs_vless().unwrap(), needs_vless);
+            assert!(matches!(
+                settings.route().unwrap(),
+                ServerRoute::WithoutServer
+            ));
+            settings.servers.push(Server {
+                name: "example".into(),
+                uri: "vless://test@demo.example.com:443?security=tls".into(),
+                subscription: None,
+                priority: None,
+            });
+            settings.selected = Some(0);
+            assert_eq!(
+                matches!(settings.route().unwrap(), ServerRoute::Single(_)),
+                needs_vless
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires packaged Windows binaries; only validates generated configurations"]
+    fn packaged_engines_accept_proton_routes() {
+        use v2dpi_update::routes::{
+            ForeignExit, Other, Routes, Service, Telegram, TrafficRoute, WireGuardHop,
+        };
+        let package = PathBuf::from(std::env::var_os("V2DPI_PACKAGE_DIR").unwrap());
+        let catalog = v2dpi_update::catalog::bundled();
+        let base = Routes {
+            chatgpt: Some(ForeignExit::Proton),
+            foreign: ForeignExit::Proton,
+            ..Default::default()
+        };
+        let all = Routes {
+            youtube: Service::Proton,
+            discord: Service::Proton,
+            meta: Service::Proton,
+            twitter: Service::Proton,
+            telegram: Telegram::Proton,
+            other: Other::Proton,
+            remaining: TrafficRoute::Proton,
+            ..base
+        };
+        for routes in [
+            Routes::default(),
+            base,
+            Routes {
+                other: Other::MixedProton,
+                ru: TrafficRoute::Proton,
+                ..base
+            },
+            Routes {
+                remaining: TrafficRoute::Proton,
+                ..base
+            },
+            all,
+            Routes {
+                wireguard_via: Some(WireGuardHop::Vless),
+                ..all
+            },
+        ] {
+            let built = catalog.built_in("", Some(routes)).unwrap();
+            v2dpi_windows_network::check_profile(&built.entry.document.to_string(), &package)
+                .unwrap_or_else(|e| panic!("{routes:?}: {e}"));
+        }
+    }
+
+    #[test]
     fn configured_routes_survive_a_personal_selection_and_export_without_metadata() {
         let catalog = v2dpi_update::catalog::bundled();
         let routes = v2dpi_update::routes::Routes {

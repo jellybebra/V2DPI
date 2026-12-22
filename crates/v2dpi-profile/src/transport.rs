@@ -14,7 +14,7 @@ pub fn uses(routing: &Value, dns: &Value, fallback: Option<&str>, tag: &str) -> 
                 .as_array()
                 .is_some_and(|rs| rs.iter().any(|r| matches(r, tag)))
     }
-    if routing["final"] == tag
+    if exit(&routing["final"], tag)
         || matches(routing, tag)
         || (fallback == Some(tag) && matches(routing, "telegram-ws"))
     {
@@ -131,6 +131,15 @@ pub fn dpi_arguments<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wireguard_default_also_needs_its_hop() {
+        for hop in ["warp", "vless"] {
+            let route = json!({"final": format!("wireguard-{hop}"), "rules":[]});
+            assert!(uses(&route, &Value::Null, None, hop));
+            assert!(uses(&route, &Value::Null, None, "wireguard"));
+        }
+    }
+
     #[test]
     fn disabled_vless_and_warp_never_fall_back_to_direct() {
         for tag in ["vless", "warp"] {

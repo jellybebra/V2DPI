@@ -16,9 +16,10 @@ function Quality({ metric, country }: { metric?: Metric; country: string }) {
 }
 
 export function ProtonServers({items, country, choice, choose, loading, refresh, hop, disabled,
-  hasKey, source, onBusy, busy, results, setResults}: {
+  hasKey, source, onBusy, busy, results, setResults, skipActive}: {
   results: Record<string, Metric>; setResults: Dispatch<SetStateAction<Record<string, Metric>>>
   items: Candidate[]; country: string; choice: string; choose: (choice: string) => void
+  skipActive?: string
   loading: boolean; refresh: () => void; hop: string; disabled: boolean
   hasKey: boolean; source: () => string | undefined; onBusy: (busy: boolean) => void; busy: boolean
 }) {
@@ -41,6 +42,9 @@ export function ProtonServers({items, country, choice, choose, loading, refresh,
     return m === undefined ? Infinity : m?.country === country ? m.ms : Number.MAX_SAFE_INTEGER
   }
   const rows = [...items].sort((a,b) => score(a) - score(b))
+  // The active peer can only be measured over the system route. Starting a
+  // second tunnel with that key would interrupt the first one.
+  const testable = items.filter(item => item.name !== skipActive)
   const canStop = checking && checking.position < checking.total
 
   function stop() {
@@ -91,9 +95,9 @@ export function ProtonServers({items, country, choice, choose, loading, refresh,
           {checking && checking.total > 1 && ` · ${checking.position} из ${checking.total}`}
         </Button>
       ) : (
-        <Button variant="outline" size="xs" disabled={disabled || !hasKey || loading || !items.length}
+        <Button variant="outline" size="xs" disabled={disabled || !hasKey || loading || !testable.length}
           title={hasKey ? "Проверить время ответа ChatGPT через " + hop.toUpperCase() : "Выберите файл .conf из Proton VPN"}
-          onClick={() => void measure(items)}>
+          onClick={() => void measure(testable)}>
           <Activity />Проверить все · {hop.toUpperCase()}
         </Button>
       )}
@@ -121,8 +125,11 @@ export function ProtonServers({items, country, choice, choose, loading, refresh,
                 : <Quality metric={results[item.name]} country={country} />}
             </span>
           </RadioGroup.Item>
-          <Button size="icon-xs" variant="ghost" className="text-muted-foreground" disabled={!hasKey || disabled || busy}
-            aria-label={"Проверить " + item.name} title={"Проверить " + item.name + " через " + hop.toUpperCase()}
+          <Button size="icon-xs" variant="ghost" className="text-muted-foreground"
+            disabled={!hasKey || disabled || busy || item.name === skipActive}
+            aria-label={"Проверить " + item.name} title={item.name === skipActive
+              ? "Проверка текущего сервера доступна, когда ChatGPT использует Proton VPN"
+              : "Проверить " + item.name + " через " + hop.toUpperCase()}
             onClick={() => void measure([item])}><Activity /></Button>
         </div>
       ))}

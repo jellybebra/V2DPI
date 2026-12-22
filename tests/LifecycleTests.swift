@@ -1116,7 +1116,9 @@ struct LifecycleTests {
         precondition(model.state.proton == ["original":"Из файла"])
         choices.wireguardVia = "warp"
         try await model.configureProfile(choices)
-        precondition(model.state.configurations.first { $0.key == saved.key }?.routes?.wireguardVia == "warp")
+        let migratedRoutes = model.state.configurations.first { $0.key == saved.key }?.routes
+        precondition(migratedRoutes?.wireguardVia == "warp" && migratedRoutes?.chatgpt == "proton")
+        choices.chatgpt = "proton"
         choices.wireguardVia = "vless"
         try await model.configureProfile(choices)
         let wireguardState = await ProxyService(settingsURL: settings).state()
@@ -1131,6 +1133,13 @@ struct LifecycleTests {
         } catch { precondition(!error.localizedDescription.contains(secret)) }
         let afterError = try JSONDecoder().decode(ProxySettings.self, from: Data(contentsOf: settings))
         precondition(afterError.wireguard == conf)
+        var splitRoutes = saved.routes!
+        splitRoutes.chatgpt = "vless"
+        splitRoutes.discord = "proton"
+        splitRoutes.foreign = "proton"
+        splitRoutes.wireguardVia = "warp"
+        try await model.configureProfile(splitRoutes)
+        precondition(model.state.configurations.first { $0.key == saved.key }?.routes == splitRoutes)
         try await model.configureProfile(saved.routes!)
         precondition(model.state.hasWireGuard)
         try await model.configureProfile(choices)

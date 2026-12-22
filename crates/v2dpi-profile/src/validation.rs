@@ -234,7 +234,7 @@ pub fn parse(text: &str) -> Result<Value> {
     ensure!(
         matches!(
             p["routing"]["final"].as_str(),
-            Some("direct" | "vless" | "dpi" | "warp")
+            Some("direct" | "vless" | "dpi" | "warp" | "wireguard-warp" | "wireguard-vless")
         ),
         "Неизвестный основной маршрут"
     );

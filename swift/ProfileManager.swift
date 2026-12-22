@@ -117,6 +117,15 @@ private struct NativeRoutes: View {
         })
     }
 
+    private func foreignExit(_ label: String, _ field: WritableKeyPath<ProfileRoutes, String?>) -> some View {
+        let current = binding(field)
+        return Picker(label, selection: Binding(get: { current.wrappedValue ?? "vless" },
+                                                 set: { current.wrappedValue = $0 })) {
+            Text("VLESS").tag("vless").disabled(!canVless)
+            Text("Proton VPN").tag("proton")
+        }.pickerStyle(.segmented)
+    }
+
     private var canVless: Bool { model.cascade.enabled || model.selectedServer != nil }
 
     private func service(_ label: String, _ field: WritableKeyPath<ProfileRoutes, String>,
@@ -125,17 +134,20 @@ private struct NativeRoutes: View {
             Text(local).tag(tag)
             Text("WARP").tag("warp")
             Text("VLESS").tag("vless").disabled(!canVless)
+            Text("Proton VPN").tag("proton")
         }.pickerStyle(.segmented)
     }
 
     var body: some View {
         VStack(spacing: 10) {
             if !canVless { Text("Для VLESS добавьте или выберите сервер.").font(.caption) }
+            foreignExit("ChatGPT", \.chatgpt)
             HStack {
-                Picker("ChatGPT", selection: binding(\.wireguardVia)) {
-                    Text("VLESS").tag(nil as String?).disabled(!canVless)
-                    Text("VLESS → Proton VPN").tag("vless" as String?).disabled(!canVless)
-                    Text("WARP → Proton VPN").tag("warp" as String?)
+                if routes.wireguardVia != nil {
+                    Picker("Proton VPN", selection: binding(\.wireguardVia)) {
+                        Text("WARP").tag("warp" as String?)
+                        Text("VLESS").tag("vless" as String?).disabled(!canVless)
+                    }.pickerStyle(.segmented)
                 }
                 Button("Загрузить .conf") {
                     let panel = NSOpenPanel()
@@ -147,9 +159,7 @@ private struct NativeRoutes: View {
                             defer { try? file.close() }
                             guard let data = try file.read(upToCount: 16385), !data.isEmpty,
                                   let text = String(data: data, encoding: .utf8) else { throw ProxyError("Не удалось прочитать файл Proton VPN") }
-                            var next = routes
-                            next.wireguardVia = next.wireguardVia ?? "warp"
-                            try await model.configureProfile(next, wireguard: text)
+                            try await model.configureProfile(routes, wireguard: text)
                         } catch { model.notice = error.localizedDescription }
                     }
                 }
@@ -165,6 +175,8 @@ private struct NativeRoutes: View {
                 Text("WARP").tag("warp")
                 Text("zapret + VLESS").tag("mixed").disabled(!canVless)
                 Text("VLESS").tag("vless").disabled(!canVless)
+                Text("zapret + Proton VPN").tag("mixedProton")
+                Text("Proton VPN").tag("proton")
             }
             HStack {
                 VStack(alignment: .leading) {
@@ -172,13 +184,13 @@ private struct NativeRoutes: View {
                     Text("Claude, Gemini, Notion и другие").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text(canVless ? "VLESS" : "Нужен зарубежный сервер")
-                    .help("Для этих сайтов нужен сервер с IP за пределами РФ")
+                foreignExit("Зарубежный IP", \.foreign).labelsHidden()
             }
             Picker("Трафик РФ", selection: binding(\.ru)) {
                 Text("Напрямую").tag("direct" as String?)
                 Text("WARP").tag("warp" as String?)
                 Text("VLESS").tag("vless" as String?).disabled(!canVless)
+                Text("Proton VPN").tag("proton" as String?)
             }.pickerStyle(.segmented)
             service("Остальной трафик", \.remaining, local: "Напрямую", tag: "direct")
         }.padding(10)

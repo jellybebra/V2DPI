@@ -1,6 +1,7 @@
 import { Plus, Power } from "lucide-react"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./components/ui/select"
-import type { ScreenProps } from "./types"
+import { ProtonPicker } from "./ProtonPicker"
+import type { Routes, ScreenProps } from "./types"
 
 import { Button } from "./components/ui/button"
 import { Spinner } from "./components/ui/spinner"
@@ -36,7 +37,11 @@ function Picker({ title, placeholder, selected, disabled, choices, choose }: Pic
     </Field>
   )
 }
-export function Connection({ state: s, locked, act, reordering, preview, pending, addServer }: ScreenProps & {
+export function Connection({ state: s, locked, act, reordering, preview, pending, addServer, protonRequest, closeProton, error, clearError }: ScreenProps & {
+  protonRequest?: Routes
+  closeProton: () => void
+  error: string
+  clearError: () => void
   reordering: boolean
   pending: boolean
   addServer: () => void
@@ -48,7 +53,8 @@ export function Connection({ state: s, locked, act, reordering, preview, pending
     return !!selected && usesVless(selected.document ?? getPreviewProfileDocument(selected.name))
   }, [selected, preview, s.needsVless])
   const waitingForServer = needsVless && s.enabled && s.auto && !s.selectedServer
-  const serverTitle = needsVless && !s.auto && !s.selectedServer ? "Сервер для VLESS" : "Сервер"
+  const routes = selected?.recommended ? s.routes : undefined
+  const serverTitle = routes?.wireguardVia || (needsVless && !s.auto && !s.selectedServer) ? "Сервер VLESS" : "Сервер"
   const servers = s.servers.length >= 2 ? [{ id: "#auto", name: "Автопереключение" }, ...s.servers] : s.servers
   return (
     <aside aria-label="Подключение" className="connection-panel" data-reordering={reordering && !s.busy || undefined}>
@@ -66,7 +72,7 @@ export function Connection({ state: s, locked, act, reordering, preview, pending
         {s.recovering && <p role="status" className="mt-3 text-center text-sm">Восстановление сети…</p>}
         {waitingForServer && <p role="status" className="mt-3 text-center text-sm">Ожидание сервера</p>}
       </div>
-      <FieldGroup>
+      <FieldGroup className={routes?.wireguardVia ? "with-proton" : undefined}>
         {s.servers.length ? (
           <Picker
             title={serverTitle}
@@ -86,6 +92,10 @@ export function Connection({ state: s, locked, act, reordering, preview, pending
               Добавить сервер
             </Button>
           </Field>
+        )}
+        {routes && (
+          <ProtonPicker routes={routes} saved={s.proton} act={act} disabled={locked}
+            request={protonRequest} closeRequest={closeProton} error={error} clearError={clearError} />
         )}
         <Picker
           title="Профиль"

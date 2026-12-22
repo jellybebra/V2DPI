@@ -3,10 +3,11 @@ import type { Action, FinderOptions, Routes, Snapshot } from "./types"
 
 export function usesVless(json: string) {
   const doc = JSON.parse(json)
+  const vless = (tag?: string) => tag === "vless" || tag === "wireguard-vless"
   const check = (r: {outbound?: string; rules?: typeof doc.routing.rules}): boolean =>
-    r.outbound === "vless" || !!r.rules?.some(check)
-  return doc.routing.final === "vless" || doc.routing.rules.some(check) ||
-    doc.dns.servers.some((s: {detour?: string}) => s.detour === "vless")
+    vless(r.outbound) || !!r.rules?.some(check)
+  return vless(doc.routing.final) || doc.routing.rules.some(check) || doc.telegramWsFallback === "vless" ||
+    doc.dns.servers.some((s: {detour?: string}) => vless(s.detour))
 }
 
 export async function previewRoutes(current: Snapshot, routes: Routes): Promise<Snapshot> {

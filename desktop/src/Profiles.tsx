@@ -36,7 +36,7 @@ import {
   DropdownMenuItem,
 } from "./components/ui/dropdown-menu"
 import { CatalogSection, RowName, Tool } from "./Controls"
-import type { Action, Profile, ScreenProps } from "./types"
+import type { Action, Profile, Routes, ScreenProps } from "./types"
 
 export function Profiles({
   state: s,
@@ -47,11 +47,13 @@ export function Profiles({
   clearError,
   onImport,
   addServer,
+  setupProton,
 }: ScreenProps & {
   error: string
   clearError: () => void
   onImport: (target?: Profile) => void
   addServer: () => void
+  setupProton: (routes: Routes) => void
 }) {
   const [shareStatus, setShareStatus] = useState<{ id: string; message: string } | null>(null)
   const [form, setForm] = useState<{ item: Profile; remove: boolean } | null>(null)
@@ -123,6 +125,9 @@ export function Profiles({
             </Tool>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            {item.recommended && selected && s.routes && s.proton && (
+              <DropdownMenuItem onSelect={() => setupProton(s.routes!)}>Настройки Proton VPN…</DropdownMenuItem>
+            )}
             {isTauri() && (
               <DropdownMenuItem onSelect={() => void share(item, "agent")}>
                 <Bot /> Передать агенту
@@ -232,9 +237,9 @@ export function Profiles({
         {(checkError || s.catalogUpdate?.error) && (
           <FieldError className="px-4 py-2">{checkError || s.catalogUpdate?.error}</FieldError>
         )}
-        {selected && !s.selectedServer && !s.auto && (
+        {selected && s.needsVless && !s.selectedServer && !s.auto && (
           <p className="fine px-4" role="status">
-            {s.needsVless ? "Маршруты VLESS недоступны." : "Для VLESS нужен сервер."}{" "}
+            Маршруты VLESS недоступны.{" "}
             {s.servers.length ? (
               "Выберите сервер."
             ) : (
@@ -247,10 +252,10 @@ export function Profiles({
         {s.routes && (
           <ProfileRoutes
             routes={s.routes}
-            saved={s.proton}
-            error={error}
-            clearError={clearError}
-            act={act}
+            change={routes => {
+              if (routes.wireguardVia && !s.proton) setupProton(routes)
+              else void act({ type: "configureProfile", routes })
+            }}
             canVless={s.auto || !!s.selectedServer}
             disabled={locked || !selected}
           />

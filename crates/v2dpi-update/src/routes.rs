@@ -21,9 +21,12 @@ pub enum Other {
     Zapret,
     #[serde(rename = "mixedWarp")]
     MixedWarp,
+    #[serde(rename = "mixedProton")]
+    MixedProton,
     Mixed,
     Warp,
     Vless,
+    Proton,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -33,6 +36,7 @@ pub enum Service {
     Zapret,
     Warp,
     Vless,
+    Proton,
 }
 
 impl Service {
@@ -41,6 +45,7 @@ impl Service {
             Self::Zapret => "dpi",
             Self::Warp => "warp",
             Self::Vless => "vless",
+            Self::Proton => "proton",
         }
     }
 }
@@ -68,6 +73,7 @@ pub enum TrafficRoute {
     Direct,
     Warp,
     Vless,
+    Proton,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -77,6 +83,15 @@ pub enum Telegram {
     Ws,
     Vless,
     Warp,
+    Proton,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ForeignExit {
+    #[default]
+    Vless,
+    Proton,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -89,6 +104,11 @@ pub struct Routes {
     pub ru: TrafficRoute,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wireguard_via: Option<WireGuardHop>,
+    // Older builds stored ChatGPT's selection in wireguardVia alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chatgpt: Option<ForeignExit>,
+    #[serde(default)]
+    pub foreign: ForeignExit,
     pub youtube: Service,
     pub discord: Service,
     pub meta: Service,
@@ -109,11 +129,23 @@ pub struct BuiltIn {
 }
 
 impl Routes {
+    pub fn uses_proton(&self) -> bool {
+        self.chatgpt == Some(ForeignExit::Proton)
+            || self.foreign == ForeignExit::Proton
+            || [self.youtube, self.discord, self.meta, self.twitter].contains(&Service::Proton)
+            || self.telegram == Telegram::Proton
+            || matches!(self.other, Other::Proton | Other::MixedProton)
+            || self.ru == TrafficRoute::Proton
+            || self.remaining == TrafficRoute::Proton
+    }
+
     fn full_vless(ru: TrafficRoute) -> Self {
         Self {
             scope: None,
             ru,
             wireguard_via: None,
+            chatgpt: None,
+            foreign: ForeignExit::Vless,
             youtube: Service::Vless,
             discord: Service::Vless,
             meta: Service::Vless,
@@ -164,7 +196,23 @@ impl Catalog {
     }
 
     pub fn built_in(&self, key: &str, mut routes: Option<Routes>) -> Result<BuiltIn> {
-        let via = routes.as_mut().and_then(|r| r.wireguard_via.take());
+        // Compose the base first, so service overrides do not change the
+        // full-tunnel template or its LAN exceptions.
+        let (via, chatgpt, foreign) = if let Some(r) = &mut routes {
+            let hop = r.wireguard_via.take();
+            let legacy = if hop.is_some() && !r.uses_proton() {
+                ForeignExit::Proton
+            } else {
+                ForeignExit::Vless
+            };
+            (
+                hop,
+                r.chatgpt.take().unwrap_or(legacy),
+                std::mem::take(&mut r.foreign),
+            )
+        } else {
+            (None, ForeignExit::Vless, ForeignExit::Vless)
+        };
         let (mut entry, mut routes) = if let Some(mut routes) = routes {
             if let Some(scope) = routes.scope.take() {
                 match scope {
@@ -197,7 +245,9 @@ impl Catalog {
         };
         // Full VLESS and the original mixed/blocked templates already use
         // VLESS for these sites. Split tunnels need priority over Russian IPs.
-        if (entry.id == "configured" && routes != Routes::full_vless(TrafficRoute::Vless))
+        if chatgpt == ForeignExit::Proton
+            || foreign == ForeignExit::Proton
+            || (entry.id == "configured" && routes != Routes::full_vless(TrafficRoute::Vless))
             || matches!(
                 entry.id.as_str(),
                 "direct-zapret" | "warp-zapret" | "all-except-ru-vless"
@@ -209,46 +259,85 @@ impl Catalog {
                 .iter()
                 .position(|r| r["action"] == "sniff")
                 .context("Нет правила распознавания доменов")?;
-            rules.splice(sniff + 1..sniff + 1, foreign_rules(mixed)?);
+            let [mut sites, mut gemini] = foreign_rules(mixed)?;
+            let mut overrides = Vec::new();
+            if chatgpt != foreign {
+                let mut openai = sites.clone();
+                array(&mut openai["domain_suffix"])?.retain(is_openai);
+                ensure!(
+                    contains(&openai["domain_suffix"], "chatgpt.com")
+                        && contains(&openai["domain_suffix"], "openai.com"),
+                    "В каталоге нет доменов ChatGPT"
+                );
+                array(&mut sites["domain_suffix"])?.retain(|name| !is_openai(name));
+                if chatgpt == ForeignExit::Proton {
+                    openai["outbound"] = json!("proton");
+                }
+                overrides.push(openai);
+            }
+            if foreign == ForeignExit::Proton {
+                sites["outbound"] = json!("proton");
+                gemini["outbound"] = json!("proton");
+            }
+            overrides.extend([sites, gemini]);
+            rules.splice(sniff + 1..sniff + 1, overrides);
         }
-        routes.wireguard_via = via;
-        if let Some(hop) = via {
-            let tag = format!("wireguard-{}", hop.tag());
-            let [sites, _] = foreign_rules(&self.source("youtube-3ggl-direct")?.document)?;
-            let names: Vec<_> = sites["domain_suffix"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|v| is_openai(v))
-                .collect();
-            let sites = json!({"domain_suffix": names, "outbound": tag});
-            ensure!(
-                contains(&sites["domain_suffix"], "chatgpt.com")
-                    && contains(&sites["domain_suffix"], "openai.com"),
-                "В каталоге нет доменов ChatGPT"
-            );
-            let dns = &mut entry.document["dns"];
-            let mut resolver = self.source("all-vless")?.document["dns"]["servers"]
-                .as_array()
-                .and_then(|servers| servers.iter().find(|s| s["tag"] == "vless-dns"))
-                .context("Нет DNS для туннеля")?
-                .clone();
-            resolver["tag"] = json!("wireguard-dns");
-            resolver["detour"] = json!(tag);
-            array(&mut dns["servers"])?.push(resolver);
-            array(&mut dns["rules"])?.insert(0, json!({"domain_suffix":sites["domain_suffix"],"query_type":"A","action":"route","server":"wireguard-dns"}));
-            let rules = array(&mut entry.document["routing"]["rules"])?;
-            let sniff = rules
-                .iter()
-                .position(|r| r["action"] == "sniff")
-                .context("Нет правила распознавания доменов")?;
-            rules.insert(sniff + 1, sites);
+        routes.foreign = foreign;
+        routes.chatgpt = Some(chatgpt);
+        if routes.uses_proton() {
+            let hop = via.unwrap_or(WireGuardHop::Warp);
+            routes.wireguard_via = Some(hop);
+            self.bind_proton(&mut entry.document, hop)?;
+        } else {
+            routes.chatgpt = None;
         }
         Ok(BuiltIn {
             revision: self.revision,
             entry,
             routes,
         })
+    }
+
+    // Resolve the shared exit once, after service and region precedence has
+    // been decided. Only the resulting wireguard-* tags leave the composer.
+    fn bind_proton(&self, doc: &mut Value, hop: WireGuardHop) -> Result<()> {
+        let tag = json!(format!("wireguard-{}", hop.tag()));
+        let mut resolver = self.source("all-vless")?.document["dns"]["servers"]
+            .as_array()
+            .and_then(|servers| servers.iter().find(|s| s["tag"] == "vless-dns"))
+            .context("Нет DNS для туннеля")?
+            .clone();
+        resolver["tag"] = json!("wireguard-dns");
+        resolver["detour"] = tag.clone();
+        let mut dns_rules = Vec::new();
+        for rule in array(&mut doc["routing"]["rules"])? {
+            if rule["outbound"] != "proton" {
+                continue;
+            }
+            rule["outbound"] = tag.clone();
+            // An IP, process, port or protocol predicate cannot be represented
+            // by a DNS query. Do not broaden such rules to all host lookups.
+            if !rule.as_object().unwrap().keys().all(|k| {
+                matches!(
+                    k.as_str(),
+                    "domain" | "domain_suffix" | "domain_regex" | "outbound"
+                )
+            }) {
+                continue;
+            }
+            let mut dns = rule.clone();
+            dns.as_object_mut().unwrap().remove("outbound");
+            dns["action"] = json!("route");
+            dns["query_type"] = json!("A");
+            dns["server"] = json!("wireguard-dns");
+            dns_rules.push(dns);
+        }
+        if doc["routing"]["final"] == "proton" {
+            doc["routing"]["final"] = tag;
+        }
+        array(&mut doc["dns"]["servers"])?.push(resolver);
+        array(&mut doc["dns"]["rules"])?.splice(..0, dns_rules);
+        Ok(())
     }
 
     fn services(&self, options: Routes) -> Result<Value> {
@@ -258,7 +347,7 @@ impl Catalog {
         let mut doc = match options.other {
             Other::Zapret if options.remaining == TrafficRoute::Warp => warp.clone(),
             Other::Zapret => local.clone(),
-            Other::Mixed | Other::MixedWarp => mixed.clone(),
+            Other::Mixed | Other::MixedWarp | Other::MixedProton => mixed.clone(),
             // Changing one service in a full tunnel must not restore unrelated
             // direct exceptions (Steam, Twitch, GitHub assets, etc.).
             Other::Vless if options.remaining == TrafficRoute::Vless => {
@@ -272,12 +361,18 @@ impl Catalog {
                 all["routing"]["final"] = warp["routing"]["final"].clone();
                 all
             }
-            Other::Vless | Other::Warp => self.source("blocked")?.document.clone(),
+            Other::Proton if options.remaining == TrafficRoute::Proton => {
+                let mut all = self.source("all-vless")?.document.clone();
+                all["dns"] = local["dns"].clone();
+                all
+            }
+            Other::Vless | Other::Warp | Other::Proton => self.source("blocked")?.document.clone(),
         };
-        if matches!(options.other, Other::Warp | Other::MixedWarp) {
+        let other_proton = matches!(options.other, Other::Proton | Other::MixedProton);
+        if other_proton || matches!(options.other, Other::Warp | Other::MixedWarp) {
             for rule in array(&mut doc["routing"]["rules"])? {
                 if rule["outbound"] == "vless" {
-                    rule["outbound"] = json!("warp");
+                    rule["outbound"] = json!(if other_proton { "proton" } else { "warp" });
                 }
             }
         }
@@ -285,10 +380,24 @@ impl Catalog {
             TrafficRoute::Warp
                 if matches!(
                     options.other,
-                    Other::Vless | Other::Mixed | Other::MixedWarp
+                    Other::Vless
+                        | Other::Mixed
+                        | Other::MixedWarp
+                        | Other::Proton
+                        | Other::MixedProton
                 ) =>
             {
                 set_default(&mut doc, warp)?
+            }
+            TrafficRoute::Proton => {
+                doc["routing"]["final"] = json!("proton");
+                doc["routing"]["default_domain_resolver"] = json!("wireguard-dns");
+                doc["dns"]["final"] = json!("wireguard-dns");
+                for rule in dns_rules(&self.source("all-vless")?.document)? {
+                    if rule["server"] == "direct-doh" && !dns_rules(&doc)?.contains(rule) {
+                        array(&mut doc["dns"]["rules"])?.push(rule.clone());
+                    }
+                }
             }
             TrafficRoute::Vless if options.other != Other::Vless => {
                 set_default(&mut doc, &self.source("all-vless")?.document)?
@@ -321,19 +430,22 @@ impl Catalog {
         array(&mut telegram_domains["domain_suffix"])?.retain(is_telegram);
         match options.telegram {
             Telegram::Ws => match options.other {
-                Other::Zapret => (),
+                Other::Zapret | Other::Proton | Other::MixedProton => (),
                 Other::Warp | Other::MixedWarp => doc["telegramWsFallback"] = json!("warp"),
                 Other::Mixed | Other::Vless => {
                     doc["telegramWsFallback"] =
                         self.source("telegram-ws")?.document["telegramWsFallback"].clone()
                 }
             },
-            Telegram::Vless | Telegram::Warp => {
+            Telegram::Vless | Telegram::Warp | Telegram::Proton => {
                 let mut ips = telegram_ips.clone();
-                if options.telegram == Telegram::Warp {
-                    telegram_domains["outbound"] = json!("warp");
-                    ips["outbound"] = json!("warp");
-                }
+                let tag = match options.telegram {
+                    Telegram::Warp => "warp",
+                    Telegram::Proton => "proton",
+                    _ => "vless",
+                };
+                telegram_domains["outbound"] = json!(tag);
+                ips["outbound"] = json!(tag);
                 service_rules.extend([telegram_domains, ips]);
             }
         }
@@ -367,7 +479,7 @@ impl Catalog {
             array(&mut doc["dns"]["rules"])?.retain(|r| r["server"] != "meta-vless");
             array(&mut doc["dns"]["servers"])?.retain(|s| s["tag"] != "meta-vless");
         }
-        if matches!(options.other, Other::Vless | Other::Warp)
+        if matches!(options.other, Other::Vless | Other::Warp | Other::Proton)
             && [
                 options.youtube,
                 options.discord,
@@ -462,12 +574,17 @@ impl Catalog {
         let source = match route {
             TrafficRoute::Direct => &self.source("direct-zapret")?.document,
             TrafficRoute::Warp => &self.source("warp-zapret")?.document,
-            TrafficRoute::Vless => full,
+            TrafficRoute::Vless | TrafficRoute::Proton => full,
         };
-        domains["outbound"] = source["routing"]["final"].clone();
+        domains["outbound"] = if route == TrafficRoute::Proton {
+            json!("proton")
+        } else {
+            source["routing"]["final"].clone()
+        };
         networks["outbound"] = domains["outbound"].clone();
-        let server = &source["dns"]["final"];
-        add_resolver(doc, source)?;
+        if route != TrafficRoute::Proton {
+            add_resolver(doc, source)?;
+        }
         let dns = array(&mut doc["dns"]["rules"])?;
         if !dns
             .iter()
@@ -475,7 +592,9 @@ impl Catalog {
         {
             dns.push(json!({"domain_suffix": local["domain_suffix"], "server": "direct-doh"}));
         }
-        dns.push(json!({"domain_suffix": domains["domain_suffix"], "server": server}));
+        if route != TrafficRoute::Proton {
+            dns.push(json!({"domain_suffix": domains["domain_suffix"], "server": source["dns"]["final"]}));
+        }
 
         // A service wins even if its address is in a Russian network. Move
         // broad CDN/port rules behind the region, retaining catalog order.
@@ -756,7 +875,8 @@ mod tests {
                     ..base
                 };
                 let built = catalog.built_in("", Some(choice)).unwrap();
-                assert_eq!(built.routes, choice);
+                assert_eq!(built.routes.chatgpt, Some(ForeignExit::Proton));
+                assert_eq!(built.routes.wireguard_via, choice.wireguard_via);
                 let mut doc = built.entry.document;
                 validation::parse(&doc.to_string()).unwrap();
                 let expected = format!("wireguard-{}", hop.tag());
@@ -778,9 +898,228 @@ mod tests {
                 let server = array(&mut doc["dns"]["servers"]).unwrap().pop().unwrap();
                 assert_eq!(server["tag"], dns["server"]);
                 assert_eq!(server["detour"], expected);
-                assert_eq!(doc, original);
+                // OpenAI is split from the foreign group, never shadowed by a second VLESS rule.
+                let mut expected = original.clone();
+                let original_rules = array(&mut expected["routing"]["rules"]).unwrap();
+                if let Some(group) = original_rules
+                    .iter_mut()
+                    .find(|r| contains(&r["domain_suffix"], "openai.com"))
+                {
+                    array(&mut group["domain_suffix"])
+                        .unwrap()
+                        .retain(|d| !is_openai(d));
+                } else {
+                    array(&mut doc["routing"]["rules"])
+                        .unwrap()
+                        .drain(index..index + 2);
+                }
+                assert_eq!(doc, expected);
             }
         }
+    }
+
+    fn needs(doc: &Value, tag: &str) -> bool {
+        transport::uses(
+            &doc["routing"],
+            &doc["dns"],
+            doc["telegramWsFallback"].as_str(),
+            tag,
+        )
+    }
+
+    #[test]
+    fn proton_is_independent_for_every_service_and_dns() {
+        let catalog = bundled();
+        let base = Routes::default();
+        for (mut choice, field, target) in [
+            (
+                Routes {
+                    youtube: Service::Proton,
+                    ..base
+                },
+                "domain_suffix",
+                "youtube.com",
+            ),
+            (
+                Routes {
+                    discord: Service::Proton,
+                    ..base
+                },
+                "domain_suffix",
+                "discord.com",
+            ),
+            (
+                Routes {
+                    meta: Service::Proton,
+                    ..base
+                },
+                "domain_suffix",
+                "instagram.com",
+            ),
+            (
+                Routes {
+                    twitter: Service::Proton,
+                    ..base
+                },
+                "domain_suffix",
+                "x.com",
+            ),
+            (
+                Routes {
+                    telegram: Telegram::Proton,
+                    ..base
+                },
+                "domain_suffix",
+                "telegram.org",
+            ),
+            (
+                Routes {
+                    foreign: ForeignExit::Proton,
+                    ..base
+                },
+                "domain",
+                "gemini.google.com",
+            ),
+            (
+                Routes {
+                    other: Other::Proton,
+                    ..base
+                },
+                "domain",
+                "portwatch-vi.xyz",
+            ),
+            (
+                Routes {
+                    other: Other::MixedProton,
+                    ..base
+                },
+                "domain",
+                "portwatch-vi.xyz",
+            ),
+            (
+                Routes {
+                    ru: TrafficRoute::Proton,
+                    ..base
+                },
+                "domain_suffix",
+                "ru",
+            ),
+        ] {
+            for hop in [WireGuardHop::Warp, WireGuardHop::Vless] {
+                choice.wireguard_via = Some(hop);
+                let built = catalog.built_in("", Some(choice)).unwrap();
+                let doc = &built.entry.document;
+                validation::parse(&doc.to_string()).unwrap();
+                let tag = format!("wireguard-{}", hop.tag());
+                let first =
+                    |key: &str, value: &str| find_rule(doc, |r| contains(&r[key], value)).unwrap();
+                assert_eq!(first(field, target)["outbound"], tag, "{choice:?}");
+                assert!(
+                    dns_rules(doc)
+                        .unwrap()
+                        .iter()
+                        .any(|r| contains(&r[field], target) && r["server"] == "wireguard-dns"),
+                    "{choice:?}"
+                );
+                assert_eq!(first("domain_suffix", "chatgpt.com")["outbound"], "vless");
+                if choice.telegram == Telegram::Proton {
+                    assert_eq!(first("ip_cidr", "149.154.160.0/20")["outbound"], tag);
+                    assert!(!needs(doc, "telegram-ws"));
+                }
+                if choice.discord == Service::Proton {
+                    assert_eq!(first("process_name", "Discord.exe")["outbound"], tag);
+                }
+                if choice.foreign == ForeignExit::Proton {
+                    assert_eq!(first("domain_suffix", "claude.ai")["outbound"], tag);
+                    assert_eq!(first("domain_suffix", "notion.so")["outbound"], tag);
+                }
+                assert!(needs(doc, "wireguard") && needs(doc, hop.tag()));
+                assert_eq!(built.routes.chatgpt, Some(ForeignExit::Vless));
+                let restored =
+                    serde_json::from_value(serde_json::to_value(built.routes).unwrap()).unwrap();
+                assert_eq!(
+                    catalog.built_in("", Some(restored)).unwrap().entry.document,
+                    *doc
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shared_proton_needs_only_its_selected_hop() {
+        let catalog = bundled();
+        for other in [
+            Other::Zapret,
+            Other::Warp,
+            Other::MixedWarp,
+            Other::Proton,
+            Other::MixedProton,
+        ] {
+            for remaining in [
+                TrafficRoute::Direct,
+                TrafficRoute::Proton,
+                TrafficRoute::Warp,
+            ] {
+                for via in [None, Some(WireGuardHop::Warp), Some(WireGuardHop::Vless)] {
+                    let choice = Routes {
+                        other,
+                        remaining,
+                        wireguard_via: via,
+                        chatgpt: Some(ForeignExit::Proton),
+                        foreign: ForeignExit::Proton,
+                        youtube: Service::Proton,
+                        discord: Service::Proton,
+                        meta: Service::Proton,
+                        twitter: Service::Proton,
+                        telegram: Telegram::Proton,
+                        ..Default::default()
+                    };
+                    let built = catalog.built_in("", Some(choice)).unwrap();
+                    let doc = &built.entry.document;
+                    validation::parse(&doc.to_string()).unwrap();
+                    let hop = via.unwrap_or(WireGuardHop::Warp);
+                    assert_eq!(built.routes.wireguard_via, Some(hop));
+                    assert_eq!(
+                        needs(doc, "vless"),
+                        hop == WireGuardHop::Vless,
+                        "{choice:?}"
+                    );
+                    assert!(needs(doc, "wireguard") && needs(doc, hop.tag()));
+                    assert_eq!(
+                        doc["dns"]["servers"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter(|s| s["tag"] == "wireguard-dns")
+                            .count(),
+                        1
+                    );
+                    if remaining == TrafficRoute::Proton {
+                        assert_eq!(doc["routing"]["final"], format!("wireguard-{}", hop.tag()));
+                        assert_eq!(doc["dns"]["final"], "wireguard-dns");
+                    }
+                    assert_eq!(
+                        find_rule(doc, |r| r["ip_is_private"] == true).unwrap()["outbound"],
+                        "direct"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn last_proton_route_removed_drops_all_dependencies() {
+        let catalog = bundled();
+        let choice = Routes {
+            wireguard_via: Some(WireGuardHop::Warp),
+            chatgpt: Some(ForeignExit::Vless),
+            ..Default::default()
+        };
+        let built = catalog.built_in("", Some(choice)).unwrap();
+        assert_eq!(built.routes, Routes::default());
+        let doc = &built.entry.document;
+        assert!(!needs(doc, "wireguard") && !needs(doc, "warp"));
+        assert!(!doc.to_string().contains("wireguard"));
     }
 
     #[test]
@@ -1017,6 +1356,7 @@ mod tests {
             TrafficRoute::Direct => ("direct", "direct-doh"),
             TrafficRoute::Warp => ("warp", "warp-doh"),
             TrafficRoute::Vless => ("vless", "vless-dns"),
+            TrafficRoute::Proton => ("wireguard-warp", "wireguard-dns"),
         };
         assert_eq!(routing["final"], default);
         assert_eq!(doc["dns"]["final"], dns);
@@ -1033,6 +1373,7 @@ mod tests {
                 Telegram::Ws => "telegram-ws",
                 Telegram::Vless => "vless",
                 Telegram::Warp => "warp",
+                Telegram::Proton => "wireguard-warp",
             }
         );
         for (domain, choice) in [

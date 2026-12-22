@@ -1,129 +1,80 @@
-import { ChatGPTRoute } from "./ChatGPTRoute"
 import { useId } from "react"
 import { RadioGroup } from "radix-ui"
-import { AtSign, Camera, Gamepad2, Globe, MapPin, Play, Send } from "lucide-react"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "./components/ui/select"
-import type { Act, ProtonInfo, Routes } from "./types"
+import { AtSign, Bot, Camera, Gamepad2, Globe, MapPin, Play, Send, Shield } from "lucide-react"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./components/ui/select"
+import { withProtonRoute } from "./proton"
+import type { Routes } from "./types"
 
-const tunnels = { warp: "WARP", vless: "VLESS" }
-const traffic = { direct: "Напрямую", ...tunnels }
-const service = { zapret: "zapret", ...tunnels }
+const hops = { warp: "WARP", vless: "VLESS" }
+const exits = { ...hops, proton: "Proton VPN" }
+const foreign = { vless: "VLESS", proton: "Proton VPN" }
+const traffic = { direct: "Напрямую", ...exits }
+const service = { zapret: "zapret", ...exits }
 const other = {
   zapret: "zapret",
   mixedWarp: "zapret + WARP",
   warp: "WARP",
   mixed: "zapret + VLESS",
   vless: "VLESS",
+  mixedProton: "zapret + Proton VPN",
+  proton: "Proton VPN",
 }
+
 const rows = [
+  ["chatgpt", "ChatGPT", Bot, foreign],
+  ["wireguardVia", "Proton VPN", Shield, hops],
   ["youtube", "YouTube", Play, service],
   ["discord", "Discord", Gamepad2, service],
-  ["telegram", "Telegram", Send, { ws: "WebSocket", ...tunnels }],
+  ["telegram", "Telegram", Send, { ws: "WebSocket", ...exits }],
   ["meta", "Instagram", Camera, service],
   ["twitter", "X (Twitter)", AtSign, service],
   ["other", "Ресурсы, заблокированные РКН", null, other],
+  ["foreign", "Ресурсы, требующие зарубежный IP", null, foreign],
   ["ru", "Трафик РФ", MapPin, traffic],
   ["remaining", "Остальной трафик", Globe, traffic],
 ] as const
 
-export function ProfileRoutes({
-  routes,
-  act,
-  disabled,
-  canVless,
-  saved, error, clearError,
-}: {
+export function ProfileRoutes({routes, change, disabled, canVless}: {
   routes: Routes
-  act: Act
+  change: (routes: Routes) => void
   disabled: boolean
-  saved?: ProtonInfo | null
-  error: string
-  clearError: () => void
   canVless: boolean
 }) {
   const id = useId()
-  function change(patch: Partial<Routes>) {
-    const next = { ...routes, ...patch }
-    void act({ type: "configureProfile", routes: next })
-  }
-  function otherSites(label: string) {
-    return (
-      <div key="other" className="divide-y">
-        <div className="route-row">
-          <label className="text-balance" htmlFor={id}>{label}</label>
-          <Select
-            value={routes.other}
-            disabled={disabled}
-            onValueChange={(v) => change({ other: v as Routes["other"] })}
-          >
-            <SelectTrigger size="sm" id={id}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent align="end" position="popper">
-              {Object.entries(other).map(([v, name]) => (
-                <SelectItem
-                  key={v}
-                  value={v}
-                  disabled={!canVless && (v === "vless" || v === "mixed")}
-                >
-                  {name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="route-row">
-          <div>
-            Ресурсы, требующие зарубежный IP
-            <p className="text-balance text-xs font-normal text-muted-foreground">
-              Claude, Gemini, Notion и другие
-            </p>
-          </div>
-          <span
-            className="text-right text-xs"
-            title="Для этих сайтов нужен сервер с IP за пределами РФ"
-          >
-            {canVless ? "VLESS" : "Нужен зарубежный сервер"}
-          </span>
-        </div>
-      </div>
-    )
-  }
   return (
     <div className="profile-routes">
-      <ChatGPTRoute {...{routes, saved, act, disabled, canVless, error, clearError}} />
-      {rows.map(([field, label, Icon, options]) =>
-        field === "other" ? (
-          otherSites(label)
-        ) : (
+      {rows.map(([field, label, Icon, options]) => {
+        if (field === "wireguardVia" && !routes.wireguardVia) return null
+        const update = (value: string) => change(withProtonRoute(routes, { [field]: value }))
+        const selected = routes[field] ?? (field === "chatgpt" && routes.wireguardVia ? "proton" : "vless")
+        const entries = Object.entries(options)
+        if (field === "other") return (
           <div className="route-row" key={field}>
-            <span className="route-label">
-              <Icon aria-hidden="true" />
-              {label}
-            </span>
-            <RadioGroup.Root
-              orientation="horizontal"
-              aria-label={label}
-              disabled={disabled}
-              className="route-options"
-              value={routes[field] ?? ""}
-              onValueChange={(v) => change({ [field]: v })}
-            >
-              {Object.entries(options).map(([v, name]) => (
-                <RadioGroup.Item key={v} value={v} disabled={!canVless && v === "vless"}>
-                  {name}
-                </RadioGroup.Item>
+            <label htmlFor={id}>Заблокировано РКН</label>
+            <Select value={selected} disabled={disabled} onValueChange={update}>
+              <SelectTrigger size="sm" id={id} aria-label={label}><SelectValue /></SelectTrigger>
+              <SelectContent align="end" position="popper">
+                {entries.map(([v, name]) => (
+                  <SelectItem key={v} value={v} disabled={!canVless && (v === "vless" || v === "mixed")}>{name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )
+        return (
+          <div className="route-row" key={field}>
+            {Icon ? <span className="route-label"><Icon aria-hidden="true" />{label}</span> : (
+              <div>Зарубежный IP<p className="text-xs font-normal text-muted-foreground">Claude, Gemini, Notion и другие</p></div>
+            )}
+            <RadioGroup.Root orientation="horizontal" aria-label={label} disabled={disabled}
+              className="route-options" data-count={entries.length} value={selected} onValueChange={update}>
+              {entries.map(([v, name]) => (
+                <RadioGroup.Item key={v} value={v} disabled={!canVless && v === "vless"}>{name}</RadioGroup.Item>
               ))}
             </RadioGroup.Root>
           </div>
         )
-      )}
+      })}
     </div>
   )
 }
