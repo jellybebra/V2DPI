@@ -51,7 +51,7 @@ Google AI Studio, Gemini API и вход через `accounts.google.com` исп
 }
 ```
 
-Для IPv4-адресов Amazon CloudFront веб-трафик (TCP/80, TCP/443 и QUIC на UDP/443) проходит через выбранный VLESS-сервер. Явные маршруты сервисов выше по списку сохраняют приоритет. Файл `resources/cloudfront-ipv4.txt` содержит глобальные и региональные диапазоны из [списка AWS](https://d7uri8nf7uskq.cloudfront.net/tools/list-cloudfront-ips), обновлённого в сборке 10 ноября 2026 года.
+В профилях с zapret для IPv4-адресов Amazon CloudFront действуют `fake` для HTTPS и QUIC на порту 443 и `hostfakesplit` для HTTP на TCP/80. Явные маршруты сервисов выше по списку сохраняют приоритет. В профиле «Заблокированное» этот трафик по-прежнему идёт через выбранный VLESS-сервер. Файл `resources/cloudfront-ipv4.txt` содержит глобальные и региональные диапазоны из [списка AWS](https://d7uri8nf7uskq.cloudfront.net/tools/list-cloudfront-ips), обновлённого в сборке 10 ноября 2026 года.
 
 Для HTTPS и WebSocket у Discord, X и медиадоменов `twimg.com` перед общими профилями CDN применяется TCP-стратегия Flowseal `general`. V2DPI запрашивает адреса этих сервисов по их обычным DNS-именам. В рекомендуемом профиле «Заблокированное + zapret» для голосового WebSocket `discord.media` на TCP/443 действует `general`. На альтернативных портах сохраняется исходный TLS. UDP остаётся доступным; локальный SOCKS принимает неопределённый адрес `::` в запросе UDP ASSOCIATE от sing-box, сохраняя IPv4-транспорт и привязку UDP к локальному клиенту.
 

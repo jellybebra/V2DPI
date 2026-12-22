@@ -305,6 +305,43 @@ mod tests {
     }
 
     #[test]
+    fn cloudfront_rules_follow_site_exceptions_and_match_the_engine_list() {
+        let profile = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
+        let ranges = include_str!("../../../resources/cloudfront-ipv4.txt")
+            .lines()
+            .collect::<Vec<_>>();
+        let list = profile["lists"]["cloudfront-ipv4.txt"].as_str().unwrap();
+        assert_eq!(list.lines().collect::<Vec<_>>(), ranges);
+        let rules = profile["routing"]["rules"].as_array().unwrap();
+        let (sites, cdn) = rules.split_at(rules.len() - 2);
+        assert!(sites
+            .iter()
+            .any(|r| r["domain"] == "portwatch-vi.xyz" && r["outbound"] == "vless"));
+        assert_eq!(
+            cdn,
+            [
+                json!({"ip_cidr": ranges, "network": "udp", "port": 443, "outbound": "dpi"}),
+                json!({"ip_cidr": ranges, "network": "tcp", "port": [80, 443], "outbound": "dpi"}),
+            ]
+        );
+        let args = winws_args(&profile, 17).unwrap();
+        for (filter, strategy) in [
+            ("--filter-tcp=443", "--dpi-desync-repeats=12"),
+            ("--filter-udp=443", "--filter-l7=quic"),
+            ("--filter-tcp=80", "--dpi-desync=hostfakesplit"),
+        ] {
+            assert!(
+                args.split(|arg| arg == "--new").any(|section| {
+                    [filter, "--ipset=lists/cloudfront-ipv4.txt", strategy]
+                        .iter()
+                        .all(|flag| section.iter().any(|arg| arg == flag))
+                }),
+                "{filter}"
+            );
+        }
+    }
+
+    #[test]
     fn blocked_keeps_base_policy_and_replaces_each_dpi_route() {
         let mut base = base_without_direct_cache_exclusions();
         let blocked = builtin(Path::new("blocked.json")).unwrap();
@@ -321,6 +358,17 @@ mod tests {
             })
             .unwrap();
         rules.remove(steam);
+        // Only zapret profiles match SoundCloud by name outside CloudFront.
+        let soundcloud = rules
+            .iter()
+            .position(|r| {
+                *r == json!({
+                    "domain_suffix": ["soundcloud.com", "sndcdn.com", "soundcloud.cloud"],
+                    "port": 443, "outbound": "dpi"
+                })
+            })
+            .expect("SoundCloud HTTPS and QUIC route");
+        rules.remove(soundcloud);
         let relay = rules
             .iter()
             .position(|r| {
