@@ -1282,6 +1282,47 @@ mod tests {
     }
 
     #[test]
+    fn proton_website_uses_zapret_only_when_selected_for_blocked_sites() {
+        let catalog = bundled();
+        for other in [
+            Other::Zapret,
+            Other::Mixed,
+            Other::MixedWarp,
+            Other::MixedProton,
+            Other::Warp,
+            Other::Vless,
+            Other::Proton,
+        ] {
+            let options = Routes {
+                other,
+                ..Routes::default()
+            };
+            let built = catalog.built_in("", Some(options)).unwrap();
+            let web = rules(&built.entry.document)
+                .unwrap()
+                .iter()
+                .filter(|r| contains(&r["domain_suffix"], "protonvpn.com"))
+                .collect::<Vec<_>>();
+            if matches!(other, Other::Warp | Other::Vless | Other::Proton) {
+                assert!(web.is_empty(), "{other:?}");
+                continue;
+            }
+            assert!(web.iter().any(|r| r["network"] == "udp"
+                && r["port"] == 443
+                && r["action"] == "reject"
+                && r["no_drop"] == true));
+            for port in [80, 443] {
+                assert!(
+                    web.iter().any(|r| r["network"] == "tcp"
+                        && r["port"] == port
+                        && r["outbound"] == "dpi"),
+                    "{other:?} TCP/{port}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn independent_routes_keep_exit_and_rule_priority() {
         let catalog = bundled();
         let services = [Service::Zapret, Service::Warp, Service::Vless];

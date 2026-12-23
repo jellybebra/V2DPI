@@ -369,6 +369,28 @@ mod tests {
             })
             .expect("SoundCloud HTTPS and QUIC route");
         rules.remove(soundcloud);
+        // The tunnel-only template still targets just the account host on 443.
+        let http = rules
+            .iter()
+            .position(|r| {
+                *r == json!({
+                    "domain": "yr2.c.lencr.org", "domain_suffix": "protonvpn.com",
+                    "network": "tcp", "port": 80, "outbound": "dpi"
+                })
+            })
+            .expect("Proton HTTP redirects and certificate revocation");
+        rules.remove(http);
+        for rule in rules
+            .iter_mut()
+            .filter(|r| r["domain_suffix"] == "protonvpn.com")
+        {
+            assert_eq!(rule["port"], 443);
+            rule.as_object_mut().unwrap().remove("domain_suffix");
+            rule["domain"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("account.protonvpn.com"));
+        }
         let relay = rules
             .iter()
             .position(|r| {

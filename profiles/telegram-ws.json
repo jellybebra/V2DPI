@@ -83,12 +83,20 @@
     "--ipcache-hostname=1",
     "--ipcache-lifetime=1800",
     "--filter-tcp=443",
-    "--hostlist-domains=^rutracker.net,^rutracker.org,^account.protonvpn.com",
+    "--hostlist-domains=^rutracker.net,^rutracker.org,protonvpn.com",
     "--dpi-desync=hostfakesplit",
     "--dpi-desync-hostfakesplit-mod=host=www.google.com",
     "--dpi-desync-repeats=4",
     "--dpi-desync-fooling=ts",
     "--dpi-desync-ts-increment=-600000",
+    "--new",
+    "--filter-tcp=80",
+    "--hostlist-domains=protonvpn.com,^yr2.c.lencr.org",
+    "--dpi-desync=fake",
+    "--dpi-desync-repeats=12",
+    "--dpi-desync-fooling=ts",
+    "--dpi-desync-ts-increment=-600000",
+    "--dpi-desync-fake-http=[списки]/tls_clienthello_www_google_com.bin",
     "--new",
     "--filter-tcp=443",
     "--hostlist-domains=^pbs.twimg.com",
@@ -345,9 +353,9 @@
         "action": "reject",
         "domain": [
           "rutracker.net",
-          "rutracker.org",
-          "account.protonvpn.com"
+          "rutracker.org"
         ],
+        "domain_suffix": "protonvpn.com",
         "network": "udp",
         "no_drop": true,
         "port": 443
@@ -355,12 +363,19 @@
       {
         "domain": [
           "rutracker.net",
-          "rutracker.org",
-          "account.protonvpn.com"
+          "rutracker.org"
         ],
+        "domain_suffix": "protonvpn.com",
         "network": "tcp",
         "outbound": "dpi",
         "port": 443
+      },
+      {
+        "domain": "yr2.c.lencr.org",
+        "domain_suffix": "protonvpn.com",
+        "network": "tcp",
+        "outbound": "dpi",
+        "port": 80
       },
       {
         "domain_suffix": [
