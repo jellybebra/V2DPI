@@ -180,8 +180,8 @@ mod tests {
         let original = unscoped_route(ip)?;
         let net = super::super::choose_network()?;
         let service = start(net.clone())?;
-        let profile: Value =
-            serde_json::from_str(include_str!("../../../profiles/youtube-3ggl-direct.json"))?;
+        let profile =
+            v2dpi_profile::bundled::profile("youtube-3ggl-direct").expect("bundled mixed template");
         let mut req = TrialRequest {
             url: "https://example.com/".into(),
             ip,

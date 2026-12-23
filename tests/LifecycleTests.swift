@@ -91,6 +91,15 @@ final class FakeHelper: @unchecked Sendable {
 
 @main
 struct LifecycleTests {
+    static func bundledDocument(_ id: String) throws -> EditableProfileConfiguration {
+        let url = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("catalog.json")
+        let catalog = try JSONDecoder().decode(RecommendedCatalog.self, from: Data(contentsOf: url))
+        guard let entry = catalog.profiles.first(where: { $0.id == id }) else {
+            throw ProxyError("Missing catalog fixture: \(id)")
+        }
+        return entry.document
+    }
+
     @MainActor
     static func checkServerProbes() async throws {
         let fixture = ProbeFixture()
@@ -321,9 +330,7 @@ struct LifecycleTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("settings.json")
-        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("profiles/direct-zapret.json")
-        let document = try JSONDecoder().decode(EditableProfileConfiguration.self, from: Data(contentsOf: fixture))
+        let document = try bundledDocument("direct-zapret")
         let catalog = RecommendedCatalog(revision: 12, profiles: [RecommendedProfile(id: "direct-zapret", document: document)])
         let port = freePort()
         let fake = try FakeHelper { command, request, fd in
@@ -356,9 +363,7 @@ struct LifecycleTests {
     }
 
     static func checkFirstServerWhileConnected() async throws {
-        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("profiles/all-vless.json")
-        let document = try JSONDecoder().decode(EditableProfileConfiguration.self, from: Data(contentsOf: fixture))
+        let document = try bundledDocument("all-vless")
         let entry = RecommendedProfile(id: "all-vless", document: document)
         let first = try ProxyServer.fromLink("vless://11111111-1111-4111-8111-111111111111@one.example.com:443?security=tls", id: "one")
         let outbound = try JSONSerialization.jsonObject(with: first.outbound) as! [String: Any]
@@ -457,9 +462,7 @@ struct LifecycleTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("settings.json")
-        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("profiles/all-vless.json")
-        let document = try JSONDecoder().decode(EditableProfileConfiguration.self, from: Data(contentsOf: fixture))
+        let document = try bundledDocument("all-vless")
         let entry = RecommendedProfile(id: "all-vless", document: document)
         let port = freePort()
         var starts = 0

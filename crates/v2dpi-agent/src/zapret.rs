@@ -11,8 +11,8 @@ use url::Url;
 use v2dpi_profile::probe::TrialRequest;
 
 fn presets(host: &str, port: u16) -> Result<Vec<Value>> {
-    let source: Value =
-        serde_json::from_str(include_str!("../../../profiles/youtube-3ggl-direct.json"))?;
+    let source =
+        v2dpi_profile::bundled::profile("youtube-3ggl-direct").expect("bundled mixed template");
     let args = source["dpiArguments"].as_array().context("dpiArguments")?;
     let mut variants = Vec::new();
     let mut seen = HashSet::new();

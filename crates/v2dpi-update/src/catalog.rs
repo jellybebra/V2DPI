@@ -37,35 +37,31 @@ pub struct Catalog {
 }
 
 pub fn bundled() -> Catalog {
-    macro_rules! entry {
-        ($name:literal) => {
-            Entry {
-                id: $name.into(),
-                document: serde_json::from_str(include_str!(concat!(
-                    "../../../profiles/",
-                    $name,
-                    ".json"
-                )))
-                .expect("bundled profile"),
-            }
-        };
-    }
     Catalog {
         revision: include_str!("../../../profiles/revision")
             .trim()
             .parse()
             .expect("catalog revision"),
-        profiles: vec![
-            entry!("direct-zapret"),
-            entry!("warp-zapret"),
-            entry!("blocked"),
-            entry!("youtube-3ggl-direct"),
-            entry!("discord-vless"),
-            entry!("telegram-ws"),
-            entry!("all-except-ru-vless"),
-            entry!("all-vless"),
-        ],
+        profiles: v2dpi_profile::bundled::documents()
+            .map(|(id, document)| Entry {
+                id: id.into(),
+                document,
+            })
+            .collect(),
     }
+}
+
+/// Write the same standalone profiles shipped with the Windows installer.
+/// A fresh directory keeps an existing user's exports intact.
+pub(crate) fn export(directory: &Path) -> Result<()> {
+    fs::create_dir(directory).with_context(|| format!("Создание {}", directory.display()))?;
+    for (id, document) in v2dpi_profile::bundled::documents() {
+        let path = directory.join(format!("{id}.json"));
+        let mut file = fs::File::create_new(path)?;
+        serde_json::to_writer_pretty(&mut file, &document)?;
+        writeln!(file)?;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -183,6 +179,25 @@ mod tests {
     use super::*;
     use base64::{engine::general_purpose::STANDARD, Engine};
     use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    #[test]
+    fn portable_exports_match_the_catalog_and_never_overwrite_an_existing_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("profiles");
+        export(&directory).unwrap();
+        assert!(export(&directory).is_err());
+        let catalog = bundled();
+        assert_eq!(
+            fs::read_dir(&directory).unwrap().count(),
+            catalog.profiles.len()
+        );
+        for entry in catalog.profiles {
+            let path = directory.join(format!("{}.json", entry.id));
+            let text = fs::read_to_string(path).unwrap();
+            let doc = v2dpi_profile::validation::parse(&text).unwrap();
+            assert_eq!(doc, entry.document, "{}", entry.id);
+        }
+    }
 
     #[test]
     fn only_a_newer_signed_catalog_replaces_the_offline_copy() {

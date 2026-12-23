@@ -8,11 +8,12 @@ import { root } from './common.mjs';
 // pinned third-party downloads. Desktop-only edits keep the previous runtime.
 export function runtimeRevision(platform, target) {
   const common = ['Cargo.toml', 'Cargo.lock', 'crates/v2dpi-finder', 'crates/v2dpi-profile',
-    'crates/zapret-core', 'dns', 'native', 'scripts/common.mjs', 'scripts/runtime-revision.mjs'];
+    'crates/zapret-core', 'profiles/*.json', 'profiles/*.txt', 'profiles/lists', 'profiles/revision',
+    'dns', 'native', 'scripts/common.mjs', 'scripts/runtime-revision.mjs'];
   const inputs = platform === 'macos'
-    ? ['crates/zapret-helper', 'profiles/youtube-3ggl-direct.json', 'resources/*.txt',
+    ? ['crates/zapret-helper', 'resources/*.txt',
        'resources/strategies.json', 'scripts/prepare-engine.mjs', 'scripts/prepare-helper.mjs', 'scripts/prepare-network.mjs', 'scripts/system-dns.swift']
-    : ['windows', 'crates/v2dpi-agent', 'crates/v2dpi-update', 'profiles/*.json', 'profiles/revision',
+    : ['windows', 'crates/v2dpi-agent', 'crates/v2dpi-update',
        'resources', 'scripts/collect-licenses.mjs', '.github/workflows/windows.yml'];
   const names = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
     ...common, ...inputs], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean).sort();

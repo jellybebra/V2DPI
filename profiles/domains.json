@@ -1,0 +1,80 @@
+{
+  "rutracker": [
+    "rutracker.net",
+    "rutracker.org"
+  ],
+  "protonVpn": [
+    "protonvpn.com"
+  ],
+  "protonCrl": [
+    "yr2.c.lencr.org"
+  ],
+  "steam": [
+    "steampowered.com",
+    "steamcommunity.com",
+    "steamstatic.com",
+    "steamcontent.com",
+    "steamserver.net",
+    "steamusercontent.com",
+    "steamcdn-a.akamaihd.net"
+  ],
+  "instagram": [
+    "instagram.com",
+    "cdninstagram.com"
+  ],
+  "facebook": [
+    "facebook.com",
+    "fbcdn.net",
+    "fbsbx.com",
+    "ig.me"
+  ],
+  "youtube": [
+    "youtube.com",
+    "youtu.be",
+    "youtube-nocookie.com",
+    "ggpht.com",
+    "googlevideo.com",
+    "ytimg.com",
+    "youtubei.googleapis.com",
+    "youtube.googleapis.com",
+    "yt3.googleusercontent.com"
+  ],
+  "twitter": [
+    "x.com",
+    "twitter.com",
+    "t.co",
+    "twimg.com",
+    "pscp.tv",
+    "periscope.tv"
+  ],
+  "discord": [
+    "discord.com",
+    "discord.gg",
+    "discordapp.com",
+    "discordapp.net",
+    "discord.media",
+    "discordcdn.com",
+    "discordstatus.com",
+    "discord.gift",
+    "discord.new"
+  ],
+  "soundcloud": [
+    "soundcloud.com",
+    "sndcdn.com",
+    "soundcloud.cloud"
+  ],
+  "twitch": [
+    "twitch.tv",
+    "ttvnw.net",
+    "jtvnw.net"
+  ],
+  "pinterest": [
+    "pinterest.com",
+    "pinimg.com",
+    "pin.it"
+  ],
+  "vercel": [
+    "vercel.app",
+    "vercel.sh"
+  ]
+}

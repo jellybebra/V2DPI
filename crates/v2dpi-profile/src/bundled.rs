@@ -1,0 +1,389 @@
+//! Single source for the offline catalog, the signed v3 payload and portable exports.
+//! Expand compatibility templates locally. Downloaded catalogs are already expanded.
+use serde_json::{json, Value};
+use std::sync::LazyLock;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Direct,
+    Warp,
+    Blocked,
+    Mixed,
+    Discord,
+    Telegram,
+    ExceptRu,
+    All,
+}
+
+use Mode::*;
+
+// Preserve IDs and ordering for installed clients and saved selections.
+const TEMPLATES: &[(&str, &str, Mode)] = &[
+    ("direct-zapret", "Напрямую + zapret", Direct),
+    ("warp-zapret", "WARP + zapret", Warp),
+    ("blocked", "Заблокированное", Blocked),
+    ("youtube-3ggl-direct", "Заблокированное + zapret", Mixed),
+    (
+        "discord-vless",
+        "Заблокированное + zapret · Discord через VLESS",
+        Discord,
+    ),
+    (
+        "telegram-ws",
+        "Заблокированное + zapret · Telegram через WS",
+        Telegram,
+    ),
+    ("all-except-ru-vless", "Всё, кроме РФ", ExceptRu),
+    ("all-vless", "Всё", All),
+];
+
+pub fn documents() -> impl Iterator<Item = (&'static str, Value)> {
+    TEMPLATES
+        .iter()
+        .map(|&(id, name, mode)| (id, mode.document(name)))
+}
+
+pub fn profile(id: &str) -> Option<Value> {
+    let &(_, name, mode) = TEMPLATES.iter().find(|t| t.0 == id)?;
+    Some(mode.document(name))
+}
+
+static DOMAINS: LazyLock<std::collections::BTreeMap<String, Vec<String>>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../profiles/domains.json")).expect("domains.json")
+});
+
+// A group can be shared by DNS, sing-box and zapret. Match semantics belong to
+// the consumer: domain vs domain_suffix in sing-box, and ^ for exact zapret names.
+fn expand(name: &str) -> Vec<String> {
+    let (prefix, key) = if let Some(key) = name.strip_prefix("^@") {
+        ("^", key)
+    } else if let Some(key) = name.strip_prefix('@') {
+        ("", key)
+    } else {
+        return vec![name.to_owned()];
+    };
+    let hosts = DOMAINS
+        .get(key)
+        .unwrap_or_else(|| panic!("unknown domain group: {key}"));
+    assert!(!hosts.is_empty(), "empty domain group: {key}");
+    hosts.iter().map(|host| format!("{prefix}{host}")).collect()
+}
+
+fn rules(source: &str) -> Value {
+    fn resolve(rule: &mut Value) {
+        for key in ["domain", "domain_suffix"] {
+            let Some(field) = rule.get_mut(key) else {
+                continue;
+            };
+            *field = match &*field {
+                Value::String(name) => {
+                    let names = expand(name);
+                    if names.len() == 1 {
+                        json!(names[0])
+                    } else {
+                        json!(names)
+                    }
+                }
+                Value::Array(items) => json!(items
+                    .iter()
+                    .flat_map(|item| expand(item.as_str().expect("domain name")))
+                    .collect::<Vec<_>>()),
+                _ => panic!("expected domain or domain list"),
+            };
+        }
+    }
+    let mut groups: Value = serde_json::from_str(source).expect("catalog rules");
+    for group in groups.as_object_mut().unwrap().values_mut() {
+        match group {
+            Value::Array(items) => items.iter_mut().for_each(resolve),
+            rule => resolve(rule),
+        }
+    }
+    groups
+}
+
+static SERVICES: LazyLock<Value> =
+    LazyLock::new(|| rules(include_str!("../../../profiles/services.json")));
+static DNS: LazyLock<Value> = LazyLock::new(|| rules(include_str!("../../../profiles/dns.json")));
+
+const CLOUDFLARE: &str = include_str!("../../../resources/cloudflare-ipv4.txt");
+const CLOUDFRONT: &str = include_str!("../../../resources/cloudfront-ipv4.txt");
+const VERCEL: &str = include_str!("../../../profiles/lists/vercel-ipv4.txt");
+
+static ZAPRET: LazyLock<Value> = LazyLock::new(|| {
+    let mut args: Vec<String> =
+        serde_json::from_str(include_str!("../../../profiles/zapret.json")).expect("zapret.json");
+    for arg in &mut args {
+        if let Some(hosts) = arg.strip_prefix("--hostlist-domains=") {
+            let names = hosts.split(',').flat_map(expand).collect::<Vec<_>>();
+            *arg = format!("--hostlist-domains={}", names.join(","));
+        } else if arg == "--ipset-ip=@vercel-ipv4" {
+            *arg = format!(
+                "--ipset-ip={}",
+                VERCEL.lines().collect::<Vec<_>>().join(",")
+            );
+        }
+    }
+    json!(args)
+});
+
+static LISTS: LazyLock<Value> = LazyLock::new(|| {
+    let mut lists = json!({
+        "cloudflare-ipv4.txt": CLOUDFLARE.replace("\r\n", "\n"),
+        "cloudfront-ipv4.txt": CLOUDFRONT.replace("\r\n", "\n"),
+    });
+    // Normalize Git's Windows checkout without adding a trailing newline.
+    macro_rules! include_lists {
+        ($($name:literal),*) => {$(
+            lists[$name] = include_str!(concat!("../../../profiles/lists/", $name))
+                .replace("\r\n", "\n").into();
+        )*};
+    }
+    include_lists!(
+        "ipset-exclude-user.txt",
+        "ipset-exclude.txt",
+        "list-exclude-user.txt",
+        "list-exclude.txt",
+        "list-general-user.txt",
+        "list-general.txt",
+        "list-google.txt",
+        "youtube-regional-cache.txt"
+    );
+    lists
+});
+
+impl Mode {
+    fn document(self, name: &str) -> Value {
+        let s = &*SERVICES;
+        let dns = &*DNS;
+        let zapret = !matches!(self, Blocked | ExceptRu | All);
+        let mut routes = s["system"].as_array().unwrap().clone();
+        routes.push(s["private"].clone());
+        let mut servers = vec![dns["servers"]["direct-doh"].clone()];
+        let mut queries = Vec::new();
+        let (exit, resolver, default_dns) = match self {
+            All | ExceptRu => {
+                let mut local = vec!["localhost", "local", "home.arpa"];
+                if self == ExceptRu {
+                    local.splice(..0, ["ru", "xn--p1ai"]);
+                }
+                routes.extend([
+                    s["sniff"].clone(),
+                    json!({"domain_suffix":local, "outbound":"direct"}),
+                    json!({"action":"resolve", "strategy":"ipv4_only"}),
+                    s["private"].clone(),
+                ]);
+                if self == ExceptRu {
+                    let ranges = include_str!("../../../profiles/ru-ipv4.txt");
+                    routes.push(
+                        json!({"ip_cidr":ranges.lines().collect::<Vec<_>>(), "outbound":"direct"}),
+                    );
+                }
+                servers.push(dns["servers"]["vless-dns"].clone());
+                queries.extend([
+                    dns["ipv4"].clone(),
+                    json!({"domain_suffix":local, "server":"direct-doh"}),
+                ]);
+                let resolver = if self == All {
+                    "vless-dns"
+                } else {
+                    "direct-doh"
+                };
+                ("vless", resolver, "vless-dns")
+            }
+            _ => {
+                let mixed = !matches!(self, Direct | Warp);
+                self.services(&mut routes, mixed);
+                if zapret {
+                    queries.push(dns["youtubeCaches"].clone());
+                }
+                queries.extend([dns["youtubeGroups"].clone(), dns["ipv4"].clone()]);
+                if mixed {
+                    servers.push(dns["servers"]["meta-vless"].clone());
+                    queries.push(dns["meta"].clone());
+                }
+                queries.push(dns["cloudflareTunnel"].clone());
+                if self == Warp {
+                    servers.push(dns["servers"]["warp-doh"].clone());
+                    queries.push(dns["warpDirect"].clone());
+                    ("warp", "warp-doh", "warp-doh")
+                } else {
+                    ("direct", "direct-doh", "direct-doh")
+                }
+            }
+        };
+        let mut doc = json!({
+            "name":name, "fastRetry":true,
+            "routing":{"final":exit, "default_domain_resolver":resolver, "rules":routes},
+            "dns":{"final":default_dns, "strategy":"ipv4_only", "reverse_mapping":true,
+                   "servers":servers, "rules":queries},
+            "dpiArguments":["--filter-tcp=443","--skip"], "lists":{}
+        });
+        if zapret {
+            doc["dpiArguments"] = ZAPRET.clone();
+            doc["lists"] = LISTS.clone();
+            doc["youtubeStartupRetry"] = true.into();
+        }
+        if self == Telegram {
+            doc["telegramWsFallback"] = "vless".into();
+        }
+        doc
+    }
+
+    // Order is significant. In particular, keep the repeated LAN and site
+    // exceptions on both sides of sniffing in the original v3 templates.
+    fn services(self, routes: &mut Vec<Value>, mixed: bool) {
+        let s = &*SERVICES;
+        let zapret = self != Blocked;
+        let ws = || {
+            json!({"network":"tcp", "ip_cidr":s["telegram"]["ip_cidr"],
+                           "port":[80,443,5222], "outbound":"telegram-ws"})
+        };
+        if self == Direct {
+            routes.push(ws());
+        }
+        if self == Discord {
+            routes.push(json!({"network":["tcp","udp"], "outbound":"vless",
+                               "process_name":s["discordVoice"]["process_name"]}));
+        }
+        add(routes, &["githubAssets", "instagramQuic", "sniff"]);
+        if mixed {
+            add(routes, &["portwatch"]);
+        }
+        if zapret {
+            add(routes, &["zapretWeb", "steam"]);
+        } else {
+            add(routes, &["tunnelWeb"]);
+        }
+        if self == Discord {
+            add(routes, &["discordTunnel"]);
+        }
+        if mixed {
+            add(routes, &["office", "google", "fluxerSignaling"]);
+        }
+        add(routes, &["fluxerMedia"]);
+        if mixed {
+            add(routes, &["twitchApi"]);
+        }
+        add(routes, &["twitch"]);
+        let mut groups = json!({"action":"reject", "no_drop":true, "port":443,
+                                "domain_regex":DNS["youtubeGroups"]["domain_regex"]});
+        if zapret {
+            routes.push(json!({"action":"reject", "no_drop":true, "port":443,
+                               "domain":DNS["youtubeCaches"]["domain"]}));
+        } else {
+            groups["network"] = "tcp".into();
+        }
+        routes.push(groups);
+        add(
+            routes,
+            &[if zapret {
+                "youtubeQuic"
+            } else {
+                "youtubeTcpOnly"
+            }],
+        );
+        add(
+            routes,
+            &["private", "githubAssets", "instagramQuic", "twitter"],
+        );
+        if zapret {
+            add(routes, &["twitterVideo"]);
+        }
+        add(
+            routes,
+            &[
+                "instagramTls",
+                "vercelIngress",
+                "cloudflareTunnel",
+                "private",
+            ],
+        );
+        if mixed {
+            add(routes, &["tunnelDomains"]);
+            if self == Telegram {
+                routes.push(ws());
+            }
+            add(routes, &["telegram"]);
+        }
+        add(routes, &["pinterest"]);
+        if self != Discord {
+            add(routes, &["discordVoice"]);
+        }
+        add(routes, &["voicePorts", "youtubeKids"]);
+        if zapret {
+            add(routes, &["youtubeRelay"]);
+        }
+        add(routes, &["socialAndVideo"]);
+        if zapret {
+            add(routes, &["soundcloud"]);
+        }
+        add(routes, &["cdnDomains"]);
+        routes.push(json!({"ip_cidr":VERCEL.lines().collect::<Vec<_>>(), "outbound":"dpi"}));
+        for (ranges, network, port) in [
+            (CLOUDFLARE, "tcp", json!([80, 443, 8443])),
+            (CLOUDFLARE, "udp", json!(443)),
+            (CLOUDFRONT, "udp", json!(443)),
+            (CLOUDFRONT, "tcp", json!([80, 443])),
+        ] {
+            routes.push(json!({"ip_cidr":ranges.lines().collect::<Vec<_>>(),
+                               "network":network, "port":port, "outbound":"dpi"}));
+        }
+        if self == Blocked {
+            for rule in routes {
+                if rule["outbound"] == "dpi" {
+                    rule["outbound"] = "vless".into();
+                    rule.as_object_mut().unwrap().remove("override_address");
+                }
+            }
+        }
+    }
+}
+
+fn add(routes: &mut Vec<Value>, names: &[&str]) {
+    for name in names {
+        match &SERVICES[name] {
+            Value::Array(group) => routes.extend_from_slice(group),
+            rule @ Value::Object(_) => routes.push(rule.clone()),
+            _ => panic!("missing service group: {name}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn domain_groups_preserve_order_and_exact_matches() {
+        let group = &DOMAINS["rutracker"];
+        let source = r#"{"example":{"domain":["first.example","@rutracker","last.example"]}}"#;
+        let resolved = rules(source);
+        let entries = resolved["example"]["domain"].as_array().unwrap();
+        assert_eq!(entries.first().unwrap(), "first.example");
+        assert_eq!(entries.last().unwrap(), "last.example");
+        assert_eq!(json!(&entries[1..entries.len() - 1]), json!(group));
+        assert_eq!(
+            expand("^@rutracker"),
+            group.iter().map(|d| format!("^{d}")).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn published_documents_contain_only_expanded_rules() {
+        for (id, doc) in documents() {
+            for key in ["routing", "dns", "dpiArguments"] {
+                assert!(
+                    !doc[key].to_string().contains('@'),
+                    "{id}: unresolved reference in {key}"
+                );
+            }
+            for text in doc["lists"].as_object().unwrap().values() {
+                assert!(
+                    !text.as_str().unwrap().contains('\r'),
+                    "{id}: Windows line endings"
+                );
+            }
+        }
+    }
+}

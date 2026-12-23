@@ -88,7 +88,10 @@ fn legacy_profile(key: &str) -> Option<&'static str> {
             Some(include_str!("../legacy-profiles/youtube-3ggl-direct.json"))
         }
         "all-except-ru-vless.json" => {
-            Some(include_str!("../../../profiles/all-except-ru-vless.json"))
+            static ORIGINAL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+                v2dpi_windows_network::builtin_profile("all-except-ru-vless.json").unwrap()
+            });
+            Some(ORIGINAL.as_str())
         }
         _ => None,
     }
@@ -403,8 +406,13 @@ impl Settings {
                 _ => return true,
             };
             let mut template: Value = serde_json::from_str(original).expect("legacy profile");
+            let saved = serde_json::from_str::<Value>(&p.json).ok();
+            // The generated split template may differ in key order and indentation.
+            if p.key == "all-except-ru-vless.json" && saved.as_ref() == Some(&template) {
+                return false;
+            }
             template["name"] = old_name.into();
-            serde_json::from_str::<Value>(&p.json).ok().as_ref() != Some(&template)
+            saved.as_ref() != Some(&template)
         });
     }
 
@@ -1037,6 +1045,29 @@ mod tests {
     }
 
     #[test]
+    fn split_template_migration_ignores_formatting_but_keeps_user_changes() {
+        let key = "all-except-ru-vless.json";
+        let mut settings = Settings {
+            profile: key.into(),
+            ..Settings::default()
+        };
+        settings.migrate_catalog();
+        let mut doc: Value =
+            serde_json::from_str(&settings.current_profile().unwrap().json).unwrap();
+        settings.profile.clear();
+        let mut snapshot = settings.profiles[0].clone();
+        settings.profiles[0].json = doc.to_string();
+        settings.migrate_catalog();
+        assert!(settings.profiles.is_empty());
+
+        doc["fastRetry"] = false.into();
+        snapshot.json = doc.to_string();
+        settings.profiles.push(snapshot);
+        settings.migrate_catalog();
+        assert_eq!(settings.profiles.len(), 1);
+    }
+
+    #[test]
     fn new_install_starts_without_a_profile() {
         let settings = Settings::from_data(b"{}").unwrap();
         assert!(settings.profiles.is_empty());
@@ -1099,8 +1130,8 @@ mod tests {
     #[test]
     fn catalog_snapshots_can_be_copied_and_renamed_independently_of_engine_support() {
         let mut settings = Settings::default();
-        let json = include_str!("../../../profiles/youtube-3ggl-direct.json");
-        let key = settings.save_profile(None, json).unwrap();
+        let json = v2dpi_windows_network::builtin_profile("youtube-3ggl-direct.json").unwrap();
+        let key = settings.save_profile(None, &json).unwrap();
         let copy = settings.duplicate_profile(&key).unwrap();
         settings.rename_profile(&copy, "Копия 3ggl").unwrap();
         let p = settings.profiles.iter().find(|p| p.key == copy).unwrap();

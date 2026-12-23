@@ -2,7 +2,13 @@ name: Publish recommended profiles
 on:
   push:
     branches: [main]
-    paths: ['profiles/**', '.github/workflows/profiles.yml', 'scripts/sign-catalog.mjs']
+    paths:
+      - 'profiles/**'
+      - 'crates/v2dpi-profile/src/bundled.rs'
+      - 'resources/cloudflare-ipv4.txt'
+      - 'resources/cloudfront-ipv4.txt'
+      - '.github/workflows/profiles.yml'
+      - 'scripts/sign-catalog.mjs'
   workflow_dispatch:
 permissions:
   contents: write
@@ -16,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
-      - run: cargo test --locked -p v2dpi-windows-network -p v2dpi-update
+      - run: cargo test --locked -p v2dpi-windows-network -p v2dpi-update -p v2dpi-profile
       - run: cargo run --locked --quiet -p v2dpi-update -- catalog-bundled > catalog-payload.json
       - name: Check revision and sign
         env:

@@ -16,7 +16,6 @@ import threading
 import time
 import uuid
 
-root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
 parser.add_argument("app", type=Path, help="staged debug V2DPI.app")
 app = parser.parse_args().app.resolve() / "Contents"
@@ -92,7 +91,8 @@ with tempfile.TemporaryDirectory(dir="/tmp", prefix="v2dpi-agent-") as work, con
                 raise
             time.sleep(.05)
 
-    profile = json.loads((root / "profiles/blocked.json").read_text())
+    catalog = json.loads(subprocess.check_output([app / "MacOS/v2dpi-update", "catalog-bundled"]))
+    profile = next(p["document"] for p in catalog["profiles"] if p["id"] == "blocked")
     rule = {"domain": "example.com", "outbound": "dpi"}
     profile["routing"] = {"rules": [rule], "final": "direct", "default_domain_resolver": "direct-doh"}
     strategy = [profile["dpiArguments"], profile["lists"], False]

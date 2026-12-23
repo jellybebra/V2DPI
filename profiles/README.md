@@ -2,18 +2,39 @@
 
 На macOS и Windows вкладка «Профили» показывает один встроенный профиль. [Переключатели](../docs/usage.md#профили) определяют, какие правила из каталога попадут в него. При переходе со старой версии приложение сохраняет выбранную конфигурацию до первого изменения.
 
-[Сборщик](../crates/v2dpi-update/src/routes.rs) выбирает основу по настройкам «Заблокировано РКН» и остального трафика. Для вариантов с zapret основой служит `direct-zapret.json`, `warp-zapret.json` или `youtube-3ggl-direct.json`. Из `discord-vless.json` он берёт правила Discord, а из `telegram-ws.json` — запасной маршрут Telegram. Полные шаблоны также используются для старых настроек.
+## Где менять правила
+
+| Что меняется | Источник |
+| --- | --- |
+| Общие группы доменов | [domains.json](domains.json) |
+| Правила сервисов, порты и протоколы | [services.json](services.json) |
+| Серверы DNS, исключения и недоступные кэши YouTube | [dns.json](dns.json) |
+| Стратегии zapret в порядке применения | [zapret.json](zapret.json) |
+| Списки движка и подсети Vercel | [lists](lists/) |
+| Сети Cloudflare, CloudFront и РФ | [Cloudflare](../resources/cloudflare-ipv4.txt), [CloudFront](../resources/cloudfront-ipv4.txt), [РФ](ru-ipv4.txt) |
+
+Например, группа `@soundcloud` используется в маршрутах, DNS и аргументах zapret. Чтобы добавить ей домен, достаточно изменить `soundcloud` в `domains.json`. Группа содержит только имена. В правилах sing-box поле `domain` задаёт точное совпадение, а `domain_suffix` включает поддомены. В `--hostlist-domains` префикс `^` применяется к каждому имени группы, например `^@rutracker`. Отдельная ссылка `--ipset-ip=@vercel-ipv4` берёт адреса из [vercel-ipv4.txt](lists/vercel-ipv4.txt).
+
+[Генератор](../crates/v2dpi-profile/src/bundled.rs) задаёт порядок групп и исключения для разных маршрутов. При добавлении новой группы правил в `services.json` укажите её место в генераторе. Специальные правила сайтов должны предшествовать общим правилам CDN. [Сборщик встроенного профиля](../crates/v2dpi-update/src/routes.rs) применяет выбранные переключатели к локальному или загруженному каталогу.
+
+## Совместимость и экспорт
+
+Формат `profiles-v3` сохраняет восемь полных шаблонов для установленных приложений и старых настроек. Сборка создаёт их из общих источников. Чтобы получить отдельные файлы для импорта, выполните в корне проекта команду с именем новой папки.
+
+```sh
+cargo run --locked -p v2dpi-update -- catalog-export target/exported-profiles
+```
 
 | Шаблон каталога | Маршрутизация |
 | --- | --- |
-| [Напрямую + zapret](direct-zapret.json) | По умолчанию напрямую. Для YouTube и других сервисов с правилами DPI применяется zapret. Telegram Desktop подключается к DC2 и DC4 через WebSocket без настройки прокси в клиенте. |
-| [WARP + zapret](warp-zapret.json) | По умолчанию через Cloudflare WARP по MASQUE. Для сайтов и сетей с общими правилами zapret используется zapret. Steam, локальная сеть и githubassets.com доступны напрямую. |
-| [Заблокированное](blocked.json) | Правила «Заблокированное + zapret» с заменой всех маршрутов DPI на VLESS. Служебные подстановки адресов для DPI отключены. Прямые маршруты, DNS и блокировки сохранены. |
-| [Заблокированное + zapret](youtube-3ggl-direct.json) | Ресурсы `githubassets.com` загружаются напрямую. Google AI Studio, веб-версия и API Gemini, вход в аккаунт Google и сигнализация Fluxer на TCP/443 идут через VLESS. Для доступных видеокэшей YouTube, включая группы `gvnuxaxjvh-3ggl` и `8ph2xajvh-3ggl`, применяется zapret. |
-| [Заблокированное + zapret · Discord через VLESS](discord-vless.json) | Публичный трафик приложения Discord и запросы к доменам Discord идут через выбранный VLESS-сервер. Остальные маршруты такие же, как в «Заблокированное + zapret». |
-| [Заблокированное + zapret · Telegram через WS](telegram-ws.json) | TCP-подключения Telegram Desktop к DC2 и DC4 используют WebSocket. Запасной маршрут Telegram — VLESS. Остальные правила взяты из «Заблокированное + zapret». |
-| [Всё, кроме РФ](all-except-ru-vless.json) | Домены .ru и .рф, российские IPv4-подсети и локальные сети идут напрямую. Остальной IPv4-трафик идёт через VLESS. |
-| [Всё](all-vless.json) | Весь публичный IPv4-трафик и публичные DNS-запросы идут через VLESS, локальная сеть доступна напрямую. |
+| Напрямую + zapret (`direct-zapret.json`) | По умолчанию напрямую. Для YouTube и других сервисов с правилами DPI применяется zapret. Telegram Desktop подключается к DC2 и DC4 через WebSocket без настройки прокси в клиенте. |
+| WARP + zapret (`warp-zapret.json`) | По умолчанию через Cloudflare WARP по MASQUE. Для сайтов и сетей с общими правилами zapret используется zapret. Steam, локальная сеть и githubassets.com доступны напрямую. |
+| Заблокированное (`blocked.json`) | Правила «Заблокированное + zapret» с заменой всех маршрутов DPI на VLESS. Служебные подстановки адресов для DPI отключены. Прямые маршруты, DNS и блокировки сохранены. |
+| Заблокированное + zapret (`youtube-3ggl-direct.json`) | Ресурсы `githubassets.com` загружаются напрямую. Google AI Studio, веб-версия и API Gemini, вход в аккаунт Google и сигнализация Fluxer на TCP/443 идут через VLESS. Для доступных видеокэшей YouTube, включая группы `gvnuxaxjvh-3ggl` и `8ph2xajvh-3ggl`, применяется zapret. |
+| Заблокированное + zapret · Discord через VLESS (`discord-vless.json`) | Публичный трафик приложения Discord и запросы к доменам Discord идут через выбранный VLESS-сервер. Остальные маршруты такие же, как в «Заблокированное + zapret». |
+| Заблокированное + zapret · Telegram через WS (`telegram-ws.json`) | TCP-подключения Telegram Desktop к DC2 и DC4 используют WebSocket. Запасной маршрут Telegram — VLESS. Остальные правила взяты из «Заблокированное + zapret». |
+| Всё, кроме РФ (`all-except-ru-vless.json`) | Домены .ru и .рф, российские IPv4-подсети и локальные сети идут напрямую. Остальной IPv4-трафик идёт через VLESS. |
+| Всё (`all-vless.json`) | Весь публичный IPv4-трафик и публичные DNS-запросы идут через VLESS, локальная сеть доступна напрямую. |
 
 В профиле «Заблокированное + zapret» UDP настольного Discord для Windows и macOS проходит через DPI-помощник и на динамическом порту медиасервера. Для распознанных пакетов Discord и STUN действует стратегия zapret. Маршрут определяется по процессу приложения, поэтому работает и при соединении по IP без имени хоста. Для голосового WebSocket `discord.media` на TCP/443 применяется профиль `general`. На альтернативных портах сохраняется исходный TLS. Для HTTPS к медиадоменам X (`twimg.com`) действует отдельная TCP-стратегия. Статические файлы с `abs.twimg.com` загружаются через узел CDN `twimg.twitter.map.fastly.net` с проверкой сертификата для `abs.twimg.com`.
 
@@ -39,7 +60,7 @@
 
 ## Публикация изменений
 
-Измените JSON и увеличьте целое число в файле `revision`. При попадании в `main` workflow «Publish recommended profiles» проверяет набор и публикует подписанный файл `catalog.json` в отдельном предварительном релизе `profiles-v3`. При изменениях только в папке `profiles/` сборка приложения пропускается. Для несовместимого изменения формата нужна новая версия приложения.
+После правок запустите `cargo test --locked -p v2dpi-profile -p v2dpi-update -p v2dpi-windows-network`. Проверить публикуемые данные можно командой `cargo run --locked --quiet -p v2dpi-update -- catalog-bundled`. Если содержимое профилей изменилось, увеличьте целое число в [revision](revision). При попадании в `main` workflow «Publish recommended profiles» проверяет набор и публикует подписанный файл `catalog.json` в предварительном релизе `profiles-v3`. Для несовместимого изменения формата нужна новая версия приложения.
 
 ### Проверка профиля с агентом
 

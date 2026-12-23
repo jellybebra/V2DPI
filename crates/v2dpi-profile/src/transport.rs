@@ -193,11 +193,8 @@ mod tests {
 
     #[test]
     fn serverless_presets_have_no_vless_dependencies() {
-        for (text, warp) in [
-            (include_str!("../../../profiles/direct-zapret.json"), false),
-            (include_str!("../../../profiles/warp-zapret.json"), true),
-        ] {
-            let p: Value = serde_json::from_str(text).unwrap();
+        for (id, warp) in [("direct-zapret", false), ("warp-zapret", true)] {
+            let p = crate::bundled::profile(id).unwrap();
             assert!(!uses(&p["routing"], &p["dns"], None, "vless"));
             assert_eq!(uses(&p["routing"], &p["dns"], None, "warp"), warp);
             assert!(uses(&p["routing"], &p["dns"], None, "dpi"));

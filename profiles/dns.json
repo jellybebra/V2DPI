@@ -1,0 +1,114 @@
+{
+  "servers": {
+    "direct-doh": {
+      "server": "127.0.0.1",
+      "tag": "direct-doh",
+      "type": "tcp"
+    },
+    "vless-dns": {
+      "type": "https",
+      "tag": "vless-dns",
+      "server": "1.1.1.1",
+      "tls": {
+        "server_name": "cloudflare-dns.com"
+      },
+      "detour": "vless"
+    },
+    "meta-vless": {
+      "detour": "vless",
+      "server": "8.8.8.8",
+      "tag": "meta-vless",
+      "type": "tcp"
+    },
+    "warp-doh": {
+      "type": "https",
+      "tag": "warp-doh",
+      "server": "1.1.1.1",
+      "detour": "warp"
+    }
+  },
+  "youtubeCaches": {
+    "action": "predefined",
+    "domain": [
+      "rr4---sn-5goeen7y.googlevideo.com",
+      "rr5---sn-u14g55-5m.googlevideo.com",
+      "rr5---sn-aj5go5-5i.googlevideo.com",
+      "rr4---sn-aj5goc-5x.googlevideo.com",
+      "rr2---sn-aj5go5-5p.googlevideo.com",
+      "rr2---sn-aj5go5-53.googlevideo.com",
+      "rr5---sn-aj5goc-5j.googlevideo.com",
+      "rr3---sn-aj5goc-5j.googlevideo.com",
+      "rr1---sn-aj5go5-5i.googlevideo.com",
+      "rr3---sn-aj5go5-5i.googlevideo.com",
+      "rr1---sn-5go7yner.googlevideo.com",
+      "rr3---sn-aj5goc-5x.googlevideo.com",
+      "rr5---sn-aj5goc-5x.googlevideo.com",
+      "rr2---sn-5goeen7y.googlevideo.com",
+      "rr2---sn-aj5goc-5j.googlevideo.com",
+      "rr5---sn-aj5go5-53.googlevideo.com",
+      "rr2---sn-aj5goc-5x.googlevideo.com",
+      "rr3---sn-aj5go5-53.googlevideo.com",
+      "rr2---sn-5go7yner.googlevideo.com"
+    ],
+    "rcode": "NXDOMAIN"
+  },
+  "youtubeGroups": {
+    "action": "predefined",
+    "domain_regex": [
+      "^rr[^.]*---sn-(gvnuxaxjvh-3gg6|gvnuxaxjvh-3ggz|hxb54vo-3gg6)\\.googlevideo\\.com$"
+    ],
+    "rcode": "NXDOMAIN"
+  },
+  "ipv4": {
+    "action": "predefined",
+    "query_type": [
+      "AAAA",
+      "HTTPS",
+      "SVCB"
+    ],
+    "rcode": "NOERROR"
+  },
+  "meta": {
+    "action": "route",
+    "client_subnet": "8.8.8.0/24",
+    "domain_suffix": [
+      "@instagram",
+      "@facebook"
+    ],
+    "server": "meta-vless"
+  },
+  "cloudflareTunnel": {
+    "action": "route",
+    "disable_cache": true,
+    "domain_suffix": "trycloudflare.com",
+    "server": "direct-doh"
+  },
+  "warpDirect": {
+    "domain_suffix": [
+      "@steam",
+      "youtube.com",
+      "youtu.be",
+      "youtube-nocookie.com",
+      "googlevideo.com",
+      "ytimg.com",
+      "ggpht.com",
+      "youtubei.googleapis.com",
+      "youtube.googleapis.com",
+      "yt3.googleusercontent.com",
+      "youtubekids.com",
+      "youtubeembeddedplayer.googleapis.com",
+      "githubassets.com",
+      "@instagram",
+      "@twitter",
+      "@discord",
+      "@facebook",
+      "trycloudflare.com",
+      "@vercel",
+      "@soundcloud",
+      "fluxer.media",
+      "@twitch",
+      "@pinterest"
+    ],
+    "server": "direct-doh"
+  }
+}

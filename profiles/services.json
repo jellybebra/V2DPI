@@ -1,0 +1,398 @@
+{
+  "system": [
+    {
+      "action": "hijack-dns",
+      "inbound": "system-dns"
+    },
+    {
+      "action": "hijack-dns",
+      "port": 53
+    },
+    {
+      "action": "reject",
+      "ip_version": 6
+    }
+  ],
+  "private": {
+    "ip_is_private": true,
+    "outbound": "direct"
+  },
+  "githubAssets": {
+    "domain_suffix": "githubassets.com",
+    "outbound": "direct"
+  },
+  "instagramQuic": {
+    "action": "reject",
+    "domain_regex": "^(scontent|video)-[^.]+\\.xx\\.fbcdn\\.net$",
+    "domain_suffix": [
+      "@instagram"
+    ],
+    "network": "udp",
+    "no_drop": true,
+    "port": 443
+  },
+  "sniff": {
+    "action": "sniff",
+    "timeout": "300ms"
+  },
+  "portwatch": {
+    "domain": "portwatch-vi.xyz",
+    "outbound": "vless"
+  },
+  "zapretWeb": [
+    {
+      "action": "reject",
+      "domain": [
+        "@rutracker"
+      ],
+      "domain_suffix": "@protonVpn",
+      "network": "udp",
+      "no_drop": true,
+      "port": 443
+    },
+    {
+      "domain": [
+        "@rutracker"
+      ],
+      "domain_suffix": "@protonVpn",
+      "network": "tcp",
+      "outbound": "dpi",
+      "port": 443
+    },
+    {
+      "domain": "@protonCrl",
+      "domain_suffix": "@protonVpn",
+      "network": "tcp",
+      "outbound": "dpi",
+      "port": 80
+    }
+  ],
+  "steam": {
+    "domain_suffix": [
+      "@steam"
+    ],
+    "outbound": "direct"
+  },
+  "tunnelWeb": [
+    {
+      "action": "reject",
+      "domain": [
+        "@rutracker",
+        "account.protonvpn.com"
+      ],
+      "network": "udp",
+      "no_drop": true,
+      "port": 443
+    },
+    {
+      "domain": [
+        "@rutracker",
+        "account.protonvpn.com"
+      ],
+      "network": "tcp",
+      "outbound": "vless",
+      "port": 443
+    }
+  ],
+  "discordTunnel": {
+    "domain_suffix": [
+      "dis.gd",
+      "discord.com",
+      "discord.gg",
+      "discord.media",
+      "discordapp.com",
+      "discordapp.net",
+      "discordcdn.com",
+      "discordstatus.com",
+      "discord.gift",
+      "discord.new"
+    ],
+    "outbound": "vless"
+  },
+  "office": {
+    "domain": [
+      "ecs.office.com",
+      "officecdn.microsoft.com",
+      "f.c2r.ts.cdn.office.net",
+      "mrodevicemgr.officeapps.live.com"
+    ],
+    "outbound": "vless"
+  },
+  "google": {
+    "domain": [
+      "daily-cloudcode-pa.googleapis.com",
+      "cloudcode-pa.googleapis.com",
+      "aicode.googleapis.com",
+      "generativelanguage.googleapis.com",
+      "gemini.google.com",
+      "geminiweb-pa.clients.google.com",
+      "geminiweb-pa.clients6.google.com",
+      "gemini.gstatic.com",
+      "ai.studio",
+      "aistudio.google.com",
+      "accounts.google.com",
+      "waa-pa.clients6.google.com",
+      "alkalimakersuite-pa.clients6.google.com",
+      "webchannel-alkalimakersuite-pa.clients6.google.com",
+      "alkalimakersuiteapplets.pa.clients6.google.com",
+      "www.googleapis.com",
+      "play.googleapis.com"
+    ],
+    "outbound": "vless"
+  },
+  "fluxerSignaling": {
+    "domain_suffix": "fluxer.media",
+    "network": "tcp",
+    "outbound": "vless",
+    "port": 443
+  },
+  "fluxerMedia": [
+    {
+      "domain_suffix": "fluxer.media",
+      "network": "udp",
+      "outbound": "direct"
+    },
+    {
+      "domain_suffix": "fluxer.media",
+      "network": "tcp",
+      "outbound": "direct",
+      "port": 7881
+    }
+  ],
+  "twitchApi": {
+    "domain": [
+      "usher.ttvnw.net",
+      "gql.twitch.tv"
+    ],
+    "outbound": "vless"
+  },
+  "twitch": {
+    "domain_suffix": [
+      "@twitch"
+    ],
+    "outbound": "direct"
+  },
+  "youtubeQuic": {
+    "domain_suffix": [
+      "googlevideo.com"
+    ],
+    "network": "udp",
+    "port": 443,
+    "outbound": "dpi"
+  },
+  "youtubeTcpOnly": {
+    "action": "reject",
+    "domain_suffix": [
+      "googlevideo.com"
+    ],
+    "network": "udp",
+    "no_drop": true,
+    "port": 443
+  },
+  "twitter": [
+    {
+      "domain": "abs.twimg.com",
+      "network": "tcp",
+      "outbound": "dpi",
+      "override_address": "twimg.twitter.map.fastly.net",
+      "port": 443
+    },
+    {
+      "domain": "pbs.twimg.com",
+      "network": "tcp",
+      "outbound": "dpi",
+      "override_address": "pbs.twimg.com",
+      "port": 443
+    },
+    {
+      "action": "reject",
+      "domain": "pbs.twimg.com",
+      "network": "udp",
+      "no_drop": true,
+      "port": 443
+    }
+  ],
+  "twitterVideo": [
+    {
+      "domain": "video.twimg.com",
+      "network": "tcp",
+      "outbound": "dpi",
+      "override_address": "video.twimg.com",
+      "port": 443
+    },
+    {
+      "action": "reject",
+      "domain": "video.twimg.com",
+      "network": "udp",
+      "no_drop": true,
+      "port": 443
+    }
+  ],
+  "instagramTls": {
+    "domain_regex": "^(scontent|video)-[^.]+\\.xx\\.fbcdn\\.net$",
+    "domain_suffix": [
+      "@instagram"
+    ],
+    "network": "tcp",
+    "outbound": "dpi",
+    "override_address": "instagram-sni.invalid",
+    "port": 443,
+    "protocol": "tls"
+  },
+  "vercelIngress": [
+    {
+      "ip_cidr": "216.150.1.1/32",
+      "network": "tcp",
+      "outbound": "dpi",
+      "override_address": "216.150.16.1",
+      "port": [
+        80,
+        443
+      ]
+    },
+    {
+      "ip_cidr": "216.150.1.1/32",
+      "network": "udp",
+      "outbound": "dpi",
+      "override_address": "216.150.16.1",
+      "port": 443
+    }
+  ],
+  "cloudflareTunnel": {
+    "outbound": "dpi",
+    "port": 7844
+  },
+  "tunnelDomains": {
+    "domain_suffix": [
+      "telegram.org",
+      "t.me",
+      "telegram.me",
+      "telegram.dog",
+      "tdesktop.com",
+      "telegra.ph",
+      "telesco.pe",
+      "telegram-cdn.org",
+      "telegramdownload.com",
+      "openai.com",
+      "chatgpt.com",
+      "chatgpt.site",
+      "oaistatic.com",
+      "oaiusercontent.com",
+      "auth0.com",
+      "anthropic.com",
+      "claude.ai",
+      "cdn.openaimerge.com",
+      "notion.com",
+      "notion.so",
+      "notion.site",
+      "notionusercontent.com",
+      "notion-static.com"
+    ],
+    "outbound": "vless"
+  },
+  "telegram": {
+    "ip_cidr": [
+      "91.108.56.0/22",
+      "91.108.4.0/22",
+      "91.108.8.0/22",
+      "91.108.16.0/22",
+      "91.108.12.0/22",
+      "149.154.160.0/20",
+      "91.105.192.0/23",
+      "91.108.20.0/22",
+      "185.76.151.0/24"
+    ],
+    "outbound": "vless"
+  },
+  "pinterest": {
+    "domain_suffix": [
+      "@pinterest"
+    ],
+    "outbound": "direct"
+  },
+  "discordVoice": {
+    "network": "udp",
+    "process_name": [
+      "Discord.exe",
+      "DiscordPTB.exe",
+      "DiscordCanary.exe",
+      "Discord",
+      "Discord Helper",
+      "Discord Helper (Renderer)",
+      "Discord PTB",
+      "Discord PTB Helper",
+      "Discord PTB Helper (Renderer)",
+      "Discord Canary",
+      "Discord Canary Helper",
+      "Discord Canary Helper (Renderer)"
+    ],
+    "outbound": "dpi"
+  },
+  "voicePorts": {
+    "network": "udp",
+    "outbound": "dpi",
+    "port_range": [
+      "19294:19344",
+      "50000:50100"
+    ]
+  },
+  "youtubeKids": {
+    "domain": "youtubeembeddedplayer.googleapis.com",
+    "domain_suffix": "youtubekids.com",
+    "network": "tcp",
+    "outbound": "dpi",
+    "port": 443
+  },
+  "youtubeRelay": {
+    "domain": [
+      "rr3---sn-5goeen7y.c.youtube.com",
+      "rr5---sn-aj5go5-5i.c.youtube.com",
+      "rr1---sn-5go7yner.c.youtube.com",
+      "rr3---sn-aj5goc-5j.c.youtube.com",
+      "rr4---sn-aj5goc-5j.c.youtube.com",
+      "rr5---sn-aj5goc-5x.c.youtube.com",
+      "rr1---sn-aj5go5-5i.c.youtube.com",
+      "rr3---sn-aj5go5-5i.c.youtube.com",
+      "rr3---sn-aj5goc-5x.c.youtube.com",
+      "rr2---sn-5goeen7y.c.youtube.com",
+      "rr2---sn-aj5goc-5j.c.youtube.com",
+      "rr5---sn-aj5go5-53.c.youtube.com",
+      "rr2---sn-aj5goc-5x.c.youtube.com",
+      "rr3---sn-aj5go5-53.c.youtube.com",
+      "rr2---sn-5go7yner.c.youtube.com",
+      "rr4---sn-5goeen7y.c.youtube.com",
+      "rr5---sn-u14g55-5m.c.youtube.com",
+      "rr4---sn-aj5goc-5x.c.youtube.com",
+      "rr2---sn-aj5go5-5p.c.youtube.com",
+      "rr2---sn-aj5go5-53.c.youtube.com",
+      "rr5---sn-aj5goc-5j.c.youtube.com"
+    ],
+    "outbound": "dpi",
+    "override_address": "rr3---sn-q4fl6nd7.googlevideo.com",
+    "port": 443
+  },
+  "socialAndVideo": {
+    "domain_suffix": [
+      "@youtube",
+      "@twitter",
+      "@discord",
+      "@instagram",
+      "@facebook"
+    ],
+    "outbound": "dpi"
+  },
+  "soundcloud": {
+    "domain_suffix": [
+      "@soundcloud"
+    ],
+    "outbound": "dpi",
+    "port": 443
+  },
+  "cdnDomains": {
+    "domain_suffix": [
+      "trycloudflare.com",
+      "@vercel"
+    ],
+    "outbound": "dpi"
+  }
+}

@@ -564,6 +564,9 @@ pub fn run_cli() -> Result<()> {
         [cmd] if cmd == "catalog-bundled" => {
             println!("{}", serde_json::to_string(&catalog::bundled())?);
         }
+        [cmd, directory] if cmd == "catalog-export" => {
+            catalog::export(Path::new(directory))?;
+        }
         [cmd, routes] if cmd == "catalog-preview" => {
             let routes = serde_json::from_str(routes.to_str().context("Некорректные параметры маршрутизации")?)?;
             let built = catalog::bundled().built_in("", Some(routes))?;

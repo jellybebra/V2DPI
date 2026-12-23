@@ -21,7 +21,6 @@ mkdirSync(dist, { recursive: true });
 const sing = 'sing-box-1.14.3-windows-amd64';
 const flowseal = '2401b7a13837139b0265632464ba563dddbf80d8';
 const flowsealFolder = 'zapret-discord-youtube-' + flowseal;
-const profileNames = ['direct-zapret', 'warp-zapret', 'blocked', 'youtube-3ggl-direct', 'discord-vless', 'telegram-ws', 'all-except-ru-vless', 'all-vless'];
 const target = 'x86_64-pc-windows-msvc';
 const digest = (path, algorithm) => createHash(algorithm).update(readFileSync(path)).digest('hex');
 
@@ -57,7 +56,7 @@ try {
   const lists = join(network, 'lists');
   const licenses = join(bundle, 'licenses');
   const profiles = join(bundle, 'profiles');
-  for (const dir of [lists, profiles, licenses]) mkdirSync(dir, { recursive: true });
+  for (const dir of [lists, licenses]) mkdirSync(dir, { recursive: true });
   bundleXray(download, stage, network, licenses);
   execFileSync('go', ['build', '-trimpath', '-o', join(network, 'cudy-dns.exe'), '.'], {
     cwd: join(root, 'dns'), stdio: 'inherit', env: { ...process.env, GOOS: 'windows', GOARCH: 'amd64', CGO_ENABLED: '0' },
@@ -75,10 +74,6 @@ try {
   mkdirSync(sources);
   copyFileSync(join(stage, 'winws-source.tar.gz'), join(sources, 'winws-source.tar.gz'));
   copyFileSync(runtimeArchive, join(sources, runtimeSource));
-  for (const name of profileNames) {
-    const file = name + '.json';
-    copyFileSync(join(root, 'profiles', file), join(profiles, file));
-  }
   for (const file of payloads) copyFileSync(join(stage, flowsealFolder, 'bin', file), join(lists, file));
   const defaults = JSON.parse(readFileSync(join(root, 'windows/network/src/legacy-default.json'), 'utf8'));
   for (const [name, content] of Object.entries(defaults.lists)) {
@@ -117,6 +112,7 @@ try {
   copyFileSync(join(target_directory, target, 'release', 'v2dpi-agent.exe'), join(bundle, 'v2dpi-agent.exe'));
   copyFileSync(join(target_directory, target, 'release', 'V2DPI.exe'), join(bundle, 'V2DPI.exe'));
   copyFileSync(join(target_directory, target, 'release', 'v2dpi-update.exe'), join(bundle, 'v2dpi-update.exe'));
+  execFileSync(join(bundle, 'v2dpi-update.exe'), ['catalog-export', profiles], { stdio: 'inherit' });
   execFileSync('go', ['test', '-run', '^TestXrayPriorityPool$', '-timeout', '4m', '.'], {
     cwd: join(root, 'dns'), env: { ...process.env, V2DPI_TEST_XRAY: join(network, 'xray.exe') }, stdio: 'inherit',
   });

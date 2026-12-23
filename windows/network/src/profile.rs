@@ -1,29 +1,15 @@
-#[cfg(any(windows, test))]
-use anyhow::Context;
-use anyhow::{bail, Result};
+use anyhow::{Context, Result};
 #[cfg(any(windows, test))]
 use serde_json::json;
 use serde_json::Value;
 use std::path::Path;
 
 pub(crate) fn builtin(path: &Path) -> Result<Value> {
-    macro_rules! profile {
-        ($name:literal) => {
-            include_str!(concat!("../../../profiles/", $name, ".json"))
-        };
-    }
-    let data = match path.file_name().and_then(|s| s.to_str()) {
-        Some("youtube-3ggl-direct.json") => profile!("youtube-3ggl-direct"),
-        Some("direct-zapret.json") => profile!("direct-zapret"),
-        Some("warp-zapret.json") => profile!("warp-zapret"),
-        Some("blocked.json") => profile!("blocked"),
-        Some("telegram-ws.json") => profile!("telegram-ws"),
-        Some("discord-vless.json") => profile!("discord-vless"),
-        Some("all-vless.json") => profile!("all-vless"),
-        Some("all-except-ru-vless.json") => profile!("all-except-ru-vless"),
-        _ => bail!("Этот профиль не поддерживается в Windows"),
-    };
-    Ok(serde_json::from_str(data)?)
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_suffix(".json"))
+        .and_then(v2dpi_profile::bundled::profile)
+        .context("Этот профиль не поддерживается в Windows")
 }
 
 #[cfg(any(windows, test))]
@@ -252,13 +238,7 @@ mod tests {
                 .cloned()
                 .collect::<Vec<_>>()
         };
-        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../profiles");
-        for entry in std::fs::read_dir(directory).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-                continue;
-            }
-            let profile: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for (id, profile) in v2dpi_profile::bundled::documents() {
             let name = profile["name"].as_str().unwrap();
             if !name.to_lowercase().contains("zapret") {
                 continue;
@@ -267,7 +247,7 @@ mod tests {
                 assert_eq!(profile[key], base[key], "{name}: {key}");
             }
             assert_eq!(shared_dns(&profile), shared_dns(&base), "{name}: DNS");
-            let discord_override = path.file_name().unwrap() == "discord-vless.json";
+            let discord_override = id == "discord-vless";
             assert_eq!(
                 shared_routes(&profile, discord_override),
                 shared_routes(&base, discord_override),
