@@ -2,6 +2,7 @@ pub mod bundled;
 pub mod dns;
 pub mod policy;
 pub mod probe;
+pub mod strategies;
 pub mod transport;
 pub mod validation;
 pub mod vless;

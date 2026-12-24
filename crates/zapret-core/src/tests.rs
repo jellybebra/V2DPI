@@ -133,28 +133,19 @@ fn free_port() -> u16 {
         .port()
 }
 
-fn test_pool() -> Arc<Pool> {
+pub(super) fn test_pool() -> Arc<Pool> {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    // Give each fixture a distinct, checked range below the ephemeral ports
+    // used by its listeners. Probe one pair at a time to limit socket pressure.
+    const PORTS: u16 = 8;
+    static NEXT: AtomicU16 = AtomicU16::new(20_000);
     let start = loop {
-        let candidate = free_port();
-        if candidate > 65_000 {
-            continue;
-        }
-        let mut tcp = Vec::new();
-        let mut udp = Vec::new();
-        let mut free = true;
-        for port in candidate..candidate + 64 {
-            let Ok(t) = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)) else {
-                free = false;
-                break;
-            };
-            let Ok(u) = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port)) else {
-                free = false;
-                break;
-            };
-            tcp.push(t);
-            udp.push(u);
-        }
-        if free {
+        let candidate = NEXT.fetch_add(PORTS, Ordering::Relaxed);
+        assert!(candidate < 32_000, "No free test port range");
+        if (candidate..candidate + PORTS).all(|port| {
+            let addr = (Ipv4Addr::LOCALHOST, port);
+            std::net::TcpListener::bind(addr).is_ok() && std::net::UdpSocket::bind(addr).is_ok()
+        }) {
             break candidate;
         }
     };
@@ -165,14 +156,15 @@ fn test_pool() -> Arc<Pool> {
             source_ip: Ipv4Addr::LOCALHOST,
             listen_port: free_port(),
             port_start: start,
-            port_end: start + 63,
+            port_end: start + (PORTS - 1),
         },
         true,
+        Default::default(),
     )
     .unwrap()
 }
 
-async fn start(pool: Arc<Pool>) -> (watch::Sender<bool>, JoinHandle<Result<()>>, u16) {
+pub(super) async fn start(pool: Arc<Pool>) -> (watch::Sender<bool>, JoinHandle<Result<()>>, u16) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (stop, rx) = watch::channel(false);
@@ -187,7 +179,11 @@ async fn request(port: u16, command: u8, destination: SocketAddrV4) -> (TcpStrea
     request_address(port, command, &address).await
 }
 
-async fn request_address(port: u16, command: u8, address: &[u8]) -> (TcpStream, [u8; 10]) {
+pub(super) async fn request_address(
+    port: u16,
+    command: u8,
+    address: &[u8],
+) -> (TcpStream, [u8; 10]) {
     let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
         .await
         .unwrap();
@@ -395,7 +391,7 @@ async fn unsupported_auth_is_rejected_without_a_second_response() {
 fn source_port_pool_is_shared_across_tcp_and_udp() {
     let mut config = test_pool().config.clone();
     config.port_end = config.port_start;
-    let pool = Pool::new(config, true).unwrap();
+    let pool = Pool::new(config, true, Default::default()).unwrap();
     let (socket, lease) = pool.socket(false).unwrap();
     assert!(pool.socket(true).is_err());
     drop(socket);
@@ -444,12 +440,15 @@ fn destination_and_udp_frame_validation() {
 
 #[tokio::test]
 async fn bounded_http_framing() {
-    for bytes in [
-        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".as_slice(),
-        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
-        b"HTTP/1.0 200 OK\r\n\r\n{}",
+    for (bytes, keep) in [
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".as_slice(), true),
+        (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\nTrailer: end\r\n\r\n", true),
+        (b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n{}", false),
+        (b"HTTP/1.1 200 OK\r\n\r\n{}", false),
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive, Close\r\n\r\n{}", false),
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}extra", false),
     ] {
-        assert_eq!(http_body(bytes).await.unwrap(), b"{}");
+        assert_eq!(http_body(bytes).await.unwrap(), (b"{}".to_vec(),keep));
     }
     for bytes in [
         b"HTTP/1.1 302 Found\r\nContent-Length: 0\r\n\r\n".as_slice(),
@@ -467,4 +466,98 @@ async fn bounded_http_framing() {
     ]
     .concat();
     assert!(http_body(giant.as_slice()).await.is_err());
+}
+
+const OK_DNS: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+
+async fn dns_reply(stream: &mut TcpStream, response: &[u8]) {
+    let mut request = [0; 3];
+    stream.read_exact(&mut request).await.unwrap();
+    assert_eq!(&request, b"GET");
+    stream.write_all(response).await.unwrap();
+}
+
+#[tokio::test]
+async fn doh_reuses_lease_and_reconnects_once_after_idle_eof() -> Result<()> {
+    let pool = test_pool();
+    let client = doh::Client::default();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, listener.local_addr()?.port());
+    let server = tokio::spawn(async move {
+        let (mut first, _) = listener.accept().await.unwrap();
+        dns_reply(&mut first, OK_DNS).await;
+        dns_reply(&mut first, OK_DNS).await;
+        drop(first);
+        let (mut second, _) = listener.accept().await.unwrap();
+        dns_reply(
+            &mut second,
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n[]",
+        )
+        .await;
+    });
+    timeout(Duration::from_secs(3), async {
+        assert_eq!(client.query(b"GET", pool.tcp(addr)).await?, b"{}");
+        assert_eq!(
+            client
+                .query(b"GET", async { panic!("opened a second socket") })
+                .await?,
+            b"{}"
+        );
+        assert_eq!(pool.ports.lock().unwrap().busy.len(), 1);
+        assert_eq!(client.query(b"GET", pool.tcp(addr)).await?, b"[]");
+        server.await?;
+        anyhow::Ok(())
+    })
+    .await??;
+    assert!(pool.ports.lock().unwrap().busy.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn doh_parallel_lookup_never_waits_for_a_busy_socket() -> Result<()> {
+    let pool = test_pool();
+    let client = doh::Client::default();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, listener.local_addr()?.port());
+    let server = tokio::spawn(async move {
+        let (mut a, _) = listener.accept().await.unwrap();
+        let (mut b, _) = listener.accept().await.unwrap();
+        dns_reply(&mut a, OK_DNS).await;
+        dns_reply(&mut b, OK_DNS).await;
+    });
+    timeout(Duration::from_secs(3), async {
+        tokio::try_join!(
+            client.query(b"GET", pool.tcp(addr)),
+            client.query(b"GET", pool.tcp(addr))
+        )?;
+        server.await?;
+        anyhow::Ok(())
+    })
+    .await??;
+    assert_eq!(pool.ports.lock().unwrap().busy.len(), 1);
+    client.expire(Instant::now() + doh::IDLE_LIMIT);
+    assert!(pool.ports.lock().unwrap().busy.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn doh_rejects_bad_response_without_retry_or_reuse() -> Result<()> {
+    let pool = test_pool();
+    let client = doh::Client::default();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, listener.local_addr()?.port());
+    let server = tokio::spawn(async move {
+        let (mut a, _) = listener.accept().await.unwrap();
+        dns_reply(&mut a, OK_DNS).await;
+        dns_reply(&mut a, b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n").await;
+    });
+    client.query(b"GET", pool.tcp(addr)).await?;
+    let err = client
+        .query(b"GET", async { panic!("retried HTTP error") })
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("non-200"));
+    assert!(pool.ports.lock().unwrap().busy.is_empty());
+    server.await?;
+    Ok(())
 }

@@ -48,7 +48,15 @@ export interface AppUpdate {
 type Tunnel = "vless" | "warp"
 type Exit = Tunnel | "proton"
 type Service = "zapret" | Exit
+export interface SiteRule {
+  domain: string
+  outbound: "direct" | "vless" | "warp" | "zapret"
+  port?: number
+  network?: "tcp" | "udp"
+  strategy?: string
+}
 export interface Routes {
+  myRules?: SiteRule[]
   wireguardVia?: Tunnel
   chatgpt?: "vless" | "proton"
   foreign?: "vless" | "proton"
@@ -65,6 +73,7 @@ export interface ProtonInfo { original?: string | null; selected?: string | null
 export interface ProtonPeer { name: string; ip: string; publicKey: string }
 export interface ProtonSelection { source?: string; server?: ProtonPeer }
 export interface Snapshot {
+  youtubeExclusions?: Record<string, number>
   proton?: ProtonInfo | null
   routes?: Routes
   catalogUpdate?: { available: boolean; busy: boolean; error?: string | null }
@@ -93,6 +102,7 @@ export interface Snapshot {
   notice?: string | null
 }
 export type Action =
+  | { type: "restoreYoutube"; host: string }
   | { type: "setTheme"; theme: Theme }
   | { type: "setHideOnStartup" | "setShowInDock"; enabled: boolean }
   | { type: "configureProfile"; routes: Routes; proton?: ProtonSelection; removeProton?: boolean }

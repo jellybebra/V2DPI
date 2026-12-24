@@ -33,6 +33,9 @@ enum Action {
         json: String,
         id: Option<String>,
     },
+    RestoreYoutube {
+        host: String,
+    },
     Toggle,
     Check,
     SelectServer {
@@ -329,7 +332,7 @@ impl Desktop {
                     } else {
                         let settings = &self.model.settings;
                         let input = json!({"previous":settings.wireguard,
-                            "active":settings.routes.and_then(|r|r.wireguard_via),
+                            "active":settings.routes.as_ref().and_then(|r|r.wireguard_via),
                             "selection":req.payload["selection"],"hop":req.payload["hop"]});
                         let sender = session.outgoing.clone();
                         std::thread::spawn(move || {
@@ -444,6 +447,7 @@ impl Desktop {
                               "busy": self.model.checking_catalog(), "error": self.model.catalog_error},
             "refreshingGroup": self.model.refreshing_subscription().map(server_id),
             "refreshedUntil": refreshed_until,
+            "youtubeExclusions": self.model.youtube_exclusions,
             "enabled": self.model.enabled, "recovering": self.model.recovering, "busy": self.model.busy || self.model.downloading(),
             "checking": self.model.checking, "auto": settings.cascade.enabled,
             "priority": settings.priority_indices().into_iter().map(|i| &servers[i]["id"]).collect::<Vec<_>>(),
@@ -514,6 +518,7 @@ impl Desktop {
             RefreshProfiles => self.model.request_catalog(CatalogRequest::Apply),
             Toggle => self.model.toggle(),
             _ if self.model.busy => return Err("Дождитесь завершения переключения".into()),
+            RestoreYoutube { host } => self.model.restore_youtube(host)?,
             SetPort { port } => self.model.set_port(port, hwnd)?,
             SetAutostart { enabled } => self.model.set_autostart(enabled)?,
             SetTheme { theme } => {

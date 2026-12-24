@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/miekg/dns"
@@ -115,6 +116,63 @@ func TestPriorityStartup(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPriorityStartupDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		delay [3]time.Duration
+		pass  [3]bool
+		want  int32
+		at    time.Duration
+	}{
+		{"prefer primary within grace", [3]time.Duration{1100, 100, 50}, [3]bool{true, true, true}, 1, 1100},
+		{"best healthy backup wins, late primary stays on probation", [3]time.Duration{6000, 800, 100}, [3]bool{true, true, true}, 2, 1200},
+		{"second also stalled", [3]time.Duration{6000, 5000, 100}, [3]bool{false, true, true}, 3, 1200},
+		{"higher priorities ruled out early", [3]time.Duration{400, 200, 100}, [3]bool{false, false, true}, 3, 400},
+		{"deadline with no winner waits for success", [3]time.Duration{6000, 1600, 100}, [3]bool{false, true, false}, 2, 1600},
+		{"never use unconfirmed route", [3]time.Duration{6000, 500, 300}, [3]bool{}, 0, 6000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				start := time.Now()
+				route := newPoolRoute()
+				go monitorPool(ctx, []poolMember{{Socks: 1}, {Socks: 2}, {Socks: 3}}, func(port uint16) bool {
+					time.Sleep(tc.delay[port-1] * time.Millisecond)
+					return tc.pass[port-1]
+				}, route)
+				got := route.selected()
+				if took := time.Since(start); got != tc.want || took != tc.at*time.Millisecond {
+					t.Fatalf("selected %d after %v, want %d after %d ms", got, took, tc.want, tc.at)
+				}
+				time.Sleep(time.Until(start.Add(7 * time.Second)))
+				if got := route.active.Load(); got != tc.want {
+					t.Fatalf("late result displaced selected route with %d", got)
+				}
+			})
+		})
+	}
+}
+
+func TestPriorityStartupCancelled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		route := newPoolRoute()
+		go monitorPool(ctx, []poolMember{{Socks: 1}, {Socks: 2}}, func(port uint16) bool {
+			if port == 1 {
+				<-ctx.Done()
+				return false
+			}
+			return true
+		}, route)
+		synctest.Wait()
+		cancel()
+		if got := route.selected(); got != 0 {
+			t.Fatalf("cancelled route %d", got)
+		}
+	})
 }
 
 func TestFirstSOCKSHandshakeSurvivesStartup(t *testing.T) {

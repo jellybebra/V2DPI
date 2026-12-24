@@ -15,13 +15,13 @@ export async function previewRoutes(current: Snapshot, routes: Routes): Promise<
   type BuiltIn = { routes: Routes; entry: { document: object } }
   const built: BuiltIn = isTauri()
     ? await invoke<BuiltIn>("preview_profile", { routes })
-    : await fetch("/__preview/profile?" + new URLSearchParams({ routes: JSON.stringify(routes) })).then(async r => {
+    : await fetch("/__preview/profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(routes) }).then(async r => {
         if (!r.ok) throw Error(await r.text())
         return r.json()
       })
   const json = JSON.stringify(built.entry.document, null, 2)
   return {
-    ...current, routes: built.routes, selectedProfile: builtIn.id, needsVless: usesVless(json),
+    ...current, youtubeExclusions: routes.youtube === "zapret" ? current.youtubeExclusions : undefined, routes: built.routes, selectedProfile: builtIn.id, needsVless: usesVless(json),
     profiles: current.profiles.map(p => p.recommended ? { ...p, document: json } : p),
   }
 }
@@ -49,6 +49,7 @@ export async function createPreview(): Promise<Snapshot> {
     ],
     catalogUpdate: { available: true, busy: false },
     selectedProfile: "builtin", selectedServer: "ams", auto: false, enabled: true, busy: false,
+    youtubeExclusions: { "rr2---sn-gvnuxaxjvh-3ggl.googlevideo.com": 3, "rr5---sn-gvnuxaxjvh-3ggl.googlevideo.com": 1 },
     port: 49956, autostart: false, checking: false,
     update: { version: updated ? previewRelease : "0.1.0", nextVersion: updated ? null : previewRelease, available: !updated, busy: false, status: "" },
     finder: { running: false, phase: "", tested: 0, candidates: 0, found: 0 },
@@ -90,9 +91,13 @@ export function previewAction(current: Snapshot, action: Action): Snapshot {
     case "setHideOnStartup": s.hideOnStartup = action.enabled; localStorage.setItem("preview-hide-on-startup", String(action.enabled)); break
     case "setShowInDock": s.showInDock = action.enabled; localStorage.setItem("preview-show-in-dock", String(action.enabled)); break
     case "importProfile": return previewAction(current, {type: "saveProfile", id: action.id ?? "", json: action.json})
+    case "restoreYoutube":
+      if (s.youtubeExclusions) delete s.youtubeExclusions[action.host]
+      break
     case "toggle":
       if (!s.enabled && !s.selectedProfile) throw Error("Сначала выберите профиль")
       s.enabled = !s.enabled
+      s.youtubeExclusions = undefined
       break
     case "selectServer": s.selectedServer = action.id; s.auto = false; break
     case "selectProfile": s.selectedProfile = action.id; break

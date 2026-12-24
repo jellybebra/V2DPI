@@ -144,6 +144,16 @@ impl std::fmt::Display for NetworkUnavailable {
 }
 
 impl Session {
+    pub fn youtube_exclusions(
+        &self,
+        restore: Option<&str>,
+    ) -> std::collections::BTreeMap<String, u8> {
+        if let Some(host) = restore {
+            self.broker.youtube_retries.restore(host);
+        }
+        self.broker.youtube_retries.exclusions()
+    }
+
     pub fn active_index(&self) -> Option<usize> {
         self.xray.as_ref().and_then(|x| x.active_index())
     }

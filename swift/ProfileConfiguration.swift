@@ -138,6 +138,7 @@ struct EditableProfileConfiguration: Codable, Equatable, Sendable {
 }
 
 struct ProfileRoutes: Codable, Equatable, Sendable {
+    var myRules: [ConfigurationValue]?
     var scope: String? // Forward older mode selections to the catalog for migration.
     var wireguardVia: String?
     var chatgpt: String?
@@ -183,9 +184,9 @@ struct RecommendedCatalog: Decodable, Sendable {
             var entry: RecommendedProfile
             let routes: ProfileRoutes
         }
-        let selection = try routes.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) } ?? key
+        let selection = try routes.map { try JSONEncoder().encode($0) }
         var built: BuiltIn = try run(applyingUpdate ? "catalog-configure-apply" : "catalog-configure",
-                                     directory: directory, arguments: [selection])
+                                     directory: directory, arguments: [selection == nil ? key : "-"], input: selection)
         built.entry.routes = built.routes
         return Self(revision: built.revision, profiles: [built.entry])
     }
@@ -194,13 +195,19 @@ struct RecommendedCatalog: Decodable, Sendable {
         try run("catalog-check", directory: directory)
     }
 
-    private static func run<T: Decodable>(_ command: String, directory: URL, arguments: [String] = []) throws -> T {
+    private static func run<T: Decodable>(_ command: String, directory: URL, arguments: [String] = [], input: Data? = nil) throws -> T {
         let process = Process(), output = Pipe(), errors = Pipe()
         process.executableURL = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("v2dpi-update")
         process.arguments = [command, directory.path] + arguments
         process.standardOutput = output
         process.standardError = errors
+        let pipe = Pipe()
+        if input != nil { process.standardInput = pipe }
         try process.run()
+        if let input {
+            try pipe.fileHandleForWriting.write(contentsOf: input)
+            try pipe.fileHandleForWriting.close()
+        }
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {

@@ -187,6 +187,7 @@ mod tests {
             ip,
             expect: Some("Example Domain".into()),
             profile: None,
+            tls_timeout_secs: None,
         };
         let control = service.endpoint.measure(&req)?;
         println!("Control: {control}");

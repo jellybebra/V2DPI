@@ -13,6 +13,7 @@ import {
   Trash2,
 } from "lucide-react"
 import { invoke, isTauri } from "@tauri-apps/api/core"
+import { MyRules } from "./MyRules"
 import { ProfileRoutes } from "./ProfileRoutes"
 import { SortableList } from "./SortableList"
 import { getPreviewProfileDocument } from "./preview"
@@ -84,7 +85,7 @@ export function Profiles({
         ? (item.document ?? getPreviewProfileDocument(item.name))
         : await invoke<string>("profile_document", { id: item.id })
       if (mode === "agent") {
-        await invoke("prepare_profile_for_agent", { json })
+        await invoke("prepare_profile_for_agent", { json, myRules: item.recommended ? s.routes?.myRules ?? [] : null })
         report("Скопировано. Вставьте сообщение в чат с агентом и укажите проблемный сайт.")
       } else if (mode === "copy") {
         await copyText(json)
@@ -248,6 +249,10 @@ export function Profiles({
               </button>
             )}
           </p>
+        )}
+        {s.routes && (
+          <MyRules routes={s.routes} canVless={s.auto || !!s.selectedServer} enabled={s.enabled}
+            disabled={locked || !selected} error={error} clearError={clearError} act={act} />
         )}
         {s.routes && (
           <ProfileRoutes

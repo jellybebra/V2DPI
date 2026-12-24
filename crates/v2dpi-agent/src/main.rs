@@ -445,6 +445,9 @@ fn run() -> Result<(Value, bool)> {
         println!("{HELP}");
         std::process::exit(0);
     }
+    if command == "zapret-pick" && args.len() == 2 {
+        return zapret::pick(args[1].to_str().context("Укажите домен")?);
+    }
     if command == "zapret-test" {
         return zapret::run(&args[1..]);
     }

@@ -2,7 +2,6 @@ use super::{live_transport, read_profile};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
     ffi::OsString,
     net::{Ipv4Addr, ToSocketAddrs},
     path::Path,
@@ -10,57 +9,7 @@ use std::{
 use url::Url;
 use v2dpi_profile::probe::TrialRequest;
 
-fn presets(host: &str, port: u16) -> Result<Vec<Value>> {
-    let source =
-        v2dpi_profile::bundled::profile("youtube-3ggl-direct").expect("bundled mixed template");
-    let args = source["dpiArguments"].as_array().context("dpiArguments")?;
-    let mut variants = Vec::new();
-    let mut seen = HashSet::new();
-    // Take existing HTTPS processing parameters, then scope each candidate to the
-    // requested site. Keep payload files and modifiers together with their strategy.
-    for section in args.split(|arg| arg == "--new") {
-        let flags: Vec<&str> = section.iter().filter_map(Value::as_str).collect();
-        if !flags
-            .iter()
-            .filter_map(|s| s.strip_prefix("--filter-tcp="))
-            .any(|ports| ports.split(',').any(|p| p == "443"))
-            || flags
-                .iter()
-                .any(|s| s.starts_with("--filter-l7=") || *s == "--skip")
-        {
-            continue;
-        }
-        let Some(method) = flags.iter().find_map(|s| s.strip_prefix("--dpi-desync=")) else {
-            continue;
-        };
-        let selector = if let Ok(ip) = host.parse::<Ipv4Addr>() {
-            format!("--ipset-ip={ip}/32")
-        } else {
-            format!("--hostlist-domains=^{host}")
-        };
-        let mut candidate = vec![format!("--filter-tcp={port}"), selector];
-        // The shipping template contains simple TCP sections. Do not silently drop
-        // new packet-processing flags when future catalog versions add them.
-        for flag in flags {
-            if flag.starts_with("--filter-")
-                || flag.starts_with("--hostlist")
-                || flag.starts_with("--ipset")
-            {
-                continue;
-            }
-            candidate.push(flag.to_owned());
-        }
-        if !seen.insert(candidate.clone()) {
-            continue;
-        }
-        let mut doc = source.clone();
-        doc["name"] = json!(format!("{} · {method}", variants.len() + 1));
-        doc["dpiArguments"] = json!(candidate);
-        variants.push(doc);
-    }
-    ensure!(!variants.is_empty(), "В каталоге нет вариантов для HTTPS");
-    Ok(variants)
-}
+use v2dpi_profile::strategies::{presets, strategy_id};
 
 pub(super) fn run(args: &[OsString]) -> Result<(Value, bool)> {
     let mut args = args.iter();
@@ -146,6 +95,7 @@ pub(super) fn run(args: &[OsString]) -> Result<(Value, bool)> {
                 url: url.as_str().to_owned(),
                 ip,
                 expect: expect.clone(),
+                tls_timeout_secs: None,
                 profile,
             };
             let reply = endpoint
@@ -201,4 +151,132 @@ pub(super) fn run(args: &[OsString]) -> Result<(Value, bool)> {
             "host":host,"port":port,"ip":ip,"repeats":repeats,"results":entries}),
         passed,
     ))
+}
+
+// No redirects, no browsing data and no route changes. A successful control
+// or an application-level HTTP denial is not evidence that DPI is involved.
+pub(super) fn pick(host: &str) -> Result<(Value, bool)> {
+    let url = Url::parse(&format!("https://{host}/"))?;
+    ensure!(
+        url.host_str() == Some(host)
+            && url.domain().is_some()
+            && host.contains('.')
+            && host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-')),
+        "Укажите домен"
+    );
+    let session = live_transport()?;
+    let endpoint = session
+        .trial
+        .as_ref()
+        .context("Обновите сетевой помощник V2DPI")?;
+    let ip = (host, 443)
+        .to_socket_addrs()?
+        .find_map(|s| {
+            if let std::net::IpAddr::V4(a) = s.ip() {
+                Some(a)
+            } else {
+                None
+            }
+        })
+        .context("Нет IPv4 для сайта")?;
+    pick_strategy(host, |profile, seconds| {
+        let reply = endpoint.measure(&TrialRequest {
+            url: url.as_str().into(),
+            ip,
+            expect: None,
+            tls_timeout_secs: endpoint.supports_tls_timeout.then_some(seconds),
+            profile,
+        })?;
+        ensure!(
+            live_transport()?.trial.as_ref() == Some(endpoint),
+            "Подключение изменилось. Повторите проверку"
+        );
+        Ok(reply)
+    })
+}
+
+fn pick_strategy(
+    host: &str,
+    mut measure: impl FnMut(Option<Value>, u8) -> Result<Value>,
+) -> Result<(Value, bool)> {
+    // Give a slow direct connection a longer second chance before proposing a rule.
+    // The full HTTP/body budget still applies after TLS in both rounds.
+    const SCREEN: u8 = 3;
+    const CONFIRM: u8 = 5;
+    let control = measure(None, SCREEN)?;
+    if control["http_status"].is_number() {
+        return Ok((json!({"status":control["http_status"]}), true));
+    }
+    ensure!(
+        control["phase"].is_string(),
+        "Не удалось выполнить контрольную проверку"
+    );
+    let success = |r: &Value| {
+        r["opened"] == true
+            && r["matched_sections"]
+                .as_array()
+                .is_some_and(|ids| !ids.is_empty())
+    };
+    for candidate in presets(host, 443)? {
+        let first = measure(Some(candidate.clone()), SCREEN)?;
+        if !success(&first) {
+            continue;
+        }
+        let again = measure(None, CONFIRM)?;
+        if again["http_status"].is_number() {
+            return Ok((json!({"status":again["http_status"]}), true));
+        }
+        ensure!(
+            again["phase"].is_string(),
+            "Не удалось повторить контрольную проверку"
+        );
+        if success(&measure(Some(candidate.clone()), CONFIRM)?) {
+            return Ok((
+                json!({"strategy":strategy_id(candidate["dpiArguments"].as_array().context("Стратегия")?)}),
+                true,
+            ));
+        }
+    }
+    Ok((json!({"found":false}), true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picker_confirms_a_match_and_rechecks_direct_with_more_time() {
+        let mut calls = vec![];
+        let (reply, _) = pick_strategy("example.org", |profile, secs| {
+            calls.push((profile.is_some(), secs));
+            Ok(match calls.len() {
+                1 | 4 => json!({"phase":"tls","opened":false}),
+                2 => json!({"opened":true,"matched_sections":[]}),
+                _ => json!({"opened":true,"matched_sections":[1]}),
+            })
+        })
+        .unwrap();
+        assert!(reply["strategy"].is_string());
+        assert_eq!(
+            calls,
+            [(false, 3), (true, 3), (true, 3), (false, 5), (true, 5)]
+        );
+    }
+
+    #[test]
+    fn picker_never_overrides_an_http_response_even_on_retry() {
+        let (reply, _) = pick_strategy("example.org", |profile, secs| {
+            Ok(if profile.is_some() {
+                json!({"opened":true,"matched_sections":[1]})
+            } else if secs == 3 {
+                json!({"phase":"tls"})
+            } else {
+                json!({"http_status":403,"phase":"body"})
+            })
+        })
+        .unwrap();
+        assert_eq!(reply, json!({"status":403}));
+    }
 }

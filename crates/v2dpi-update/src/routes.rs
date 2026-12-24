@@ -94,9 +94,11 @@ pub enum ForeignExit {
     Proton,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Routes {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub my_rules: Vec<crate::my_rules::Rule>,
     // Only present in settings saved by builds with the mode selector.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<LegacyScope>,
@@ -142,6 +144,7 @@ impl Routes {
     fn full_vless(ru: TrafficRoute) -> Self {
         Self {
             scope: None,
+            my_rules: Vec::new(),
             ru,
             wireguard_via: None,
             chatgpt: None,
@@ -198,6 +201,10 @@ impl Catalog {
     pub fn built_in(&self, key: &str, mut routes: Option<Routes>) -> Result<BuiltIn> {
         // Compose the base first, so service overrides do not change the
         // full-tunnel template or its LAN exceptions.
+        let overrides = routes
+            .as_mut()
+            .map(|r| std::mem::take(&mut r.my_rules))
+            .unwrap_or_default();
         let (via, chatgpt, foreign) = if let Some(r) = &mut routes {
             let hop = r.wireguard_via.take();
             let legacy = if hop.is_some() && !r.uses_proton() {
@@ -228,7 +235,7 @@ impl Catalog {
             } else if routes == Routes::full_vless(TrafficRoute::Direct) {
                 self.source("all-except-ru-vless")?.document.clone()
             } else {
-                self.services(routes)?
+                self.services(routes.clone())?
             };
             document["name"] = json!("Встроенный профиль");
             (
@@ -290,6 +297,10 @@ impl Catalog {
             self.bind_proton(&mut entry.document, hop)?;
         } else {
             routes.chatgpt = None;
+        }
+        if !overrides.is_empty() {
+            self.apply_overrides(&mut entry.document, &overrides)?;
+            routes.my_rules = overrides;
         }
         Ok(BuiltIn {
             revision: self.revision,
@@ -868,13 +879,17 @@ mod tests {
         let catalog = bundled();
         for entry in &catalog.profiles {
             let base = catalog.built_in(&entry.key(), None).unwrap().routes;
-            let original = catalog.built_in("", Some(base)).unwrap().entry.document;
+            let original = catalog
+                .built_in("", Some(base.clone()))
+                .unwrap()
+                .entry
+                .document;
             for hop in [WireGuardHop::Vless, WireGuardHop::Warp] {
                 let choice = Routes {
                     wireguard_via: Some(hop),
-                    ..base
+                    ..base.clone()
                 };
-                let built = catalog.built_in("", Some(choice)).unwrap();
+                let built = catalog.built_in("", Some(choice.clone())).unwrap();
                 assert_eq!(built.routes.chatgpt, Some(ForeignExit::Proton));
                 assert_eq!(built.routes.wireguard_via, choice.wireguard_via);
                 let mut doc = built.entry.document;
@@ -935,7 +950,7 @@ mod tests {
             (
                 Routes {
                     youtube: Service::Proton,
-                    ..base
+                    ..base.clone()
                 },
                 "domain_suffix",
                 "youtube.com",
@@ -943,7 +958,7 @@ mod tests {
             (
                 Routes {
                     discord: Service::Proton,
-                    ..base
+                    ..base.clone()
                 },
                 "domain_suffix",
                 "discord.com",
@@ -951,7 +966,7 @@ mod tests {
             (
                 Routes {
                     meta: Service::Proton,
-                    ..base
+                    ..base.clone()
                 },
                 "domain_suffix",
                 "instagram.com",
@@ -959,7 +974,7 @@ mod tests {
             (
                 Routes {
                     twitter: Service::Proton,
-                    ..base
+                    ..base.clone()
                 },
                 "domain_suffix",
                 "x.com",
@@ -967,7 +982,7 @@ mod tests {
             (
                 Routes {
                     telegram: Telegram::Proton,
-                    ..base
+                    ..base.clone()
                 },
                 "domain_suffix",
                 "telegram.org",
@@ -975,7 +990,7 @@ mod tests {
             (
                 Routes {
                     foreign: ForeignExit::Proton,
-                    ..base
+                    ..base.clone()
                 },
                 "domain",
                 "gemini.google.com",
@@ -983,7 +998,7 @@ mod tests {
             (
                 Routes {
                     other: Other::Proton,
-                    ..base
+                    ..base.clone()
                 },
                 "domain",
                 "portwatch-vi.xyz",
@@ -991,7 +1006,7 @@ mod tests {
             (
                 Routes {
                     other: Other::MixedProton,
-                    ..base
+                    ..base.clone()
                 },
                 "domain",
                 "portwatch-vi.xyz",
@@ -999,7 +1014,7 @@ mod tests {
             (
                 Routes {
                     ru: TrafficRoute::Proton,
-                    ..base
+                    ..base.clone()
                 },
                 "domain_suffix",
                 "ru",
@@ -1007,7 +1022,7 @@ mod tests {
         ] {
             for hop in [WireGuardHop::Warp, WireGuardHop::Vless] {
                 choice.wireguard_via = Some(hop);
-                let built = catalog.built_in("", Some(choice)).unwrap();
+                let built = catalog.built_in("", Some(choice.clone())).unwrap();
                 let doc = &built.entry.document;
                 validation::parse(&doc.to_string()).unwrap();
                 let tag = format!("wireguard-{}", hop.tag());
@@ -1036,7 +1051,7 @@ mod tests {
                 assert!(needs(doc, "wireguard") && needs(doc, hop.tag()));
                 assert_eq!(built.routes.chatgpt, Some(ForeignExit::Vless));
                 let restored =
-                    serde_json::from_value(serde_json::to_value(built.routes).unwrap()).unwrap();
+                    serde_json::from_value(serde_json::to_value(&built.routes).unwrap()).unwrap();
                 assert_eq!(
                     catalog.built_in("", Some(restored)).unwrap().entry.document,
                     *doc
@@ -1074,7 +1089,7 @@ mod tests {
                         telegram: Telegram::Proton,
                         ..Default::default()
                     };
-                    let built = catalog.built_in("", Some(choice)).unwrap();
+                    let built = catalog.built_in("", Some(choice.clone())).unwrap();
                     let doc = &built.entry.document;
                     validation::parse(&doc.to_string()).unwrap();
                     let hop = via.unwrap_or(WireGuardHop::Warp);
@@ -1115,7 +1130,7 @@ mod tests {
             chatgpt: Some(ForeignExit::Vless),
             ..Default::default()
         };
-        let built = catalog.built_in("", Some(choice)).unwrap();
+        let built = catalog.built_in("", Some(choice.clone())).unwrap();
         assert_eq!(built.routes, Routes::default());
         let doc = &built.entry.document;
         assert!(!needs(doc, "wireguard") && !needs(doc, "warp"));
@@ -1166,10 +1181,10 @@ mod tests {
             let mut older = serde_json::to_value(Routes::default()).unwrap();
             older.as_object_mut().unwrap().remove("ru");
             older["scope"] = json!(mode);
-            for input in [choices, serde_json::from_value(older).unwrap()] {
+            for input in [choices.clone(), serde_json::from_value(older).unwrap()] {
                 let built = catalog.built_in("", Some(input)).unwrap();
                 assert_eq!(built.routes, choices);
-                assert!(serde_json::to_value(built.routes)
+                assert!(serde_json::to_value(&built.routes)
                     .unwrap()
                     .get("scope")
                     .is_none());
@@ -1257,7 +1272,7 @@ mod tests {
             ai: None,
             ..Routes::default()
         };
-        let before = catalog.built_in("", Some(routes)).unwrap();
+        let before = catalog.built_in("", Some(routes.clone())).unwrap();
         let base = catalog
             .profiles
             .iter_mut()
@@ -1504,7 +1519,7 @@ mod tests {
             let built = catalog
                 .built_in("", Some(serde_json::from_value(saved).unwrap()))
                 .unwrap();
-            assert!(serde_json::to_value(built.routes)
+            assert!(serde_json::to_value(&built.routes)
                 .unwrap()
                 .get("ai")
                 .is_none());

@@ -59,6 +59,7 @@ impl Request {
 
 #[derive(Serialize, Deserialize)]
 pub enum Update {
+    Youtube(std::collections::BTreeMap<String, u8>),
     Connected,
     Recovering,
     Probe(v2dpi_windows_network::ProbeTransport),
@@ -67,13 +68,26 @@ pub enum Update {
     Ended(Result<(), String>),
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Change {
+    Profile(Request),
+    RestoreYoutube { host: String },
+}
+
 pub struct Connection {
     pub events: Receiver<Update>,
     pub stop: Sender<()>,
-    changes: Sender<Request>,
+    changes: Sender<Change>,
 }
 
 impl Connection {
+    pub fn restore_youtube(&self, host: String) -> Result<(), String> {
+        self.changes
+            .send(Change::RestoreYoutube { host })
+            .map_err(|_| "Сетевой помощник завершился".into())
+    }
+
     pub fn reconfigure(
         &self,
         uri: ServerRoute,
@@ -82,12 +96,12 @@ impl Connection {
         wireguard: Option<String>,
     ) -> Result<(), String> {
         self.changes
-            .send(Request {
+            .send(Change::Profile(Request {
                 uri,
                 profile,
                 port,
                 wireguard,
-            })
+            }))
             .map_err(|_| "Сетевой помощник завершился".into())
     }
 }
@@ -218,7 +232,7 @@ fn peer_connected(pipe: &File) -> Result<bool, String> {
 fn supervise(
     request: Request,
     interrupt: &Receiver<()>,
-    pending: &Receiver<Request>,
+    pending: &Receiver<Change>,
     updates: &Sender<Update>,
 ) -> Result<(), String> {
     request.validate()?;
@@ -269,9 +283,11 @@ fn supervise(
         }
         if ready && !stopping {
             if let Ok(change) = pending.try_recv() {
-                drop(probe_file.take());
+                if matches!(change, Change::Profile(_)) {
+                    drop(probe_file.take());
+                    ready = false;
+                }
                 write_json(&mut pipe, &change)?;
-                ready = false;
             }
         }
         match available(&pipe) {
@@ -290,7 +306,7 @@ fn supervise(
                         drop(probe_file.take());
                         let _ = updates.send(update);
                     }
-                    Update::Priority(_) => {
+                    Update::Priority(_) | Update::Youtube(_) => {
                         let _ = updates.send(update);
                     }
                     _ => {
@@ -412,6 +428,7 @@ fn run_session(pipe: &mut File, directory: &Path) -> Result<(), String> {
             }
         },
         v2dpi_windows_network::Session::active_index,
+        v2dpi_windows_network::Session::youtube_exclusions,
         |s| Some(s.probe.clone()),
     )
 }
@@ -421,12 +438,14 @@ fn serve<S>(
     mut start: impl FnMut(&Request) -> Result<S, SessionError>,
     failure: impl Fn(&mut S) -> Option<SessionError>,
     active: impl Fn(&S) -> Option<usize>,
+    caches: impl Fn(&S, Option<&str>) -> std::collections::BTreeMap<String, u8>,
     probe: impl Fn(&S) -> Option<v2dpi_windows_network::ProbeTransport>,
 ) -> Result<(), String> {
     let mut request: Request =
         serde_json::from_slice(&read_frame(pipe)?).map_err(|e| e.to_string())?;
     request.validate()?;
     let mut session = start(&request).map_err(SessionError::message)?;
+    let mut exclusions = std::collections::BTreeMap::new();
     let mut previous = None;
     let mut checked = None::<Instant>;
     let publish = |pipe: &mut File, session: &S| -> Result<(), String> {
@@ -446,7 +465,14 @@ fn serve<S>(
             if command == b"stop" {
                 break;
             }
-            let next: Request = serde_json::from_slice(&command).map_err(|e| e.to_string())?;
+            let next = match serde_json::from_slice(&command).map_err(|e| e.to_string())? {
+                Change::Profile(request) => request,
+                Change::RestoreYoutube { host } => {
+                    exclusions = caches(&session, Some(&host));
+                    write_json(pipe, &Update::Youtube(exclusions.clone()))?;
+                    continue;
+                }
+            };
             if let Err(error) = next.validate() {
                 publish(pipe, &session)?;
                 write_json(pipe, &Update::Changed(Err(error)))?;
@@ -494,14 +520,19 @@ fn serve<S>(
                 }
             }
         }
-        if matches!(request.uri, ServerRoute::Priority(_))
-            && checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
-        {
+        if checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
             checked = Some(Instant::now());
-            let next = active(&session);
-            if Some(next) != previous {
-                write_json(pipe, &Update::Priority(next))?;
-                previous = Some(next);
+            let current = caches(&session, None);
+            if exclusions != current {
+                write_json(pipe, &Update::Youtube(current.clone()))?;
+                exclusions = current;
+            }
+            if matches!(request.uri, ServerRoute::Priority(_)) {
+                let next = active(&session);
+                if Some(next) != previous {
+                    write_json(pipe, &Update::Priority(next))?;
+                    previous = Some(next);
+                }
             }
         }
         match failure(&mut session) {
@@ -541,7 +572,12 @@ fn recover<S>(
                 break;
             }
             // A profile switch can cross the Recovering notification in transit.
-            let _: Request = serde_json::from_slice(&frame).map_err(|e| e.to_string())?;
+            if matches!(
+                serde_json::from_slice::<Change>(&frame).map_err(|e| e.to_string())?,
+                Change::RestoreYoutube { .. }
+            ) {
+                continue;
+            }
             write_json(
                 pipe,
                 &Update::Changed(Err("Дождитесь восстановления сети".into())),
@@ -600,6 +636,7 @@ mod tests {
                 },
                 |_| None,
                 |_| None,
+                |_, _| Default::default(),
                 |_| None,
             )
             .unwrap();
@@ -651,6 +688,7 @@ mod tests {
                 },
                 |attempt| (*attempt == 1).then(|| SessionError::Network("Потерян Wi-Fi".into())),
                 |_| None,
+                |_, _| Default::default(),
                 |_| None,
             )
             .unwrap();

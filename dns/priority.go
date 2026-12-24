@@ -289,6 +289,15 @@ func (r *poolRoute) selected() int32 {
 	return r.active.Load()
 }
 
+// Allow a normally responsive preferred route to win without making the first
+// client wait for a stalled health check to exhaust every HTTPS/UDP timeout.
+const startupPriorityWindow = 1200 * time.Millisecond
+
+type probeResult struct {
+	index int
+	ok    bool
+}
+
 func monitorPool(ctx context.Context, members []poolMember, check func(uint16) bool, route *poolRoute) {
 	policy := priorityPolicy{members: make([]memberHealth, len(members))}
 	ticks := time.NewTicker(10 * time.Second)
@@ -297,25 +306,46 @@ func monitorPool(ctx context.Context, members []poolMember, check func(uint16) b
 	defer finishStartup()
 	hasConnected := false
 	for {
-		// Probe concurrently but consume results in priority order. A slow
-		// lower-ranked backup cannot hold up a confirmed primary at startup.
-		results := make([]chan bool, len(members))
+		var grace <-chan time.Time
+		if !hasConnected {
+			grace = time.After(startupPriorityWindow)
+		}
+		results := make(chan probeResult, len(members))
 		for i, m := range members {
-			result := make(chan bool, 1)
-			results[i] = result
-			go func() { result <- check(m.Socks) }()
+			go func() { results <- probeResult{i, check(m.Socks)} }()
 		}
 		healthy := make([]bool, len(members))
-		for i, result := range results {
+		answered := make([]bool, len(members))
+		best, pending := len(members), 0
+		for left := len(members); left > 0; {
 			select {
 			case <-ctx.Done():
 				return
-			case healthy[i] = <-result:
+			case <-grace:
+				// Stop waiting for higher priorities. Still require a successful check.
+				grace = nil
+				pending = len(members)
+			case r := <-results:
+				left--
+				healthy[r.index] = r.ok
+				if hasConnected {
+					continue
+				}
+				answered[r.index] = true
+				if r.ok {
+					best = min(best, r.index)
+				}
+				for pending < len(members) && answered[pending] {
+					pending++
+				}
 			}
-			if !hasConnected && healthy[i] {
+			// Before the deadline every higher-ranked server must have answered.
+			// Keep collecting late results for the normal recovery policy.
+			if best < pending {
 				hasConnected = true
-				policy.active = i + 1
-				policy.members[i].eligible = true
+				grace = nil
+				policy.active = best + 1
+				policy.members[best].eligible = true
 				route.active.Store(int32(policy.active))
 				finishStartup()
 			}

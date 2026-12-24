@@ -44,6 +44,7 @@ struct ProxyState: Sendable {
     var proton: [String:String]?
     var hasWireGuard: Bool { proton != nil }
     var priorityIndex: Int?
+    var youtubeExclusions: [String:Int] = [:]
     var port: UInt16 = 49956
     var running = false
     var enabled = false
@@ -135,6 +136,7 @@ actor ProxyService {
     private var client: HelperClient?
     private var activeConfiguration: ProfileConfiguration?
     private var priorityIndex: Int?
+    private var youtubeExclusions: [String:Int] = [:]
     private var running = false
     private var error: String?
     private var reconnectAfter = Date.distantPast
@@ -304,6 +306,7 @@ actor ProxyService {
         let reply = try client!.request("start", port: port, selection: selection, node: node, wireguard: wireguard)
         activeConfiguration = configuration
         priorityIndex = reply.priorityIndex
+        youtubeExclusions = reply.youtubeExclusions ?? [:]
         running = reply.running
         logger.notice("Proxy start replied: ok=\(reply.ok), running=\(reply.running)")
         guard reply.ok, reply.running, reply.port == port else {
@@ -341,8 +344,16 @@ actor ProxyService {
         selectedConfiguration?.selection ?? settings.selection ?? StrategySelection()
     }
 
+    func restoreYoutube(_ host: String) throws -> ProxyState {
+        guard running, let client else { throw ProxyError("Подключение завершено") }
+        let reply = try client.request("restoreYoutube", timeout: 3, host: host)
+        guard reply.ok else { throw ProxyError(reply.error ?? "Не удалось вернуть сервер YouTube") }
+        youtubeExclusions = reply.youtubeExclusions ?? [:]
+        return state()
+    }
+
     func state() -> ProxyState {
-        return ProxyState(proton: protonInfo, priorityIndex: running ? priorityIndex : nil, port: settings.port, running: running, enabled: settings.lastEnabled, fastRetry: selectedConfiguration?.fastRetry ?? settings.fastRetry ?? false, error: error, selection: selection, configurations: settings.configurations ?? [], selectedProfileID: settings.selectedProfileID, activeConfiguration: activeConfiguration)
+        return ProxyState(proton: protonInfo, priorityIndex: running ? priorityIndex : nil, youtubeExclusions: running ? youtubeExclusions : [:], port: settings.port, running: running, enabled: settings.lastEnabled, fastRetry: selectedConfiguration?.fastRetry ?? settings.fastRetry ?? false, error: error, selection: selection, configurations: settings.configurations ?? [], selectedProfileID: settings.selectedProfileID, activeConfiguration: activeConfiguration)
     }
 
     func choose(_ candidate: ProxyServer) -> ProxyState {
@@ -779,24 +790,39 @@ actor ProxyService {
         return state()
     }
 
-    func networkDidWake() {
+    func networkDidWake(busy: Bool = false) -> ProxyState? {
         recoveryPending = settings.lastEnabled
         logger.notice("System woke; recovery pending=\(self.recoveryPending)")
+        guard recoveryPending, !busy else { return nil }
+        return refresh()
     }
 
     func refresh() -> ProxyState {
-        if recoveryPending {
-            recoveryPending = false
-            if settings.lastEnabled {
-                logger.notice("Restarting local proxy after wake")
-                do { try stop() }
-                catch {
-                    self.error = error.localizedDescription
-                    reconnectAfter = Date().addingTimeInterval(10)
+        if recoveryPending && settings.lastEnabled {
+            // Wi-Fi can lag behind didWake. A failed start clears lastEnabled,
+            // so wait for a usable physical route before touching the session.
+            do {
+                try connect(allowInstall: false)
+                let network = try client!.request("network", timeout: 3)
+                guard network.ok else {
+                    error = network.error ?? "Ожидание сети после сна"
                     return state()
                 }
-                reconnectAfter = .distantPast
+            } catch {
+                client = nil
+                running = false
+                self.error = error.localizedDescription
+                return state()
             }
+            recoveryPending = false
+            logger.notice("Restarting local proxy after wake")
+            do { try stop() }
+            catch {
+                self.error = error.localizedDescription
+                reconnectAfter = Date().addingTimeInterval(10)
+                return state()
+            }
+            reconnectAfter = .distantPast
         }
         if let client {
             do {
@@ -806,6 +832,7 @@ actor ProxyService {
                 }
                 running = reply.running
                 priorityIndex = reply.priorityIndex
+                youtubeExclusions = reply.youtubeExclusions ?? [:]
                 if !reply.ok { error = reply.error ?? "Ошибка сетевого помощника" }
             } catch {
                 self.client = nil
@@ -1160,8 +1187,11 @@ final class ProxyModel: ObservableObject {
         wakeObserver = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.history.record("Выход из сна")
-                    await self?.service.networkDidWake()
+                    guard let self else { return }
+                    self.history.record("Выход из сна")
+                    if let refreshed = await self.service.networkDidWake(busy: self.busy), !self.busy {
+                        self.update(refreshed)
+                    }
                 }
             }
         monitor = Task { [weak self] in
@@ -1186,6 +1216,10 @@ final class ProxyModel: ObservableObject {
         history.transition(from: state, to: newState)
         state = newState
         probes.setFastRetry(newState.fastRetry)
+    }
+
+    func restoreYoutube(_ host: String) async throws {
+        update(try await service.restoreYoutube(host))
     }
 
     func setFastRetry(_ enabled: Bool) {

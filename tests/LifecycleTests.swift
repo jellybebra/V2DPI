@@ -71,9 +71,10 @@ final class FakeHelper: @unchecked Sendable {
         unlink(path)
     }
 
-    static func send(_ fd: Int32, running: Bool = false, ok: Bool = true, port: Int = 49946, policy: [String: Any]? = nil, networkKey: String? = nil, version: String = "development-helper") {
+    static func send(_ fd: Int32, running: Bool = false, ok: Bool = true, port: Int = 49946, policy: [String: Any]? = nil, networkKey: String? = nil, youtubeExclusions: [String:Int]? = nil, version: String = "development-helper") {
         var value: [String: Any] = ["ok": ok, "running": running, "port": port,
             "version": version, "protocolVersion": 32, "error": ok ? NSNull() : "Network changed" as Any]
+        if let youtubeExclusions { value["youtubeExclusions"] = youtubeExclusions }
         if let policy { value["policy"] = policy }
         if let networkKey { value["networkKey"] = networkKey; value["networkInterface"] = "en0" }
         var data = try! JSONSerialization.data(withJSONObject: value)
@@ -652,10 +653,9 @@ struct LifecycleTests {
         precondition(migrated.defaultConfiguration == nil && migrated.selectedProfileID == idA && migrated.configurations?.count == 3)
         precondition(first.configurations.allSatisfy { $0.selection.networkProfiles == nil })
         current = keyB
-        await service.networkDidWake()
-        let moved = await service.refresh()
+        let moved = await service.networkDidWake()!
         precondition(moved.running && moved.selectedProfileID == idA && !moved.fastRetry, "Network changes must retain the chosen profile")
-        precondition(fake.commands.filter { $0 == "network" }.count == 1, "Only one-time migration may inspect the former Wi-Fi binding")
+        precondition(fake.commands.filter { $0 == "network" }.count == 2, "Check the network only for migration and wake readiness")
         globalServer = "new-shared"
         let second = await service.selectConfiguration(idB)
         precondition(second.running && second.selectedProfileID == idB && second.fastRetry)
@@ -1042,11 +1042,11 @@ struct LifecycleTests {
         IFS= read -r line && printf '%s' "$line" > snapshot
         echo '{"id":2,"command":"action","payload":{"type":"openNative","page":"finder"}}'
         IFS= read -r line && printf '%s' "$line" > action
-        echo '{"id":3,"command":"action","payload":{"type":"configureProfile","routes":{"ru":"warp","youtube":"vless","discord":"warp","telegram":"ws","meta":"zapret","twitter":"warp","other":"mixedWarp","remaining":"direct"}}}'
+        echo '{"id":3,"command":"action","payload":{"type":"configureProfile","routes":{"myRules":[{"domain":"service.example.org","outbound":"warp","network":"tcp","port":443}],"ru":"warp","youtube":"vless","discord":"warp","telegram":"ws","meta":"zapret","twitter":"warp","other":"mixedWarp","remaining":"direct"}}}'
         IFS= read -r line && printf '%s' "$line" > configured
         echo '{"id":4,"command":"profileDocument","payload":{"id":"recommended:configured"}}'
         IFS= read -r line && printf '%s' "$line" > exported
-        printf '%s\\n' '{"id":5,"command":"action","payload":{"type":"configureProfile","proton":{"source":\(jsonConf),"server":{"name":"US-FREE#46","ip":"192.0.2.46","publicKey":"\(peerKey)"}},"routes":{"ru":"warp","youtube":"vless","discord":"warp","telegram":"ws","meta":"zapret","twitter":"warp","other":"mixedWarp","remaining":"direct"}}}'
+        printf '%s\\n' '{"id":5,"command":"action","payload":{"type":"configureProfile","proton":{"source":\(jsonConf),"server":{"name":"US-FREE#46","ip":"192.0.2.46","publicKey":"\(peerKey)"}},"routes":{"myRules":[{"domain":"service.example.org","outbound":"warp","network":"tcp","port":443}],"ru":"warp","youtube":"vless","discord":"warp","telegram":"ws","meta":"zapret","twitter":"warp","other":"mixedWarp","remaining":"direct"}}}'
         IFS= read -r line && printf '%s' "$line" > proton
         IFS= read -r line && printf '%s' "$line" > navigation
         IFS= read -r line && printf '%s' "$line" > reopen
@@ -1105,6 +1105,7 @@ struct LifecycleTests {
         let restored = await ProxyService(settingsURL: settings).state()
         let saved = restored.configurations.first { $0.key == restored.selectedProfileID }!
         precondition(saved.routes?.ru == "warp" && saved.routes?.scope == nil)
+        precondition(saved.routes?.myRules?.count == 1 && exported?.contains("service.example.org") == true)
         precondition(saved.routes?.remaining == "direct" && saved.routes?.youtube == "vless" && saved.routes?.discord == "warp")
         let reloaded = try RecommendedCatalog.load(directory: root, key: saved.key, routes: saved.routes, applyingUpdate: false)
         precondition(reloaded.profiles.first?.document == portable && reloaded.update(for: saved) == nil)
@@ -1304,7 +1305,10 @@ struct LifecycleTests {
             try JSONEncoder().encode(ProxySettings(port: port, lastEnabled: true)).write(to: settings)
             var running = false
             var retryStarts: [Bool] = []
+            var networkReady = true
             var rejectFastOnce = false
+            let edge = "rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com"
+            var exclusions = [edge: 2]
             let fake = try FakeHelper { command, request, fd in
                 if command == "start" {
                     let retry = (request["node"] as? [String: Any])?["fastConnectRetry"] as? Bool ?? false
@@ -1318,8 +1322,16 @@ struct LifecycleTests {
                     running = true
                 }
                 if command == "stop" { running = false }
+                if command == "restoreYoutube" {
+                    precondition(request["host"] as? String == edge)
+                    exclusions.removeValue(forKey: edge)
+                }
+                if command == "network" {
+                    FakeHelper.send(fd, running: running, ok: networkReady, port: Int(port))
+                    return true
+                }
                 // A failed previous worker is a valid authenticated status, not a missing helper.
-                FakeHelper.send(fd, running: running, ok: (command != "status" || running) && !(failStop && command == "stop"), port: Int(port))
+                FakeHelper.send(fd, running: running, ok: (command != "status" || running) && !(failStop && command == "stop"), port: Int(port), youtubeExclusions: running ? exclusions : nil)
                 if failStop && command == "stop" { return false }
                 return true
             }
@@ -1328,11 +1340,28 @@ struct LifecycleTests {
             let started = await service.resume()
             precondition(started.running, "Recovery rejected a helper reporting the previous worker's failure")
             if !failStop {
-                await service.networkDidWake()
-                let recovered = await service.refresh()
+                let listed = await service.refresh()
+                precondition(listed.youtubeExclusions == [edge: 2])
+                let restored = try await service.restoreYoutube(edge)
+                precondition(restored.running && restored.youtubeExclusions.isEmpty)
+                precondition(fake.commands.filter { $0 == "start" }.count == 1)
+                let recovered = await service.networkDidWake()!
                 precondition(recovered.running)
                 precondition(fake.commands.filter { $0 == "start" }.count == 2, "Wake did not restart a live-but-stale worker")
                 precondition(!recovered.fastRetry, "Existing settings must default to off")
+                _ = await service.refresh()
+                precondition(retryStarts.count == 2, "Timer repeated wake recovery")
+                networkReady = false
+                let beforeWake = fake.commands.count
+                let waiting = await service.networkDidWake()!
+                precondition(waiting.enabled && Array(fake.commands.dropFirst(beforeWake)) == ["network"])
+                networkReady = true
+                let online = await service.refresh()
+                precondition(online.running && online.error == nil && retryStarts.count == 3)
+                let deferred = await service.networkDidWake(busy: true)
+                precondition(deferred == nil && retryStarts.count == 3)
+                _ = await service.refresh()
+                precondition(retryStarts.count == 4)
                 let enabledRetry = await service.setFastRetry(true)
                 precondition(enabledRetry.running && enabledRetry.fastRetry && retryStarts.last == true)
                 let savedRetry = try JSONDecoder().decode(ProxySettings.self, from: Data(contentsOf: settings))
@@ -1350,7 +1379,8 @@ struct LifecycleTests {
             let persisted = try JSONDecoder().decode(ProxySettings.self, from: Data(contentsOf: settings))
             precondition(!persisted.lastEnabled)
             let starts = fake.commands.filter { $0 == "start" }.count
-            await service.networkDidWake()
+            let disabledWake = await service.networkDidWake()
+            precondition(disabledWake == nil)
             _ = await service.refresh()
             precondition(fake.commands.filter { $0 == "start" }.count == starts, "Disabled proxy restarted after wake")
             let offlineOption = await service.setFastRetry(true)

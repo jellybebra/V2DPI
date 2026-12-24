@@ -3,11 +3,11 @@
 use super::Host;
 use socket2::SockRef;
 use std::{
-    collections::HashMap,
+    collections::BTreeMap,
     future::Future,
     io,
     pin::Pin,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     task::{Context, Poll},
     time::Duration,
 };
@@ -44,17 +44,74 @@ pub(super) fn candidate(host: &Host) -> bool {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Retries(Mutex<HashMap<String, Instant>>);
-impl Retries {
+const MAX_CACHES: usize = 32;
+const SKIPS: u8 = 3;
+
+struct Cache {
+    retry_after: Instant,
+    remaining: u8,
+}
+
+/// Per broker, only for regional caches which stalled during startup.
+/// A second independent stall starts a short, attempt-based exclusion.
+#[derive(Clone, Default)]
+pub struct YouTubeRetries(Arc<Mutex<BTreeMap<String, Cache>>>);
+
+impl YouTubeRetries {
     fn allow(&self, name: &str, now: Instant) -> bool {
-        let mut recent = self.0.lock().unwrap();
-        recent.retain(|_, expiry| *expiry > now);
-        if recent.contains_key(name) {
-            return false;
+        let mut caches = self.0.lock().unwrap();
+        if let Some(cache) = caches.get_mut(name) {
+            if cache.retry_after > now || cache.remaining > 0 {
+                return false;
+            }
+            cache.remaining = SKIPS;
+            cache.retry_after = now + STARTUP;
+        } else {
+            if caches.len() >= MAX_CACHES {
+                // Prefer losing a single strike to dropping an active exclusion.
+                if let Some(oldest) = caches
+                    .iter()
+                    .min_by_key(|(_, c)| (c.remaining > 0, c.retry_after))
+                    .map(|(n, _)| n.clone())
+                {
+                    caches.remove(&oldest);
+                }
+            }
+            caches.insert(
+                name.to_owned(),
+                Cache {
+                    retry_after: now + STARTUP,
+                    remaining: 0,
+                },
+            );
         }
-        recent.insert(name.to_owned(), now + STARTUP);
         true
+    }
+
+    pub(super) fn skip(&self, name: &str) -> bool {
+        let mut caches = self.0.lock().unwrap();
+        let Some(cache) = caches.get_mut(name).filter(|c| c.remaining > 0) else {
+            return false;
+        };
+        cache.remaining -= 1;
+        if cache.remaining == 0 {
+            caches.remove(name);
+        }
+        true
+    }
+
+    pub fn restore(&self, name: &str) {
+        self.0.lock().unwrap().remove(name);
+    }
+
+    pub fn exclusions(&self) -> BTreeMap<String, u8> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, c)| c.remaining > 0)
+            .map(|(name, c)| (name.clone(), c.remaining))
+            .collect()
     }
 }
 
@@ -95,7 +152,7 @@ impl Records {
 
 struct Startup<'a> {
     remote: &'a mut TcpStream,
-    retries: &'a Retries,
+    retries: &'a YouTubeRetries,
     until: Instant,
     name: Option<String>,
     hello: Option<Acceptor>,
@@ -141,6 +198,11 @@ impl Startup<'_> {
                             .filter(|s| regional(s))
                             .map(str::to_owned);
                         self.hello = None;
+                        if self.name.as_deref().is_some_and(|n| self.retries.skip(n)) {
+                            self.aborted = true;
+                            self.done();
+                            return;
+                        }
                         break;
                     }
                     Ok(None) => {}
@@ -179,6 +241,9 @@ impl AsyncRead for Startup<'_> {
             if let Some(bytes) = self.response_bytes.as_mut() {
                 *bytes = bytes.saturating_add(buf.filled().len() - before);
                 if *bytes >= STREAMING {
+                    if let Some(name) = &self.name {
+                        self.retries.restore(name);
+                    }
                     self.done();
                     self.response_bytes = None;
                 }
@@ -218,6 +283,9 @@ impl AsyncWrite for Startup<'_> {
         let result = Pin::new(&mut *self.remote).poll_write(cx, buf);
         if let Poll::Ready(Ok(n)) = result {
             self.written(&buf[..n], cx);
+            if self.aborted {
+                return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+            }
         }
         result
     }
@@ -233,7 +301,7 @@ pub(super) async fn relay(
     client: &mut TcpStream,
     remote: &mut TcpStream,
     host: &Host,
-    retries: &Retries,
+    retries: &YouTubeRetries,
 ) -> io::Result<()> {
     let name = match host {
         Host::Domain(n) if regional(n) => Some(n.clone()),
@@ -287,6 +355,43 @@ mod tests {
         assert!(records.written(&[0]));
     }
 
+    #[test]
+    fn only_independent_stalls_skip_exactly_three_future_starts() {
+        let retries = YouTubeRetries::default();
+        let now = Instant::now();
+        assert!(retries.allow(EDGE, now));
+        assert!(!retries.allow(EDGE, now + SILENCE));
+        assert!(retries.exclusions().is_empty());
+        assert!(!retries.skip(EDGE));
+        assert!(retries.allow(EDGE, now + STARTUP));
+        assert!(!retries.allow(EDGE, now + 2 * STARTUP));
+        for n in (1..=3).rev() {
+            assert_eq!(retries.exclusions()[EDGE], n);
+            assert!(!retries.skip("rr3---sn-gvnuxaxjvh-3gg6.googlevideo.com"));
+            assert!(retries.skip(EDGE));
+        }
+        assert!(!retries.skip(EDGE));
+        assert!(retries.exclusions().is_empty());
+        assert!(retries.allow(EDGE, now + 3 * STARTUP));
+        assert!(retries.exclusions().is_empty());
+    }
+
+    #[test]
+    fn state_is_bounded_and_can_be_cleared_per_cache() {
+        let retries = YouTubeRetries::default();
+        let now = Instant::now();
+        assert!(retries.allow(EDGE, now));
+        assert!(retries.allow(EDGE, now + STARTUP));
+        for n in 3..80 {
+            retries.allow(&format!("rr{n}---sn-gvnuxaxjvh-3gg6.googlevideo.com"), now);
+        }
+        assert_eq!(retries.0.lock().unwrap().len(), MAX_CACHES);
+        assert!(YouTubeRetries::default().exclusions().is_empty());
+        assert_eq!(retries.exclusions().len(), 1);
+        retries.clone().restore(EDGE);
+        assert!(!retries.skip(EDGE));
+    }
+
     async fn sockets() -> (TcpStream, TcpStream) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let (out, inc) = tokio::join!(
@@ -312,17 +417,58 @@ mod tests {
         bytes
     }
 
+    #[tokio::test]
+    async fn excluded_domain_skips_dns_and_ip_only_streams_use_the_exact_sni() {
+        use crate::tests::{request_address, start, test_pool};
+        let mut pool = test_pool();
+        Arc::get_mut(&mut pool)
+            .unwrap()
+            .config
+            .youtube_startup_retry = true;
+        let retries = &pool.youtube_retries;
+        let now = Instant::now();
+        retries.allow(EDGE, now - STARTUP);
+        retries.allow(EDGE, now);
+        let (stop, server, port) = start(pool.clone()).await;
+        let mut address = vec![3, EDGE.len() as u8];
+        address.extend_from_slice(EDGE.as_bytes());
+        address.extend_from_slice(&443u16.to_be_bytes());
+        let (_, reply) = request_address(port, 1, &address).await;
+        assert_eq!(reply[1], 4);
+        assert_eq!(pool.ports.lock().unwrap().next, pool.config.port_start);
+        assert_eq!(retries.exclusions()[EDGE], 2);
+        stop.send(true).unwrap();
+        server.await.unwrap().unwrap();
+
+        let (mut browser, mut client) = sockets().await;
+        let (mut remote, _edge) = sockets().await;
+        let host = Host::Ip(std::net::Ipv4Addr::LOCALHOST);
+        browser.write_all(&hello(EDGE)).await.unwrap();
+        let err = tokio::time::timeout(
+            Duration::from_secs(2),
+            relay(&mut client, &mut remote, &host, retries),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::ConnectionAborted);
+        assert_eq!(retries.exclusions()[EDGE], 1);
+    }
+
     // Exercise the actual TCP relay on random loopback ports, including IP-only
     // SOCKS requests, a fragmented ClientHello, the retry and a streaming flow.
     #[tokio::test]
     async fn startup_only_resets_the_first_silent_edge_request() {
-        let retries = Retries::default();
+        let retries = YouTubeRetries::default();
         for (name, streaming, expect_reset) in [
             (EDGE, false, true),
             (EDGE, false, false),
             ("rr5---sn-gvnuxaxjvh-3ggz.googlevideo.com", true, false),
             ("rr4---sn-f5fz7n7s.googlevideo.com", false, false),
         ] {
+            if streaming {
+                assert!(retries.allow(name, Instant::now() - STARTUP));
+            }
             let (mut browser, mut client) = sockets().await;
             let (mut remote, mut edge) = sockets().await;
             let host = Host::Ip(std::net::Ipv4Addr::LOCALHOST);
@@ -360,6 +506,9 @@ mod tests {
             })
             .await
             .unwrap();
+            if streaming {
+                assert!(!retries.0.lock().unwrap().contains_key(name));
+            }
             if expect_reset {
                 assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut)
             } else {

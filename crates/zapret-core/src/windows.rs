@@ -27,6 +27,7 @@ pub fn bind_interface(socket: &Socket, index: u32) -> std::io::Result<()> {
 
 pub struct WindowsBroker {
     pub port: u16,
+    pub youtube_retries: YouTubeRetries,
     stop: watch::Sender<bool>,
     thread: Option<thread::JoinHandle<Result<()>>>,
 }
@@ -75,6 +76,7 @@ pub fn spawn_windows_broker(
             port_end: 42023,
         },
         false,
+        Default::default(),
     )?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -84,6 +86,7 @@ pub fn spawn_windows_broker(
         let _guard = runtime.enter();
         TcpListener::from_std(listener)?
     };
+    let youtube_retries = pool.youtube_retries.clone();
     let (stop, shutdown) = watch::channel(false);
     let thread = thread::Builder::new()
         .name("V2DPI SOCKS".into())
@@ -96,6 +99,7 @@ pub fn spawn_windows_broker(
         })?;
     Ok(WindowsBroker {
         port,
+        youtube_retries,
         stop,
         thread: Some(thread),
     })

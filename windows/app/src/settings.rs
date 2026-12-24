@@ -332,7 +332,7 @@ impl Settings {
                 .map_or("", |p| p.key.as_str())
         };
         catalog
-            .built_in(key, self.routes)
+            .built_in(key, self.routes.clone())
             .map_err(|e| e.to_string())
     }
 
@@ -853,27 +853,27 @@ mod tests {
             telegram: Telegram::Proton,
             other: Other::Proton,
             remaining: TrafficRoute::Proton,
-            ..base
+            ..base.clone()
         };
         for routes in [
             Routes::default(),
-            base,
+            base.clone(),
             Routes {
                 other: Other::MixedProton,
                 ru: TrafficRoute::Proton,
-                ..base
+                ..base.clone()
             },
             Routes {
                 remaining: TrafficRoute::Proton,
-                ..base
+                ..base.clone()
             },
-            all,
+            all.clone(),
             Routes {
                 wireguard_via: Some(WireGuardHop::Vless),
-                ..all
+                ..all.clone()
             },
         ] {
-            let built = catalog.built_in("", Some(routes)).unwrap();
+            let built = catalog.built_in("", Some(routes.clone())).unwrap();
             v2dpi_windows_network::check_profile(&built.entry.document.to_string(), &package)
                 .unwrap_or_else(|e| panic!("{routes:?}: {e}"));
         }
@@ -888,9 +888,9 @@ mod tests {
             youtube: v2dpi_update::routes::Service::Vless,
             ..Default::default()
         };
-        let entry = catalog.built_in("", Some(routes)).unwrap().entry;
+        let entry = catalog.built_in("", Some(routes.clone())).unwrap().entry;
         let mut settings = Settings {
-            routes: Some(routes),
+            routes: Some(routes.clone()),
             profile: entry.key(),
             profiles: vec![Profile {
                 key: entry.key(),

@@ -44,6 +44,9 @@ pub fn dpi_signature(profile: &Value) -> String {
 pub struct TrialEndpoint {
     pub port: u16,
     pub token: [u8; 32],
+    // Older helpers reject unknown request fields.
+    #[serde(default)]
+    pub supports_tls_timeout: bool,
 }
 
 impl std::fmt::Debug for TrialEndpoint {
@@ -62,6 +65,9 @@ pub struct TrialRequest {
     pub expect: Option<String>,
     /// None is the untreated control on the same physical uplink.
     pub profile: Option<Value>,
+    /// Only the interactive picker limits time spent waiting for TLS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_timeout_secs: Option<u8>,
 }
 
 pub const MAX_TRIAL_BYTES: usize = crate::policy::MAX_PROFILE_BYTES + 16 * 1024;

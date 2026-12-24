@@ -260,6 +260,7 @@ final class ManagementDesktop {
             "selectedServer": selectedServer as Any,
             "needsVless": model.state.selection.usesVless,
             "selectedProfile": model.state.selectedProfileID as Any,
+            "youtubeExclusions": model.state.youtubeExclusions,
             "enabled": model.isConnected, "busy": model.busy, "checking": model.probes.isChecking,
             "auto": model.cascade.enabled, "groups": groups, "priority": model.priorityServers.map(\.id), "update": update, "notice": notice as Any,
         ]
@@ -356,6 +357,7 @@ final class ManagementDesktop {
             case "setAutostart":
                 guard let enabled = action["enabled"] as? Bool else { throw ProxyError("Некорректный параметр автозапуска") }
                 try await AppLogin.setEnabled(enabled)
+            case "restoreYoutube": try await model.restoreYoutube(string("host"))
             case "toggle": model.isConnected.toggle()
             case "importProfile":
                 let document = try EditableProfileConfiguration.parse(string("json"))

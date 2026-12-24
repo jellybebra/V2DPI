@@ -8,6 +8,7 @@ struct HelperReply: Decodable, Sendable {
     let error: String?
     let version: String
     let priorityIndex: Int?
+    let youtubeExclusions: [String:Int]?
     let protocolVersion: Int?
     let selection: StrategySelection?
     let networkKey: String?
@@ -73,7 +74,7 @@ final class HelperClient {
         pending.removeAll()
     }
 
-    func request(_ command: String, port: UInt16? = nil, selection: StrategySelection? = nil, node: Data? = nil, wireguard: String? = nil, timeout: TimeInterval? = nil, networkKey: String? = nil) throws -> HelperReply {
+    func request(_ command: String, port: UInt16? = nil, selection: StrategySelection? = nil, node: Data? = nil, wireguard: String? = nil, timeout: TimeInterval? = nil, networkKey: String? = nil, host: String? = nil) throws -> HelperReply {
         // A status check must not hold the service actor for a full minute.
         // Start/stop retain the helper's existing startup and cleanup budgets.
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(Int64((timeout ?? (command == "status" ? 3 : 100)) * 1000)))
@@ -81,6 +82,7 @@ final class HelperClient {
         defer { if !completed { disconnect() } }
         guard descriptor >= 0 else { throw ProxyError("Нет связи с сетевым помощником") }
         var request: [String: Any] = ["command": command]
+        if let host { request["host"] = host }
         if let networkKey { request["networkKey"] = networkKey }
         if let wireguard { request["wireguard"] = wireguard }
         if let node { request["node"] = try JSONSerialization.jsonObject(with: node) }

@@ -116,7 +116,11 @@ impl Service {
                 });
             })?;
         Ok(Self {
-            endpoint: TrialEndpoint { port, token },
+            endpoint: TrialEndpoint {
+                port,
+                token,
+                supports_tls_timeout: true,
+            },
             stop,
             worker: Some(worker),
         })
@@ -255,7 +259,14 @@ async fn run(
         let stream = socket.connect(dest.into()).await.context("TCP")?;
         let name = rustls::pki_types::ServerName::try_from(host.to_owned())?;
         phase.set("tls");
-        let tls = tls.connect(name, stream).await.context("TLS")?;
+        let handshake = tls.connect(name, stream);
+        let tls = match req.tls_timeout_secs {
+            Some(seconds) => timeout(Duration::from_secs(seconds.into()), handshake)
+                .await
+                .context("Истекло время ожидания TLS")?,
+            None => handshake.await,
+        }
+        .context("TLS")?;
         phase.set("http");
         let (mut client, conn) = http1::Builder::new()
             .max_buf_size(32 * 1024)
@@ -338,7 +349,20 @@ mod tests {
             ip: Ipv4Addr::LOCALHOST,
             expect: None,
             profile: None,
+            tls_timeout_secs: None,
         };
+        assert!(service.endpoint.supports_tls_timeout);
+        let mut legacy = serde_json::to_value(&service.endpoint).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("supports_tls_timeout");
+        let legacy: TrialEndpoint = serde_json::from_value(legacy).unwrap();
+        assert!(!legacy.supports_tls_timeout);
+        assert!(serde_json::to_value(&req)
+            .unwrap()
+            .get("tls_timeout_secs")
+            .is_none());
         let mut wrong = service.endpoint.clone();
         wrong.token[0] ^= 1;
         assert!(wrong.measure(&req).is_err());

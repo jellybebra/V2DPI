@@ -195,6 +195,8 @@ fn main() {
             import_profile_file,
             export_profile_file,
             prepare_profile_for_agent,
+            profile_files::pick_strategy,
+            profile_files::stop_strategy,
             copy_text,
             read_pasted_text,
             connection_report,

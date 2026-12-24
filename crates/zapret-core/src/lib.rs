@@ -18,8 +18,10 @@ use tokio::{
 };
 use tokio_rustls::{rustls, TlsConnector};
 
+mod doh;
 pub mod trial;
 mod youtube_start;
+pub use youtube_start::YouTubeRetries;
 
 #[cfg(windows)]
 mod windows;
@@ -78,7 +80,7 @@ struct Pool {
     ports: Mutex<Ports>,
     interface_index: u32,
     test_loopback: bool,
-    youtube_retries: youtube_start::Retries,
+    youtube_retries: YouTubeRetries,
 }
 
 struct Lease {
@@ -93,7 +95,11 @@ impl Drop for Lease {
 }
 
 impl Pool {
-    fn new(config: Config, test_loopback: bool) -> Result<Arc<Self>> {
+    fn new(
+        config: Config,
+        test_loopback: bool,
+        youtube_retries: YouTubeRetries,
+    ) -> Result<Arc<Self>> {
         if config.port_start == 0 || config.port_start > config.port_end {
             bail!("Invalid source-port range");
         }
@@ -129,7 +135,7 @@ impl Pool {
             config,
             interface_index,
             test_loopback,
-            youtube_retries: Default::default(),
+            youtube_retries,
         }))
     }
 
@@ -307,7 +313,7 @@ async fn bounded_line<R: AsyncBufRead + Unpin>(reader: &mut R, limit: usize) -> 
     loop {
         let data = reader.fill_buf().await?;
         if data.is_empty() {
-            bail!("Unexpected HTTP EOF");
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
         }
         let count = data
             .iter()
@@ -327,7 +333,9 @@ async fn bounded_line<R: AsyncBufRead + Unpin>(reader: &mut R, limit: usize) -> 
     }
 }
 
-async fn http_body<R: AsyncRead + Unpin>(stream: R) -> Result<Vec<u8>> {
+// Reuse only a complete, self-delimited HTTP/1.1 response. There is no
+// pipelining, so extra buffered bytes make this connection unsuitable.
+async fn http_body<R: AsyncRead + Unpin>(stream: R) -> Result<(Vec<u8>, bool)> {
     let mut reader = BufReader::new(stream);
     let status = bounded_line(&mut reader, MAX_HEADERS).await?;
     let status_str = std::str::from_utf8(&status)?;
@@ -359,6 +367,13 @@ async fn http_body<R: AsyncRead + Unpin>(stream: R) -> Result<Vec<u8>> {
             .or_default()
             .push(value.trim().to_ascii_lowercase());
     }
+    let keep = status_str.starts_with("HTTP/1.1 ")
+        && !headers.get("connection").is_some_and(|values| {
+            values
+                .iter()
+                .flat_map(|s| s.split(','))
+                .any(|v| v.trim() == "close")
+        });
     if let Some(enc) = headers.get("content-encoding") {
         if enc != &["identity"] {
             bail!("Unsupported HTTP content encoding");
@@ -386,7 +401,7 @@ async fn http_body<R: AsyncRead + Unpin>(stream: R) -> Result<Vec<u8>> {
                     let trailer = bounded_line(&mut reader, MAX_HEADERS - total).await?;
                     total += trailer.len();
                     if trailer == b"\r\n" {
-                        return Ok(body);
+                        return Ok((body, keep && reader.buffer().is_empty()));
                     }
                 }
             }
@@ -415,7 +430,7 @@ async fn http_body<R: AsyncRead + Unpin>(stream: R) -> Result<Vec<u8>> {
         }
         let mut body = vec![0; size];
         reader.read_exact(&mut body).await?;
-        return Ok(body);
+        return Ok((body, keep && reader.buffer().is_empty()));
     }
     let mut body = Vec::new();
     reader
@@ -425,7 +440,7 @@ async fn http_body<R: AsyncRead + Unpin>(stream: R) -> Result<Vec<u8>> {
     if body.len() > MAX_BODY {
         bail!("DNS body too large");
     }
-    Ok(body)
+    Ok((body, false))
 }
 
 struct Resolver {
@@ -433,6 +448,7 @@ struct Resolver {
     cache: Mutex<HashMap<String, (Instant, Ipv4Addr)>>,
     slots: Semaphore,
     tls: TlsConnector,
+    doh: [doh::Client<tokio_rustls::client::TlsStream<TcpStream>>; 2],
 }
 
 // Regional Meta media names always resolve to the same edge, even with a
@@ -480,6 +496,7 @@ impl Resolver {
             cache: Mutex::new(HashMap::new()),
             slots: Semaphore::new(8),
             tls: TlsConnector::from(Arc::new(tls)),
+            doh: Default::default(),
         }
     }
 
@@ -534,18 +551,18 @@ impl Resolver {
             } else {
                 (Ipv4Addr::new(1, 1, 1, 1), "cloudflare-dns.com", "/dns-query")
             };
-            let (stream, _lease) = self.pool.tcp(SocketAddrV4::new(ip, 443)).await?;
-            let server = rustls::pki_types::ServerName::try_from(dns_host)?;
-            let mut tls = self.tls.connect(server, stream).await?;
             // Request an alternate CDN region using a public resolver subnet,
             // without sending the user's subnet or pinning a CDN IP address.
             let subnet = if google { "&edns_client_subnet=8.8.8.0/24" } else { "" };
             // Query the original hostname first. The alternate lookup can also
             // switch X media to its Fastly alias or Meta to its global edge.
             let query_name = dns_query_name(&name, google);
-            let request = format!("GET {path}?name={query_name}&type=A{subnet} HTTP/1.1\r\nHost: {dns_host}\r\nAccept: application/dns-json\r\nConnection: close\r\n\r\n");
-            tls.write_all(request.as_bytes()).await?;
-            let body = http_body(tls).await?;
+            let request = format!("GET {path}?name={query_name}&type=A{subnet} HTTP/1.1\r\nHost: {dns_host}\r\nAccept: application/dns-json\r\n\r\n");
+            let body = self.doh[usize::from(google)].query(request.as_bytes(), async {
+                let (stream, lease) = self.pool.tcp(SocketAddrV4::new(ip, 443)).await?;
+                let server = rustls::pki_types::ServerName::try_from(dns_host)?;
+                Ok((self.tls.connect(server, stream).await?, lease))
+            }).await?;
             #[derive(Deserialize)]
             struct Answer { #[serde(rename = "Status")] status: u32, #[serde(rename = "TC", default)] truncated: bool, #[serde(rename = "Answer", default)] answers: Vec<Record> }
             #[derive(Deserialize)]
@@ -770,6 +787,15 @@ async fn handle(mut client: TcpStream, pool: Arc<Pool>, resolver: Arc<Resolver>)
             instagram_tls(client, pool).await?;
         }
         1 if port != 0 => {
+            let youtube =
+                pool.config.youtube_startup_retry && port == 443 && youtube_start::candidate(&host);
+            if youtube && matches!(&host, Host::Domain(n) if pool.youtube_retries.skip(n)) {
+                // Refuse only this new stream. The player chooses its fallback URL.
+                client
+                    .write_all(&socks_reply(4, SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)))
+                    .await?;
+                return Ok(());
+            }
             let remote = async {
                 let first = resolver.connect(host.clone(), port, false).await;
                 if first.is_ok() || matches!(host, Host::Ip(_)) {
@@ -788,10 +814,7 @@ async fn handle(mut client: TcpStream, pool: Arc<Pool>, resolver: Arc<Resolver>)
                         _ => unreachable!(),
                     };
                     client.write_all(&socks_reply(0, local)).await?;
-                    if pool.config.youtube_startup_retry
-                        && port == 443
-                        && youtube_start::candidate(&host)
-                    {
+                    if youtube {
                         youtube_start::relay(
                             &mut client,
                             &mut stream,
@@ -836,7 +859,15 @@ async fn handle(mut client: TcpStream, pool: Arc<Pool>, resolver: Arc<Resolver>)
 /// Serve until shutdown becomes true or its sender disappears. Accepted TCP and
 /// UDP associations are owned by a JoinSet and are cancelled on exit.
 pub async fn serve(config: Config, shutdown: watch::Receiver<bool>) -> Result<()> {
-    let pool = Pool::new(config, false)?;
+    serve_with_retries(config, shutdown, YouTubeRetries::default()).await
+}
+
+pub async fn serve_with_retries(
+    config: Config,
+    shutdown: watch::Receiver<bool>,
+    retries: YouTubeRetries,
+) -> Result<()> {
+    let pool = Pool::new(config, false, retries)?;
     serve_pool(pool, shutdown).await
 }
 
@@ -851,6 +882,8 @@ async fn serve_listener(
     listener: TcpListener,
 ) -> Result<()> {
     let resolver = Arc::new(Resolver::new(pool.clone()));
+    let mut sweep = tokio::time::interval(doh::IDLE_LIMIT);
+    sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let limit = Arc::new(Semaphore::new(256));
     let mut clients = JoinSet::new();
     loop {
@@ -866,6 +899,9 @@ async fn serve_listener(
                 let pool = pool.clone(); let resolver = resolver.clone();
                 clients.spawn(async move { let _permit = permit; let _ = handle(client, pool, resolver).await; });
             },
+            _ = sweep.tick() => {
+                for client in &resolver.doh { client.expire(Instant::now()); }
+            }
             Some(_) = clients.join_next(), if !clients.is_empty() => {},
         }
     }

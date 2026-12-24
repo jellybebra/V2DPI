@@ -1,6 +1,7 @@
 //! Download signed GitHub release assets. Installation belongs to the native app.
 pub mod catalog;
 pub mod desktop;
+pub mod my_rules;
 pub mod proton;
 pub mod routes;
 
@@ -568,7 +569,11 @@ pub fn run_cli() -> Result<()> {
             catalog::export(Path::new(directory))?;
         }
         [cmd, routes] if cmd == "catalog-preview" => {
-            let routes = serde_json::from_str(routes.to_str().context("Некорректные параметры маршрутизации")?)?;
+            let routes = if routes == "-" {
+                serde_json::from_reader(io::stdin().lock().take(131072))?
+            } else {
+                serde_json::from_str(routes.to_str().context("Некорректные параметры маршрутизации")?)?
+            };
             let built = catalog::bundled().built_in("", Some(routes))?;
             println!("{}", serde_json::to_string(&built)?);
         }
@@ -580,7 +585,7 @@ pub fn run_cli() -> Result<()> {
                 catalog::local(directory)
             };
             let selection = selection.to_str().context("Некорректные параметры маршрутизации")?;
-            let routes = if selection.starts_with('{') { Some(serde_json::from_str(selection)?) } else { None };
+            let routes = if selection == "-" { Some(serde_json::from_reader(io::stdin().lock().take(131072))?) } else if selection.starts_with('{') { Some(serde_json::from_str(selection)?) } else { None };
             println!("{}", serde_json::to_string(&catalog.built_in(selection, routes)?)?);
         }
         [cmd, directory] if cmd == "catalog-check" => {

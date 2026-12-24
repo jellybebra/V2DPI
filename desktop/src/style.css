@@ -97,10 +97,19 @@
 .fine:empty { display: none; }
 .error { @apply my-2 text-sm text-destructive; }
 body:has([role=dialog]) .page > .error { display: none; }
-.connection-panel { @apply flex h-full min-w-0 flex-col bg-muted/20 p-6; }
+.connection-panel {
+  @apply grid h-full min-w-0 bg-muted/20 p-6;
+  grid-template-rows: minmax(0, 1fr) 14rem;
+}
+.connection-panel > [data-slot=field-group] { align-self: end; }
 .connection-panel[data-reordering] .power-area button:disabled,
 .connection-panel[data-reordering] [data-has-options]:disabled { opacity: 1; }
-.power-area { @apply grid flex-1 place-content-center justify-items-center; }
+.power-area {
+  @apply grid justify-items-center;
+  grid-template-rows: 1fr auto minmax(3.5rem, 1fr);
+}
+.power-button { grid-row: 2; }
+.power-status { grid-row: 3; @apply flex h-8 items-center self-start mt-4 text-center text-sm text-muted-foreground; }
 .loading { @apply grid h-dvh place-content-center gap-3; }
 @container (max-width: 35rem) {
   .toolbar > :not(:last-child) .tool-label { @apply sr-only; }
@@ -244,8 +253,8 @@ body:has([role=dialog]) .page > .error { display: none; }
 .connection-panel .with-proton { @apply gap-4; }
 .connection-panel .with-proton [data-slot=field] { @apply gap-2; }
 @media (max-height: 540px) {
-  .connection-panel:has(.with-proton) { @apply py-3; }
-  .connection-panel:has(.with-proton) .power-area button { @apply size-28 gap-2; }
+  .connection-panel { @apply py-3; }
+  .power-area .power-button { @apply size-28 gap-2; }
 }
 .route-options button { @apply h-7 cursor-pointer rounded-md px-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-60; }
 .route-options button[data-state=checked] { @apply bg-background text-foreground shadow-sm ring-1 ring-border; }
@@ -270,3 +279,24 @@ body:has([role=dialog]) .page > .error { display: none; }
 }
 
 .proton-list { max-height: clamp(7rem, calc(95vh - 21rem), 13.75rem); }
+
+.my-rules-row {
+  @apply mx-4 flex min-h-10 cursor-pointer items-center gap-2.5 border-b text-sm font-medium hover:text-primary disabled:cursor-default disabled:opacity-50;
+}
+.my-rules-row:focus-visible { @apply outline-ring outline-2 -outline-offset-2; }
+.my-rules-row svg { @apply size-4 text-muted-foreground; }
+.my-rules-dialog { @apply flex max-h-[90vh] flex-col overflow-y-auto; }
+@container (max-width: 29rem) {
+  .my-rules-row { @apply mx-3 gap-1.5; }
+}
+@media (max-height: 540px) {
+  .my-rules-dialog { @apply max-h-[95vh] gap-3 p-4; }
+}
+.my-rules-dialog > * { min-width: 0; }
+.my-rules-dialog .rule-route { @apply w-32; }
+.my-rules-dialog [role=status] { overflow-wrap: anywhere; }
+.site-rule { @apply grid items-center gap-2; grid-template-columns: minmax(0, 1fr) auto auto; }
+@media (max-width: 480px) {
+  .my-rules-dialog { @apply gap-3 p-4; }
+  .my-rules-dialog .rule-route { width: 7rem; }
+}

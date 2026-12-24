@@ -1,9 +1,10 @@
-import { Plus, Power } from "lucide-react"
+import { ChevronRight, Plus, Power } from "lucide-react"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./components/ui/select"
 import { ProtonPicker } from "./ProtonPicker"
 import type { Routes, ScreenProps } from "./types"
 
 import { Button } from "./components/ui/button"
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "./components/ui/dialog"
 import { Spinner } from "./components/ui/spinner"
 import { Field, FieldGroup, FieldLabel, FieldTitle } from "./components/ui/field"
 import { useId, useMemo } from "react"
@@ -37,6 +38,57 @@ function Picker({ title, placeholder, selected, disabled, choices, choose }: Pic
     </Field>
   )
 }
+function YouTubeIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="size-5">
+      <rect x="1" y="4.25" width="22" height="15.5" rx="4.5" fill="#ff0033" />
+      <path d="M10 8.5v7l6-3.5Z" fill="white" />
+    </svg>
+  )
+}
+
+function YouTubeExclusions({ state, act, locked, error, clearError }: Omit<ScreenProps, "preview"> & {
+  error: string
+  clearError: () => void
+}) {
+  const entries = Object.entries(state.youtubeExclusions ?? {})
+  if (!entries.length) return null
+  return (
+    <Dialog onOpenChange={clearError}>
+      <DialogTrigger asChild>
+        <Button variant="ghost" size="sm" className="gap-1.5 rounded-full text-muted-foreground"
+          aria-label={`Временные исключения YouTube, ${entries.length}`}>
+          <YouTubeIcon />
+          Исключения
+          <span className="min-w-5 rounded-full bg-muted px-1 text-xs leading-5 tabular-nums text-foreground">{entries.length}</span>
+          <ChevronRight className="size-3.5" />
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="gap-3 sm:max-w-[33rem]">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><YouTubeIcon />Временные исключения YouTube</DialogTitle>
+          <DialogDescription>Эти серверы дважды не ответили при запуске видео. После трёх пропусков каждый вернётся в работу автоматически.</DialogDescription>
+        </DialogHeader>
+        <ul className="max-h-[55vh] divide-y overflow-y-auto">
+          {entries.map(([host, remaining]) => (
+            <li key={host} className="flex items-center justify-between gap-3 py-3 last:pb-1">
+              <div className="min-w-0">
+                <div className="select-text break-all text-sm font-medium">{host}</div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  Ещё {remaining} {remaining === 1 ? "пропуск" : "пропуска"}
+                </div>
+              </div>
+              <Button variant="outline" size="sm" disabled={locked} aria-label={`Вернуть ${host}`}
+                onClick={() => act({ type: "restoreYoutube", host })}>Вернуть</Button>
+            </li>
+          ))}
+        </ul>
+        {error && <p role="alert" className="error">{error}</p>}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 export function Connection({ state: s, locked, act, reordering, preview, pending, addServer, protonRequest, closeProton, error, clearError }: ScreenProps & {
   protonRequest?: Routes
   closeProton: () => void
@@ -61,7 +113,7 @@ export function Connection({ state: s, locked, act, reordering, preview, pending
       <div className="power-area">
         <Button
           variant={s.enabled && !waitingForServer ? "default" : "outline"}
-          className="size-36 flex-col gap-3 rounded-full ring-[6px] ring-muted focus-visible:ring-ring/50"
+          className="power-button size-36 flex-col gap-3 rounded-full ring-[6px] ring-muted focus-visible:ring-ring/50"
           aria-pressed={s.enabled}
           disabled={s.recovering ? pending : locked}
           onClick={() => act({ type: "toggle" })}
@@ -69,8 +121,11 @@ export function Connection({ state: s, locked, act, reordering, preview, pending
           {s.busy || waitingForServer ? <Spinner className="size-9" /> : <Power className="size-9" strokeWidth={1.75} />}
           {label}
         </Button>
-        {s.recovering && <p role="status" className="mt-3 text-center text-sm">Восстановление сети…</p>}
-        {waitingForServer && <p role="status" className="mt-3 text-center text-sm">Ожидание сервера</p>}
+        <div className="power-status">
+          {s.recovering || waitingForServer
+            ? <p role="status">{s.recovering ? "Восстановление сети…" : "Ожидание сервера"}</p>
+            : s.enabled && <YouTubeExclusions state={s} act={act} locked={locked} error={error} clearError={clearError} />}
+        </div>
       </div>
       <FieldGroup className={routes?.wireguardVia ? "with-proton" : undefined}>
         {s.servers.length ? (

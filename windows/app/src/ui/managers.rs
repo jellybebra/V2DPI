@@ -696,7 +696,7 @@ impl Desktop {
                 });
             }
         });
-        let mut routes = self.model.built_in.routes;
+        let mut routes = self.model.built_in.routes.clone();
         let mut wireguard = None;
         ui.add_enabled_ui(
             !self.model.busy && self.model.settings.profile == self.model.built_in.entry.key(),

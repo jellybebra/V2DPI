@@ -36,6 +36,7 @@ pub struct Model {
     pub recovering: bool,
     pub checking: bool,
     pub priority_index: Option<usize>,
+    pub youtube_exclusions: std::collections::BTreeMap<String, u8>,
     pub pending_server: Option<usize>,
     pub notice: Option<String>,
     connection: Option<Connection>,
@@ -110,6 +111,7 @@ impl Model {
             recovering: false,
             checking: false,
             priority_index: None,
+            youtube_exclusions: Default::default(),
             pending_server: None,
             notice: autostart.as_ref().err().cloned(),
             connection: None,
@@ -332,6 +334,17 @@ impl Model {
         !self.exiting && (!self.busy || self.recovering)
     }
 
+    pub fn restore_youtube(&mut self, host: String) -> Result<(), String> {
+        if self.youtube_exclusions.contains_key(&host) {
+            self.connection
+                .as_ref()
+                .ok_or("Подключение завершено")?
+                .restore_youtube(host.clone())?;
+            self.youtube_exclusions.remove(&host);
+        }
+        Ok(())
+    }
+
     pub fn toggle(&mut self) {
         if !self.can_toggle() {
             return;
@@ -470,7 +483,7 @@ impl Model {
                         CatalogReply::Checked(available) => self.pending_catalog = available,
                         CatalogReply::Applied(catalog) => {
                             self.built_in = match catalog
-                                .built_in(&self.built_in.entry.key(), self.settings.routes)
+                                .built_in(&self.built_in.entry.key(), self.settings.routes.clone())
                             {
                                 Ok(built) => built,
                                 Err(e) => {
@@ -504,8 +517,12 @@ impl Model {
                 }
             };
             match event {
+                Update::Youtube(exclusions) if !self.stopping => {
+                    self.youtube_exclusions = exclusions
+                }
                 Update::Priority(index) if !self.stopping => self.priority_index = index,
                 Update::Recovering if !self.stopping => {
+                    self.youtube_exclusions.clear();
                     self.recovering = true;
                     self.enabled = false;
                     self.busy = true;
@@ -532,6 +549,7 @@ impl Model {
                     self.busy = self.recovering;
                     self.pending_server = None;
                     if result.is_ok() {
+                        self.youtube_exclusions.clear();
                         self.priority_index = None;
                     }
                     let candidate = self.candidate.take();
@@ -550,6 +568,7 @@ impl Model {
                     }
                 }
                 Update::Ended(result) => {
+                    self.youtube_exclusions.clear();
                     let stopping = self.stopping;
                     self.connection = None;
                     self.priority_index = None;
@@ -783,7 +802,7 @@ impl Model {
                 .as_ref()
                 .ok_or("Выберите файл .conf из Proton VPN")?;
         } else if next.wireguard != self.settings.wireguard
-            && self.settings.routes == Some(built.routes)
+            && self.settings.routes.as_ref() == Some(&built.routes)
             && self.settings.profile == built.entry.key()
         {
             return self.persist(next);

@@ -6,20 +6,27 @@ import tailwindcss from "@tailwindcss/vite"
 
 // Use the very same catalog composer in the browser preview as in the app.
 function profilePreview({ middlewares }: { middlewares: Connect.Server }) {
-  middlewares.use("/__preview/profile", (req, res) => {
-    const routes = new URL(req.url ?? "/", "http://localhost").searchParams.get("routes")
-    if (!routes || routes.length > 512 || !routes.startsWith("{") || routes.includes("\0")) {
+  middlewares.use("/__preview/profile", async (req, res) => {
+    if (req.method !== "POST" || req.headers["content-type"] !== "application/json") {
       res.writeHead(400).end("Некорректные параметры маршрутизации")
       return
     }
-    execFile(
+    let body = ""
+    req.setEncoding("utf8")
+    for await (const chunk of req) {
+      body += chunk
+      if (body.length > 128 * 1024) return res.writeHead(413).end()
+    }
+    const child = execFile(
       "cargo",
-      ["run", "--quiet", "--locked", "-p", "v2dpi-update", "--", "catalog-preview", routes],
+      ["run", "--quiet", "--locked", "-p", "v2dpi-update", "--", "catalog-preview", "-"],
+      { maxBuffer: 2 * 1024 * 1024 },
       (error, stdout, stderr) => {
-        if (error) res.writeHead(500).end(stderr || error.message)
+        if (error) res.writeHead(400).end(stderr || error.message)
         else res.writeHead(200, { "Content-Type": "application/json" }).end(stdout)
       }
     )
+    child.stdin?.on("error", () => {}).end(body)
   })
 }
 

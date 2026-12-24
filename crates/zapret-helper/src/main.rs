@@ -18,14 +18,14 @@ use std::{
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     net::{Ipv4Addr, TcpListener, TcpStream, UdpSocket},
     os::{
-        fd::AsRawFd,
+        fd::{AsFd, AsRawFd, OwnedFd},
         unix::{
             fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
             net::{UnixListener, UnixStream},
         },
     },
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
+    process::{Child, ChildStdout, Command, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
@@ -87,6 +87,7 @@ extern "C" fn stop_signal(_: libc::c_int) {
 struct Request {
     wireguard: Option<String>,
     command: String,
+    host: Option<String>,
     node: Option<serde_json::Value>,
     port: Option<u16>,
     selection: Option<Selection>,
@@ -116,6 +117,12 @@ struct Response {
     )]
     priority_index: Option<usize>,
     #[serde(
+        default,
+        rename = "youtubeExclusions",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    youtube_exclusions: BTreeMap<String, u8>,
+    #[serde(
         rename = "networkKey",
         default,
         skip_serializing_if = "Option::is_none"
@@ -143,6 +150,7 @@ impl Response {
             priority_port: None,
             probe: None,
             priority_index: None,
+            youtube_exclusions: BTreeMap::new(),
             network_key: None,
             network_interface: None,
             policy: None,
@@ -919,7 +927,18 @@ fn lifetime_alive(raw_fd: i32) -> bool {
         return true;
     }
     let mut byte = [0u8];
-    unsafe { libc::read(raw_fd, byte.as_mut_ptr().cast(), 1) > 0 }
+    // The broker reads commands on this same private socket after startup.
+    // Peeking must never steal a byte, even if the broker just consumed it.
+    let read = unsafe {
+        libc::recv(
+            raw_fd,
+            byte.as_mut_ptr().cast(),
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    read > 0
+        || (read < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock)
 }
 fn parent_alive() -> bool {
     lifetime_alive(0)
@@ -1101,6 +1120,9 @@ fn worker(
         .is_some_and(|p| p.youtube_startup_retry)
     {
         command.arg("--youtube-startup-retry");
+        if capture {
+            command.arg("--cache-control").stdin(Stdio::inherit());
+        }
     }
     runtime.broker = Some(command.spawn()?);
     let mut ready = false;
@@ -1164,7 +1186,7 @@ struct WorkerProcess {
     probe: Option<ProbeTransport>,
     priority_port: Option<u16>,
     child: Child,
-    lifetime: Option<ChildStdin>,
+    lifetime: Option<UnixStream>,
     output: BufReader<ChildStdout>,
 }
 impl WorkerProcess {
@@ -1175,6 +1197,7 @@ impl WorkerProcess {
         wireguard: Option<&str>,
         network_key: Option<&str>,
     ) -> Result<Self> {
+        let (mut lifetime, worker) = UnixStream::pair()?;
         let mut child = Command::new(Path::new(INSTALL).join("zapret-helper"))
             .args([
                 "--worker",
@@ -1186,11 +1209,10 @@ impl WorkerProcess {
                 &selection.ipset,
             ])
             .env_clear()
-            .stdin(Stdio::piped())
+            .stdin(Stdio::from(OwnedFd::from(worker)))
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let mut lifetime = child.stdin.take().context("Worker stdin")?;
         serde_json::to_writer(
             &mut lifetime,
             &serde_json::json!({"node":node,"wireguard":wireguard,"selection":selection,"network_key":network_key}),
@@ -1237,6 +1259,25 @@ impl WorkerProcess {
             );
         }
     }
+    fn caches(&self, restore: Option<&str>) -> Result<BTreeMap<String, u8>> {
+        let mut stream = self.lifetime.as_ref().context("Broker stopped")?;
+        let timeout = Some(Duration::from_millis(150));
+        stream.set_write_timeout(timeout)?;
+        stream.set_read_timeout(timeout)?;
+        let name = restore.unwrap_or_default();
+        ensure!(
+            name.len() <= 64
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-')),
+            "Invalid cache name"
+        );
+        stream.write_all(format!("{name}\n").as_bytes())?;
+        let mut line = String::new();
+        BufReader::new(stream.take(4096)).read_line(&mut line)?;
+        Ok(serde_json::from_str(&line)?)
+    }
+
     fn stopped_error(&mut self) -> Option<String> {
         self.child.try_wait().ok().flatten()?;
         let mut rest = String::new();
@@ -1375,8 +1416,33 @@ impl Controller {
                 Err(error) => self.reject(error),
             };
         }
-        if req.command == "status" {
-            return self.status.clone();
+        if req.command == "status" || req.command == "restoreYoutube" {
+            let mut status = self.status.clone();
+            let restore = req.command == "restoreYoutube";
+            if restore
+                && (self.owner != Some(session) || req.host.as_deref().is_none_or(str::is_empty))
+            {
+                return self.reject("Не удалось вернуть сервер YouTube");
+            }
+            if self.owner == Some(session)
+                && self
+                    .status
+                    .selection
+                    .custom
+                    .as_ref()
+                    .is_some_and(|p| p.youtube_startup_retry)
+            {
+                if let Some(worker) = &self.worker {
+                    match worker.caches(if restore { req.host.as_deref() } else { None }) {
+                        Ok(caches) => status.youtube_exclusions = caches,
+                        Err(_) if restore => {
+                            return self.reject("Не удалось вернуть сервер YouTube")
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+            return status;
         }
         if self.owner.is_some_and(|owner| owner != session) {
             return self.reject("Proxy is controlled by another app connection");
@@ -1580,11 +1646,31 @@ fn serve() -> Result<()> {
     Ok(())
 }
 
+// This socket is inherited from the controller. No new listener, state files
+// or network access are needed for the connection panel.
+fn cache_control(stream: UnixStream, retries: zapret_core::YouTubeRetries) -> Result<()> {
+    let mut reader = BufReader::new(stream);
+    loop {
+        let mut line = String::new();
+        if reader.by_ref().take(66).read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        let host = line.strip_suffix('\n').context("Invalid cache command")?;
+        if !host.is_empty() {
+            retries.restore(host);
+        }
+        let mut data = serde_json::to_vec(&retries.exclusions())?;
+        data.push(b'\n');
+        reader.get_mut().write_all(&data)?;
+    }
+}
+
 fn broker(
     interface: String,
     source: Ipv4Addr,
     port: u16,
     youtube_startup_retry: bool,
+    cache_commands: bool,
 ) -> Result<()> {
     root_required()?;
     valid_port(port)?;
@@ -1619,7 +1705,15 @@ fn broker(
             tokio::select! { _ = term.recv() => {}, _ = interrupt.recv() => {} }
             let _ = shutdown.send(true);
         });
-        zapret_core::serve(
+        let retries = zapret_core::YouTubeRetries::default();
+        if cache_commands && youtube_startup_retry {
+            let socket = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+            let shared = retries.clone();
+            thread::spawn(move || {
+                let _ = cache_control(socket, shared);
+            });
+        }
+        zapret_core::serve_with_retries(
             zapret_core::Config {
                 youtube_startup_retry,
                 interface,
@@ -1629,6 +1723,7 @@ fn broker(
                 port_end: PORT_LAST,
             },
             rx,
+            retries,
         )
         .await
     })
@@ -1712,7 +1807,7 @@ fn main_inner() -> Result<()> {
             input.selection.validate()?;
             worker(port, input.selection, input.node, true, input.network_key, input.wireguard.as_deref())?
         },
-        Some("--broker") => broker(value(&args, "--interface")?.context("Missing interface")?, value(&args, "--source-ip")?.context("Missing source IP")?.parse()?, port, args.iter().any(|a| a == "--youtube-startup-retry"))?,
+        Some("--broker") => broker(value(&args, "--interface")?.context("Missing interface")?, value(&args, "--source-ip")?.context("Missing source IP")?.parse()?, port, args.iter().any(|a| a == "--youtube-startup-retry"), args.iter().any(|a| a == "--cache-control"))?,
         Some("--check") => {
             let resources = value(&args, "--resources")?.map(PathBuf::from).unwrap_or(bundled_resources()?);
             let net = preflight(port, &resources, false, &selection)?;
@@ -1919,6 +2014,36 @@ mod tests {
         fs::remove_file(d.path().join("utunws")).unwrap();
         std::os::unix::fs::symlink(d.path().join(FILES[1]), d.path().join("utunws")).unwrap();
         assert!(resources(d.path(), false).is_err());
+    }
+    #[test]
+    fn broker_commands_do_not_get_consumed_by_the_worker() {
+        let (mut controller, worker) = UnixStream::pair().unwrap();
+        controller
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        controller
+            .write_all(b"rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com\n\n")
+            .unwrap();
+        assert!(lifetime_alive(worker.as_raw_fd()));
+        let mut first = [0u8; 1];
+        assert_eq!(
+            unsafe {
+                libc::recv(
+                    worker.as_raw_fd(),
+                    first.as_mut_ptr().cast(),
+                    1,
+                    libc::MSG_PEEK,
+                )
+            },
+            1
+        );
+        assert_eq!(first[0], b'r');
+        let handle = thread::spawn(move || cache_control(worker, Default::default()));
+        let mut reply = [0; 6];
+        controller.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"{}\n{}\n");
+        drop(controller);
+        handle.join().unwrap().unwrap();
     }
     #[test]
     fn lifetime_pipe_detects_parent_death_without_a_process_lookup() {
