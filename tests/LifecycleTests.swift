@@ -972,6 +972,80 @@ struct LifecycleTests {
         return UInt16(bigEndian: address.sin_port)
     }
 
+    static func checkSleepRecovery() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("settings.json")
+        let port = freePort()
+        let config = ProfileConfiguration(key: "test", name: "Test", fastRetry: false,
+            selection: StrategySelection(), policy: PolicySnapshot(strategy: "general-exp", entries: []))
+        try JSONEncoder().encode(ProxySettings(port: port, selectedProfileID: config.key,
+            configurations: [config], lastEnabled: true)).write(to: url)
+        func savedEnabled() throws -> Bool {
+            try JSONDecoder().decode(ProxySettings.self, from: Data(contentsOf: url)).lastEnabled
+        }
+        var running = false, networkReady = true, rejectStart = false
+        let fake = try FakeHelper { command, _, fd in
+            if command == "stop" { running = false }
+            if command == "start" { running = !rejectStart }
+            let failed = (command == "start" && rejectStart) || (command == "network" && !networkReady)
+            FakeHelper.send(fd, running: running, ok: !failed, port: Int(port),
+                policy: command == "policy" ? ["strategy": "general-exp", "entries": []] : nil)
+            return true
+        }
+        let service = ProxyService(settingsURL: url, profile: { Data("{}".utf8) }, checkTunnel: {},
+            clientFactory: { try HelperClient(path: fake.path, expectedUID: getuid()) })
+        let initial = await service.resume()
+        precondition(initial.running)
+
+        // DarkWake can run the monitor without an NSWorkspace wake notification.
+        running = false
+        rejectStart = true
+        let failed = await service.refresh()
+        let saved = try savedEnabled()
+        precondition(!failed.running && failed.error != nil && failed.enabled && saved,
+                     "A failed background reconnect disabled recovery before lid open")
+        let count = fake.commands.count
+        _ = await service.refresh()
+        precondition(!fake.commands.dropFirst(count).contains("start"), "Failed retries need a delay")
+
+        networkReady = false
+        let waiting = await service.networkDidWake()
+        precondition(waiting?.enabled == true && !fake.commands.dropFirst(count).contains("start"))
+        networkReady = true
+        let raced = await service.refresh()
+        let afterWake = try savedEnabled()
+        precondition(raced.enabled && !raced.running && afterWake && fake.commands.last == "start",
+                     "The network can disappear between the readiness check and start")
+        rejectStart = false
+        let restored = await service.networkDidWake()
+        precondition(restored?.running == true && restored?.error == nil)
+
+        running = false
+        networkReady = false
+        let beforeLoss = fake.commands.count
+        let offline = await service.refresh()
+        precondition(offline.enabled && !offline.running && !fake.commands.dropFirst(beforeLoss).contains("start"))
+        networkReady = true
+        let online = await service.refresh()
+        precondition(online.running && online.error == nil, "Network return must work without another wake")
+        networkReady = false
+        _ = await service.networkDidWake()
+        _ = await service.setEnabled(false)
+        networkReady = true
+        let disabled = await service.refresh()
+        let manualOff = try savedEnabled()
+        precondition(!disabled.running && !disabled.enabled && !manualOff)
+        rejectStart = true
+        let manual = await service.setEnabled(true)
+        let afterManual = try savedEnabled()
+        precondition(!manual.running && !manual.enabled && !afterManual)
+        await service.shutdown()
+        fake.finish()
+        print("PASS: dark wake, lost route, failed recovery, network return and manual disable")
+    }
+
     @MainActor
     static func checkConnectionControlAfterFailedResume() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1225,6 +1299,7 @@ struct LifecycleTests {
         checkReportPrivacy()
         try await checkUpdateRequiresClick()
         try await checkConnectionControlAfterFailedResume()
+        try await checkSleepRecovery()
         try checkEditableConfiguration()
         try checkLegacyCaptureSnapshot()
         try await checkCompleteConfigurationSwitching()

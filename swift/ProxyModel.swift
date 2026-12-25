@@ -273,7 +273,8 @@ actor ProxyService {
         }
     }
 
-    private func start(allowInstall: Bool, upgradeOutdated: Bool = false, nodeOverride: Data? = nil) throws {
+    private func start(allowInstall: Bool, upgradeOutdated: Bool = false, nodeOverride: Data? = nil,
+                       automatic: Bool = false) throws {
         if running { return }
         try connect(allowInstall: allowInstall, upgradeOutdated: upgradeOutdated)
         let configuration = selectedConfiguration
@@ -310,12 +311,15 @@ actor ProxyService {
         running = reply.running
         logger.notice("Proxy start replied: ok=\(reply.ok), running=\(reply.running)")
         guard reply.ok, reply.running, reply.port == port else {
-            // A failed network activation must not be retried by the periodic status poll.
-            settings.lastEnabled = false
-            recoveryPending = false
-            try save()
+            // A transient failure during recovery is not a request to disconnect.
+            if !automatic {
+                settings.lastEnabled = false
+                recoveryPending = false
+                try save()
+            }
             throw ProxyError(reply.error ?? "Не удалось запустить маршрутизацию")
         }
+        reconnectAfter = .distantPast
     }
 
     private func stop() throws {
@@ -477,7 +481,7 @@ actor ProxyService {
         }
         if settings.lastEnabled {
             // Older releases also preserve lastEnabled, but pass no relaunch flag.
-            do { try start(allowInstall: false, upgradeOutdated: true) }
+            do { try start(allowInstall: false, upgradeOutdated: true, automatic: true) }
             catch { self.error = error.localizedDescription }
         }
         return state()
@@ -798,33 +802,7 @@ actor ProxyService {
     }
 
     func refresh() -> ProxyState {
-        if recoveryPending && settings.lastEnabled {
-            // Wi-Fi can lag behind didWake. A failed start clears lastEnabled,
-            // so wait for a usable physical route before touching the session.
-            do {
-                try connect(allowInstall: false)
-                let network = try client!.request("network", timeout: 3)
-                guard network.ok else {
-                    error = network.error ?? "Ожидание сети после сна"
-                    return state()
-                }
-            } catch {
-                client = nil
-                running = false
-                self.error = error.localizedDescription
-                return state()
-            }
-            recoveryPending = false
-            logger.notice("Restarting local proxy after wake")
-            do { try stop() }
-            catch {
-                self.error = error.localizedDescription
-                reconnectAfter = Date().addingTimeInterval(10)
-                return state()
-            }
-            reconnectAfter = .distantPast
-        }
-        if let client {
+        if !recoveryPending, let client {
             do {
                 let reply = try client.request("status")
                 if running && !reply.running {
@@ -841,10 +819,37 @@ actor ProxyService {
                 logger.error("Helper status failed: \(error.localizedDescription, privacy: .public)")
             }
         }
-        if !running && settings.lastEnabled && Date() >= reconnectAfter {
+        guard settings.lastEnabled, recoveryPending || (!running && Date() >= reconnectAfter) else {
+            return state()
+        }
+
+        // DarkWake may run this poll before macOS posts didWake. Both paths
+        // must wait for a physical route, which can still disappear during start.
+        do {
+            try connect(allowInstall: false)
+            let network = try client!.request("network", timeout: 3)
+            running = network.running
+            guard network.ok else {
+                error = network.error ?? "Ожидание сети"
+                return state()
+            }
+        } catch {
+            client = nil
+            running = false
+            self.error = error.localizedDescription
+            return state()
+        }
+        do {
+            if recoveryPending {
+                recoveryPending = false
+                logger.notice("Restarting local proxy after wake")
+                try stop()
+            }
+            try start(allowInstall: false, automatic: true)
+            error = nil
+        } catch {
             reconnectAfter = Date().addingTimeInterval(10)
-            do { try start(allowInstall: false); error = nil }
-            catch { self.error = error.localizedDescription }
+            self.error = error.localizedDescription
         }
         return state()
     }
