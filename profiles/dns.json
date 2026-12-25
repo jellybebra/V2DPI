@@ -77,6 +77,11 @@
     ],
     "rcode": "NOERROR"
   },
+  "metaDirect": {
+    "action": "route",
+    "domain": ["static.cdninstagram.com"],
+    "server": "direct-doh"
+  },
   "meta": {
     "action": "route",
     "client_subnet": "8.8.8.0/24",

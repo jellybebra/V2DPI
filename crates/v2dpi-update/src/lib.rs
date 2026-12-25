@@ -563,7 +563,7 @@ pub fn run_cli() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
         [cmd] if cmd == "catalog-bundled" => {
-            println!("{}", serde_json::to_string(&catalog::bundled())?);
+            println!("{}", serde_json::to_string(&catalog::published())?);
         }
         [cmd, directory] if cmd == "catalog-export" => {
             catalog::export(Path::new(directory))?;

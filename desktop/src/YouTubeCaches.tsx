@@ -24,7 +24,8 @@ const skips = (n: number) => n === 1 ? "1 пропуск" : `${n} пропуск
 function EventRow({ event: e }: { event: YouTubeEvent }) {
   const labels = {
     retry: [TimerReset, "Повторная попытка", "Нет ответа 1,2 с. Соединение закрыто для повтора."],
-    exclude: [Clock3, "Временное исключение", "После двух зависаний V2DPI пропустит до трёх подключений."],
+    exclude: [Clock3, "Временное исключение", "Два зависания за две минуты. До трёх пропусков за минуту."],
+    expire: [Clock3, e.remaining ? "Исключение снято" : "Счётчик обнулён", e.remaining ? "Прошла минута. Сервер снова участвует в подключениях." : "За две минуты сбой не повторился."],
     statsReset: [RotateCcw, "Статистика сброшена", "Замеры текущего подключения удалены вручную. Исключения сохранены."],
     forget: [History, "Удалены старые замеры", "Достигнут лимит в 32 сервера."],
     skip: [SkipForward, "Запрос пропущен", e.remaining ? "Ещё " + skips(e.remaining) : "Лимит исчерпан. Исключение снято."],
@@ -112,14 +113,14 @@ export function YouTubeCaches({ state, preview, act, locked, error, clearError }
         </TabsList>
         <TabsContent value="active" className="max-h-[50vh] overflow-y-auto">
           {active.length ? <>
-            <p className="py-2 text-xs leading-5 text-muted-foreground">После двух зависаний V2DPI пропускает до трёх подключений к этому серверу.</p>
+            <p className="py-2 text-xs leading-5 text-muted-foreground">V2DPI вернёт сервер через минуту или после трёх пропусков.</p>
             <ul className="divide-y">
               {active.map(([host, remaining]) =>
                 <li key={host} className="flex items-center justify-between gap-3 py-3">
                   <div className="min-w-0">
                     <div className="select-text break-all font-medium">{host}</div>
                     <div className="mt-1 text-xs tabular-nums text-muted-foreground">
-                      Ещё {skips(remaining)}{status?.recorded[host] ? " · с " + formatTime.format(status.recorded[host]) : ""}
+                      Ещё {skips(remaining)}{status?.recorded[host] ? " · до " + formatTime.format(status.recorded[host] + 60_000) : ""}
                     </div>
                   </div>
                   <Button variant="outline" size="sm" disabled={locked} aria-label={`Вернуть ${host}`}
@@ -129,12 +130,12 @@ export function YouTubeCaches({ state, preview, act, locked, error, clearError }
           </> : !pending.length && <p className="py-8 text-center text-muted-foreground">Временных исключений нет</p>}
           {pending.length > 0 && <>
             <h3 className="pt-3 font-medium">Один сбой · без исключения</h3>
-            <p className="mt-1 text-xs text-muted-foreground">Повторный сбой через 8 секунд или позже приведёт к исключению.</p>
+            <p className="mt-1 text-xs text-muted-foreground">Два сбоя за две минуты с интервалом от 8 секунд приведут к исключению.</p>
             <ul className="divide-y">
               {pending.map(([host, at]) => <li key={host} className="flex items-center justify-between gap-3 py-3">
                 <div className="min-w-0">
                   <div className="select-text break-all font-medium">{host}</div>
-                  <div className="mt-1 text-xs tabular-nums text-muted-foreground">Сбой в {formatTime.format(at)}</div>
+                  <div className="mt-1 text-xs tabular-nums text-muted-foreground">Сбой в {formatTime.format(at)} · действует до {formatTime.format(at + 120_000)}</div>
                 </div>
                 <Button variant="outline" size="sm" disabled={locked} aria-label={`Сбросить счётчик ${host}`}
                   onClick={() => act({ type: "restoreYoutube", host })}>Сбросить</Button>

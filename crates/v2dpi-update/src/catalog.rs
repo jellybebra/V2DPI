@@ -51,6 +51,59 @@ pub fn bundled() -> Catalog {
     }
 }
 
+// Clients through 0.1.61 cannot remove a direct DNS exception when the
+// user explicitly selects a tunnel for Meta. Keep it outside the legacy
+// documents on the wire. The whole structure is covered by the signature.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Published {
+    #[serde(flatten)]
+    catalog: Catalog,
+    #[serde(default, rename = "metaDirect")]
+    meta_direct: std::collections::BTreeMap<String, Value>,
+}
+
+pub(crate) fn published() -> Published {
+    let mut catalog = bundled();
+    let mut meta_direct = std::collections::BTreeMap::new();
+    for entry in &mut catalog.profiles {
+        let rules = entry.document["dns"]["rules"]
+            .as_array_mut()
+            .expect("bundled DNS rules");
+        if let Some(i) = rules.iter().position(|r| {
+            r["server"] == "direct-doh"
+                && r["domain"] == serde_json::json!(["static.cdninstagram.com"])
+        }) {
+            meta_direct.insert(entry.id.clone(), rules.remove(i));
+        }
+    }
+    Published {
+        catalog,
+        meta_direct,
+    }
+}
+
+impl Published {
+    fn into_catalog(mut self) -> Result<Catalog> {
+        for entry in &mut self.catalog.profiles {
+            if let Some(rule) = self.meta_direct.remove(&entry.id) {
+                let rules = entry.document["dns"]["rules"]
+                    .as_array_mut()
+                    .context("Нет правил DNS")?;
+                let before = rules
+                    .iter()
+                    .position(|r| r["server"] == "meta-vless")
+                    .context("Нет правила DNS для Meta")?;
+                rules.insert(before, rule);
+            }
+        }
+        ensure!(
+            self.meta_direct.is_empty(),
+            "Неизвестный профиль для DNS Meta"
+        );
+        Ok(self.catalog)
+    }
+}
+
 /// Write the same standalone profiles shipped with the Windows installer.
 /// A fresh directory keeps an existing user's exports intact.
 pub(crate) fn export(directory: &Path) -> Result<()> {
@@ -77,7 +130,7 @@ fn verified(bytes: &[u8], key: &str) -> Result<Catalog> {
         envelope.signature.as_bytes(),
         key,
     )?;
-    let catalog: Catalog = serde_json::from_str(&envelope.payload)?;
+    let catalog = serde_json::from_str::<Published>(&envelope.payload)?.into_catalog()?;
     ensure!(
         catalog.revision > 0 && (1..=16).contains(&catalog.profiles.len()),
         "Некорректный каталог"
@@ -181,6 +234,26 @@ mod tests {
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
     #[test]
+    fn published_v3_keeps_legacy_dns_and_round_trips_new_templates() {
+        let wire = serde_json::to_string(&published()).unwrap();
+        // Catalog is the exact decoder used by 0.1.61.
+        let legacy: Catalog = serde_json::from_str(&wire).unwrap();
+        assert!(!serde_json::to_string(&legacy)
+            .unwrap()
+            .contains("static.cdninstagram.com"));
+        let decode = |payload: &str| {
+            serde_json::from_str::<Published>(payload)
+                .unwrap()
+                .into_catalog()
+                .unwrap()
+        };
+        let as_json = |c: &Catalog| serde_json::to_value(c).unwrap();
+        assert_eq!(as_json(&decode(&wire)), as_json(&bundled()));
+        let older = serde_json::to_string(&legacy).unwrap();
+        assert_eq!(as_json(&decode(&older)), as_json(&legacy));
+    }
+
+    #[test]
     fn portable_exports_match_the_catalog_and_never_overwrite_an_existing_directory() {
         let temp = tempfile::tempdir().unwrap();
         let directory = temp.path().join("profiles");
@@ -206,8 +279,8 @@ mod tests {
         let pair = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
         let key = STANDARD.encode(pair.public_key().as_ref());
         let release = |revision| {
-            let mut catalog = bundled();
-            catalog.revision = revision;
+            let mut catalog = published();
+            catalog.catalog.revision = revision;
             let payload = serde_json::to_string(&catalog).unwrap();
             serde_json::json!({"signature": STANDARD.encode(pair.sign(payload.as_bytes()).as_ref()), "payload": payload}).to_string()
         };

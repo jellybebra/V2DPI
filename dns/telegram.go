@@ -11,10 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/netip"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"golang.org/x/net/proxy"
@@ -92,34 +94,202 @@ func telegramHost(init []byte) string {
 	return fmt.Sprintf("kws%d%s.web.telegram.org", dc, suffix)
 }
 
+// A losing upgrade must be discarded without a WebSocket/TLS close handshake.
+type telegramSocket struct {
+	*websocket.Conn
+	raw net.Conn
+}
+
 func dialTelegramWS(ctx context.Context, d *net.Dialer, host string) (net.Conn, error) {
 	// Telegram's WebSocket ingress for DC2/DC4. TLS authenticates the specific DC.
 	raw, err := d.DialContext(ctx, "tcp4", "149.154.167.220:443")
 	if err != nil {
 		return nil, err
 	}
+	return upgradeTelegramWS(ctx, raw, host)
+}
+
+func upgradeTelegramWS(ctx context.Context, raw net.Conn, host string) (net.Conn, error) {
+	// DialContext no longer owns the socket during the TLS and WS handshakes.
+	stop := context.AfterFunc(ctx, func() { raw.Close() })
 	deadline, _ := ctx.Deadline()
 	raw.SetDeadline(deadline)
 	secure := tls.Client(raw, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
 	cfg, err := websocket.NewConfig("wss://"+host+"/apiws", "https://web.telegram.org")
 	if err != nil {
+		stop()
 		raw.Close()
 		return nil, err
 	}
 	cfg.Protocol = []string{"binary"}
 	ws, err := websocket.NewClient(cfg, secure)
+	if !stop() {
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		raw.Close()
 		return nil, err
 	}
 	ws.PayloadType = websocket.BinaryFrame
 	raw.SetDeadline(time.Time{})
-	return ws, nil
+	return &telegramSocket{ws, raw}, nil
 }
 
 type telegramDial func(context.Context, string) (net.Conn, error)
 
-func telegramRelay(c net.Conn, wsDial, fallback telegramDial) {
+// Owned by one listener, with at most four keys (DC2/DC4, chat/media).
+type telegramSession struct {
+	ws, fallback telegramDial
+	logger       *log.Logger
+	mu           sync.Mutex
+	stalls       map[string]telegramStall
+}
+
+type telegramStall struct {
+	until    time.Time
+	parallel bool
+}
+
+func (s *telegramSession) parallel(host string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.stalls[host]
+	return st.parallel && time.Now().Before(st.until)
+}
+
+func (s *telegramSession) websocket(ctx context.Context, host string) net.Conn {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	conn, err := s.ws(ctx, host)
+	if s.fallback == nil || ctx.Err() == context.Canceled {
+		// Losing the race is not evidence that the route is down.
+		return conn
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var timeout net.Error
+	timedOut := ctx.Err() == context.DeadlineExceeded || errors.As(err, &timeout) && timeout.Timeout()
+	if err == nil || !timedOut {
+		delete(s.stalls, host)
+		return conn
+	}
+	if s.stalls == nil {
+		s.stalls = make(map[string]telegramStall)
+	}
+	// Two timeouts in a minute enable a single minute of early fallback.
+	// More failures don't extend the window indefinitely.
+	now := time.Now()
+	prev := s.stalls[host]
+	recent := now.Before(prev.until)
+	if !recent || !prev.parallel {
+		s.stalls[host] = telegramStall{until: now.Add(time.Minute), parallel: recent}
+	}
+	return nil
+}
+
+func (s *telegramSession) backup(ctx context.Context, dest string) net.Conn {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	conn, err := s.fallback(ctx, dest)
+	if err != nil {
+		return nil
+	}
+	return conn
+}
+
+// The private engine log gets only fixed labels and elapsed time. Neither
+// endpoint addresses nor dial errors (which may include addresses) are safe.
+func (s *telegramSession) logFallback(host string, start, backupAt time.Time, early bool, conn net.Conn, viaBackup bool) {
+	if s.logger == nil {
+		return
+	}
+	dc, media := 0, false
+	switch host {
+	case "kws2.web.telegram.org":
+		dc = 2
+	case "kws4.web.telegram.org":
+		dc = 4
+	case "kws2-1.web.telegram.org":
+		dc, media = 2, true
+	case "kws4-1.web.telegram.org":
+		dc, media = 4, true
+	default:
+		return
+	}
+	winner := "ws"
+	if conn == nil {
+		winner = "none"
+	} else if viaBackup {
+		winner = "fallback"
+	}
+	s.logger.Printf("dc=%d media=%t early=%t wait_ms=%d total_ms=%d winner=%s", dc, media, early, backupAt.Sub(start).Milliseconds(), time.Since(start).Milliseconds(), winner)
+}
+
+func (s *telegramSession) connect(host, dest string) net.Conn {
+	ctx := context.Background()
+	if s.fallback == nil {
+		if host == "" {
+			return nil
+		}
+		return s.websocket(ctx, host)
+	}
+	if host == "" {
+		return s.backup(ctx, dest)
+	}
+	start := time.Now()
+	serial := func() net.Conn {
+		backupAt := time.Now()
+		conn := s.backup(ctx, dest)
+		s.logFallback(host, start, backupAt, false, conn, true)
+		return conn
+	}
+	if !s.parallel(host) {
+		if conn := s.websocket(ctx, host); conn != nil {
+			return conn
+		}
+		return serial()
+	}
+
+	// Only the handshakes overlap. Join both dials before giving the relay
+	// the one connection allowed to receive the client's initial bytes.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		conn   net.Conn
+		backup bool
+	}
+	ready := make(chan result, 2)
+	go func() { ready <- result{conn: s.websocket(ctx, host)} }()
+	grace := time.NewTimer(time.Second)
+	defer grace.Stop()
+	select {
+	case ws := <-ready:
+		if ws.conn != nil {
+			return ws.conn
+		}
+		return serial()
+	case <-grace.C:
+	}
+	backupAt := time.Now()
+	go func() { ready <- result{conn: s.backup(ctx, dest), backup: true} }()
+	winner := <-ready
+	if winner.conn == nil {
+		winner = <-ready
+	} else {
+		cancel()
+		if loser := (<-ready).conn; loser != nil {
+			if ws, ok := loser.(*telegramSocket); ok {
+				ws.raw.Close()
+			} else {
+				loser.Close()
+			}
+		}
+	}
+	s.logFallback(host, start, backupAt, true, winner.conn, winner.backup)
+	return winner.conn
+}
+
+func (s *telegramSession) relay(c net.Conn) {
 	c.SetDeadline(time.Now().Add(5 * time.Second))
 	dest, err := telegramDestination(c)
 	if err != nil {
@@ -134,19 +304,9 @@ func telegramRelay(c net.Conn, wsDial, fallback telegramDial) {
 		}
 	}
 	c.SetDeadline(time.Time{})
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	var up net.Conn
-	if host := telegramHost(init[:n]); host != "" {
-		up, err = wsDial(ctx, host)
-	}
-	cancel()
+	up := s.connect(telegramHost(init[:n]), dest.String())
 	if up == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		up, err = fallback(ctx, dest.String())
-		cancel()
-		if err != nil {
-			return
-		}
+		return
 	}
 	defer up.Close()
 	up.SetWriteDeadline(time.Now().Add(8 * time.Second))
@@ -182,7 +342,7 @@ func runTelegram(iface string, port uint16, fallback string) error {
 	case "direct":
 		back = func(ctx context.Context, dest string) (net.Conn, error) { return d.DialContext(ctx, "tcp4", dest) }
 	case "block":
-		back = func(context.Context, string) (net.Conn, error) { return nil, errors.New("fallback unavailable") }
+		// No fallback is allowed. Only attempt the WebSocket.
 	default:
 		p, err := strconv.ParseUint(fallback, 10, 16)
 		if err != nil || p == 0 {
@@ -202,7 +362,10 @@ func runTelegram(iface string, port uint16, fallback string) error {
 	}
 	defer listener.Close()
 	fmt.Fprintln(os.Stderr, "V2DPI Telegram ready", listener.Addr())
-	return serveLocal(listener, func(c net.Conn) {
-		telegramRelay(c, func(ctx context.Context, host string) (net.Conn, error) { return dialTelegramWS(ctx, d, host) }, back)
-	})
+	session := &telegramSession{
+		ws:       func(ctx context.Context, host string) (net.Conn, error) { return dialTelegramWS(ctx, d, host) },
+		fallback: back,
+		logger:   log.New(os.Stderr, "V2DPI Telegram ", log.LstdFlags),
+	}
+	return serveLocal(listener, session.relay)
 }

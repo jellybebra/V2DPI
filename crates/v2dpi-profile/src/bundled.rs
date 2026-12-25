@@ -204,6 +204,9 @@ impl Mode {
                 queries.extend([dns["youtubeGroups"].clone(), dns["ipv4"].clone()]);
                 if mixed {
                     servers.push(dns["servers"]["meta-vless"].clone());
+                    if zapret {
+                        queries.push(dns["metaDirect"].clone());
+                    }
                     queries.push(dns["meta"].clone());
                 }
                 queries.push(dns["cloudflareTunnel"].clone());
@@ -395,6 +398,33 @@ mod tests {
             expand("^@rutracker"),
             group.iter().map(|d| format!("^{d}")).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn instagram_only_overrides_the_static_host_in_mixed_zapret_templates() {
+        let exact = &DNS["metaDirect"];
+        assert_eq!(
+            exact,
+            &json!({
+                "domain":["static.cdninstagram.com"], "server":"direct-doh", "action":"route"
+            })
+        );
+        for &(id, name, mode) in TEMPLATES {
+            let doc = mode.document(name);
+            let queries = doc["dns"]["rules"].as_array().unwrap();
+            let position = |rule: &Value| queries.iter().position(|v| v == rule);
+            match mode {
+                Mixed | Discord | Telegram => {
+                    let i = position(exact).unwrap();
+                    assert!(position(&DNS["ipv4"]).unwrap() < i, "{id}");
+                    assert!(i < position(&DNS["meta"]).unwrap(), "{id}");
+                }
+                // Direct already uses direct-doh. Warp has a broader direct DNS rule.
+                Direct => assert_eq!(doc["dns"]["final"], "direct-doh"),
+                Warp => assert!(position(&DNS["warpDirect"]).is_some()),
+                Blocked | ExceptRu | All => assert!(position(exact).is_none(), "{id}"),
+            }
+        }
     }
 
     #[test]

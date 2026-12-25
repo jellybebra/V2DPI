@@ -15,7 +15,25 @@ use windows_sys::Win32::{
     System::{SystemInformation::GetSystemDirectoryW, Threading::CREATE_NO_WINDOW},
 };
 
-pub(super) fn physical_interface() -> Result<(u32, String)> {
+// Use the very same adapter snapshot for routing and network identity.
+// Neither the GUID nor the interface name is persisted in the cache archive.
+fn cache_network(row: &MIB_IF_ROW2) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let id = row.NetworkGuid;
+    if id.data1 == 0 && id.data2 == 0 && id.data3 == 0 && id.data4 == [0; 8] {
+        return None;
+    }
+    let digest = Sha256::new()
+        .chain_update(b"v2dpi-network-v1")
+        .chain_update(id.data1.to_le_bytes())
+        .chain_update(id.data2.to_le_bytes())
+        .chain_update(id.data3.to_le_bytes())
+        .chain_update(id.data4)
+        .finalize();
+    Some(format!("{digest:x}")[..24].to_owned())
+}
+
+pub(super) fn physical_interface() -> Result<(u32, String, Option<String>)> {
     unsafe {
         let mut table = null_mut();
         let status = GetIpForwardTable2(AF_INET, &mut table);
@@ -52,10 +70,11 @@ pub(super) fn physical_interface() -> Result<(u32, String)> {
                     (
                         r.InterfaceIndex,
                         String::from_utf16_lossy(&link.Alias[..len]),
+                        cache_network(&link),
                     ),
                 ))
             })
-            .min_by_key(|(metric, (index, _))| (*metric, *index));
+            .min_by_key(|(metric, (index, _, _))| (*metric, *index));
         FreeMibTable(table.cast());
         selected
             .map(|(_, name)| name)
@@ -174,6 +193,25 @@ mod tests {
     };
 
     #[test]
+    fn zero_guid_is_unknown_and_existing_network_hashes_are_preserved() {
+        let mut row = MIB_IF_ROW2::default();
+        assert_eq!(cache_network(&row), None);
+        row.NetworkGuid.data1 = 1;
+        assert_eq!(
+            cache_network(&row).as_deref(),
+            Some("2ecddb3f6871b13f5f67e13f")
+        );
+        row.InterfaceIndex = 42;
+        assert_eq!(
+            cache_network(&row).as_deref(),
+            Some("2ecddb3f6871b13f5f67e13f")
+        );
+        row.NetworkGuid.data1 = 0;
+        row.NetworkGuid.data4[7] = 1;
+        assert!(cache_network(&row).is_some());
+    }
+
+    #[test]
     #[ignore = "checks full HTTPS through the packaged Xray over loopback, with a temporary test-only certificate"]
     fn packaged_https_probe() -> Result<()> {
         let network =
@@ -231,6 +269,7 @@ mod tests {
         );
         let endpoint = crate::uplink::Endpoint {
             interface: 1,
+            network: None,
             source: Ipv4Addr::LOCALHOST,
             remote: Ipv4Addr::LOCALHOST,
             alias,

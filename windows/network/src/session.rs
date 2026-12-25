@@ -107,33 +107,7 @@ impl Drop for Engine {
     }
 }
 
-fn cache_network(interface: u32) -> Option<String> {
-    use sha2::{Digest, Sha256};
-    use windows_sys::Win32::NetworkManagement::IpHelper::{GetIfEntry2, MIB_IF_ROW2};
-    let mut row = MIB_IF_ROW2 {
-        InterfaceIndex: interface,
-        ..Default::default()
-    };
-    // A GUID is associated with the network, unlike an adapter name or a DHCP address.
-    if unsafe { GetIfEntry2(&mut row) } != 0 {
-        return None;
-    }
-    let id = row.NetworkGuid;
-    if id.data1 == 0 && id.data2 == 0 && id.data3 == 0 && id.data4 == [0; 8] {
-        return None;
-    }
-    let digest = Sha256::new()
-        .chain_update(b"v2dpi-network-v1")
-        .chain_update(id.data1.to_le_bytes())
-        .chain_update(id.data2.to_le_bytes())
-        .chain_update(id.data3.to_le_bytes())
-        .chain_update(id.data4)
-        .finalize();
-    Some(format!("{digest:x}")[..24].to_owned())
-}
-
 pub struct Session {
-    cache_network: Option<String>,
     _trial: Option<zapret_core::trial::Service>,
     pub probe: v2dpi_profile::probe::ProbeTransport,
     tunnel: Engine,
@@ -178,7 +152,7 @@ impl Session {
             self.broker.youtube_retries.apply(command);
         }
         let mut snapshot = self.broker.youtube_retries.snapshot();
-        snapshot.network.clone_from(&self.cache_network);
+        snapshot.network = self.uplink.cache_network().map(str::to_owned);
         snapshot
     }
 
@@ -277,7 +251,8 @@ pub(super) fn launch(
 
 impl Endpoint {
     pub fn resolve(host: &str, network: &Path) -> Result<Self> {
-        let (interface, alias) = crate::probe::physical_interface().context(NetworkUnavailable)?;
+        let (interface, alias, network_key) =
+            crate::probe::physical_interface().context(NetworkUnavailable)?;
         let remote = if let Ok(ip) = host.parse::<Ipv4Addr>() {
             ip
         } else {
@@ -299,15 +274,21 @@ impl Endpoint {
                 .parse::<Ipv4Addr>()
                 .context("Неверный IPv4-адрес VLESS")?
         };
-        Self::on_interface(interface, alias, remote).context(NetworkUnavailable)
+        Self::on_interface(interface, alias, remote, network_key).context(NetworkUnavailable)
     }
 
     fn current(remote: Ipv4Addr) -> Result<Self> {
-        let (interface, alias) = crate::probe::physical_interface().context(NetworkUnavailable)?;
-        Self::on_interface(interface, alias, remote).context(NetworkUnavailable)
+        let (interface, alias, network_key) =
+            crate::probe::physical_interface().context(NetworkUnavailable)?;
+        Self::on_interface(interface, alias, remote, network_key).context(NetworkUnavailable)
     }
 
-    fn on_interface(interface: u32, alias: String, remote: Ipv4Addr) -> Result<Self> {
+    fn on_interface(
+        interface: u32,
+        alias: String,
+        remote: Ipv4Addr,
+        network: Option<String>,
+    ) -> Result<Self> {
         let dest = SOCKADDR_INET {
             Ipv4: SOCKADDR_IN {
                 sin_family: AF_INET,
@@ -347,6 +328,7 @@ impl Endpoint {
             alias,
             remote,
             source,
+            network,
         })
     }
 }
@@ -541,7 +523,6 @@ fn start_session(
     )?;
     let trial = crate::trial::start(&endpoint, network.clone()).ok();
     Ok(Session {
-        cache_network: cache_network(endpoint.interface),
         probe: v2dpi_profile::probe::ProbeTransport {
             trial: trial.as_ref().map(|s| s.endpoint.clone()),
             interface: endpoint.alias.clone(),

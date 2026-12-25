@@ -249,6 +249,20 @@ mod tests {
         base
     }
 
+    // Mixed zapret profiles have one exact exception before Meta DNS. The
+    // tunnel-only profile still resolves all of Instagram through Meta DNS.
+    fn remove_static_dns_exception(rules: &mut Vec<Value>) {
+        let meta = rules
+            .iter()
+            .position(|r| r["server"] == "meta-vless")
+            .expect("Meta DNS rule");
+        assert!(meta > 0);
+        let exact =
+            json!({"action":"route","domain":["static.cdninstagram.com"],"server":"direct-doh"});
+        assert_eq!(rules.remove(meta - 1), exact);
+        assert!(!rules.contains(&exact));
+    }
+
     #[test]
     fn zapret_profiles_share_strategies_and_ordered_site_rules() {
         let base = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
@@ -265,21 +279,13 @@ mod tests {
                 .cloned()
                 .collect::<Vec<_>>()
         };
-        let shared_dns = |profile: &Value| {
-            profile["dns"]["rules"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|rule| {
-                    rule["server"] != "meta-vless"
-                        && !(profile["dns"]["final"] == "warp-doh"
-                            && rule["domain_suffix"].as_array().is_some_and(|domains| {
-                                domains.contains(&json!("steampowered.com"))
-                            }))
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        };
+        let mut direct_dns = base["dns"]["rules"].as_array().unwrap().clone();
+        remove_static_dns_exception(&mut direct_dns);
+        let meta = direct_dns
+            .iter()
+            .position(|r| r["server"] == "meta-vless")
+            .unwrap();
+        direct_dns.remove(meta);
         for (id, profile) in v2dpi_profile::bundled::documents() {
             let name = profile["name"].as_str().unwrap();
             if !name.to_lowercase().contains("zapret") {
@@ -288,7 +294,21 @@ mod tests {
             for key in ["dpiArguments", "lists", "fastRetry", "youtubeStartupRetry"] {
                 assert_eq!(profile[key], base[key], "{name}: {key}");
             }
-            assert_eq!(shared_dns(&profile), shared_dns(&base), "{name}: DNS");
+            match id {
+                "direct-zapret" | "warp-zapret" => {
+                    let mut rules = profile["dns"]["rules"].as_array().unwrap().clone();
+                    if id == "warp-zapret" {
+                        let warp_direct = rules.pop().unwrap();
+                        assert_eq!(warp_direct["server"], "direct-doh");
+                        assert!(warp_direct["domain_suffix"]
+                            .as_array()
+                            .unwrap()
+                            .contains(&json!("steampowered.com")));
+                    }
+                    assert_eq!(rules, direct_dns, "{name}: DNS");
+                }
+                _ => assert_eq!(profile["dns"], base["dns"], "{name}: DNS"),
+            }
             let discord_override = id == "discord-vless";
             assert_eq!(
                 shared_routes(&profile, discord_override),
@@ -446,6 +466,7 @@ mod tests {
             }
         }
         assert_eq!(blocked["routing"], base["routing"]);
+        remove_static_dns_exception(base["dns"]["rules"].as_array_mut().unwrap());
         assert_eq!(blocked["dns"], base["dns"]);
         assert_eq!(blocked["fastRetry"], base["fastRetry"]);
         assert!(winws_args(&blocked, 17).unwrap().is_empty());

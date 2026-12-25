@@ -75,7 +75,7 @@ export interface ProtonSelection { source?: string; server?: ProtonPeer }
 export interface YouTubeEvent {
   at: number
   host: string
-  kind: "statsReset" | "forget" | "retry" | "exclude" | "skip" | "restore" | "reset" | "traffic" | "evict"
+  kind: "statsReset" | "forget" | "retry" | "exclude" | "expire" | "skip" | "restore" | "reset" | "traffic" | "evict"
   remaining: number
 }
 export interface Snapshot {

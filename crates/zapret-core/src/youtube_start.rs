@@ -46,11 +46,13 @@ pub(super) fn candidate(host: &Host) -> bool {
 
 const MAX_CACHES: usize = 32;
 const SKIPS: u8 = 3;
+const FAILURE_WINDOW: Duration = Duration::from_secs(120);
+const EXCLUSION_TTL: Duration = Duration::from_secs(60);
 
 const MAX_EVENTS: usize = 64;
 
 struct Cache {
-    retry_after: Instant,
+    since: Instant,
     recorded_at: u64,
     remaining: u8,
 }
@@ -60,6 +62,7 @@ struct Cache {
 enum Decision {
     Retry,
     Exclude,
+    Expire,
     Skip,
     Restore,
     Reset,
@@ -119,6 +122,28 @@ fn timestamp() -> u64 {
 }
 
 impl State {
+    // Check both clocks: on some platforms the monotonic clock pauses during sleep.
+    // Consuming a skip never extends the original deadline.
+    fn expire(&mut self, now: Instant, wall: u64) {
+        let mut expired = Vec::new();
+        self.caches.retain(|name, cache| {
+            let ttl = if cache.remaining == 0 {
+                FAILURE_WINDOW
+            } else {
+                EXCLUSION_TTL
+            };
+            let stale = now.saturating_duration_since(cache.since) >= ttl
+                || wall.saturating_sub(cache.recorded_at) >= ttl.as_millis() as u64;
+            if stale {
+                expired.push((name.clone(), cache.remaining));
+            }
+            !stale
+        });
+        for (host, remaining) in expired {
+            self.record(&host, Decision::Expire, remaining);
+        }
+    }
+
     fn sample(&mut self, name: &str, now: Instant) -> &mut Sample {
         if self.stats.len() >= MAX_CACHES && !self.stats.contains_key(name) {
             if let Some(oldest) = self
@@ -165,13 +190,15 @@ pub struct YouTubeRetries(Arc<Mutex<State>>);
 impl YouTubeRetries {
     fn allow(&self, name: &str, now: Instant) -> bool {
         let mut state = self.0.lock().unwrap();
+        let at = timestamp();
+        state.expire(now, at);
         if let Some(cache) = state.caches.get_mut(name) {
-            if cache.retry_after > now || cache.remaining > 0 {
+            if now.saturating_duration_since(cache.since) < STARTUP || cache.remaining > 0 {
                 return false;
             }
             cache.remaining = SKIPS;
-            cache.retry_after = now + STARTUP;
-            cache.recorded_at = timestamp();
+            cache.since = now;
+            cache.recorded_at = at;
             state.record(name, Decision::Exclude, SKIPS);
             let counts = &mut state.sample(name, now).values;
             counts.exclusions = counts.exclusions.saturating_add(1);
@@ -180,7 +207,7 @@ impl YouTubeRetries {
                 if let Some(oldest) = state
                     .caches
                     .iter()
-                    .min_by_key(|(_, c)| (c.remaining > 0, c.retry_after))
+                    .min_by_key(|(_, c)| (c.remaining > 0, c.since))
                     .map(|(n, _)| n.clone())
                 {
                     state.caches.remove(&oldest);
@@ -190,8 +217,8 @@ impl YouTubeRetries {
             state.caches.insert(
                 name.into(),
                 Cache {
-                    retry_after: now + STARTUP,
-                    recorded_at: timestamp(),
+                    since: now,
+                    recorded_at: at,
                     remaining: 0,
                 },
             );
@@ -203,7 +230,12 @@ impl YouTubeRetries {
     }
 
     pub(super) fn skip(&self, name: &str) -> bool {
+        self.skip_at(name, Instant::now())
+    }
+
+    fn skip_at(&self, name: &str, now: Instant) -> bool {
         let mut state = self.0.lock().unwrap();
+        state.expire(now, timestamp());
         let Some(cache) = state.caches.get_mut(name).filter(|c| c.remaining > 0) else {
             return false;
         };
@@ -212,7 +244,7 @@ impl YouTubeRetries {
         if remaining == 0 {
             state.caches.remove(name);
         }
-        let counts = &mut state.sample(name, Instant::now()).values;
+        let counts = &mut state.sample(name, now).values;
         counts.skips = counts.skips.saturating_add(1);
         state.record(name, Decision::Skip, remaining);
         true
@@ -222,6 +254,7 @@ impl YouTubeRetries {
         let mut state = self.0.lock().unwrap();
         let at = timestamp();
         let now = Instant::now();
+        state.expire(now, at);
         let sample = state.sample(name, now);
         sample.values.starts = sample.values.starts.saturating_add(1);
         sample.values.millis = sample
@@ -250,6 +283,7 @@ impl YouTubeRetries {
 
     pub fn restore(&self, name: &str) {
         let mut state = self.0.lock().unwrap();
+        state.expire(Instant::now(), timestamp());
         if let Some(c) = state.caches.remove(name) {
             state.record(
                 name,
@@ -277,6 +311,7 @@ impl YouTubeRetries {
 
     pub fn snapshot(&self) -> YouTubeSnapshot {
         let mut state = self.0.lock().unwrap();
+        state.expire(Instant::now(), timestamp());
         let mut result = YouTubeSnapshot {
             network: None,
             session: *state.session.get_or_insert_with(timestamp),
@@ -567,6 +602,70 @@ mod tests {
     }
 
     #[test]
+    fn expiration_separates_old_stalls_and_limits_skips_even_without_polling() {
+        let first = Instant::now();
+        for delay in [FAILURE_WINDOW, Duration::from_secs(86400)] {
+            let r = YouTubeRetries::default();
+            r.allow(EDGE, first);
+            assert!(r.allow(EDGE, first + delay));
+            let snap = r.snapshot();
+            assert!(snap.exclusions.is_empty());
+            assert_eq!(snap.stats[EDGE].retries, 2);
+            assert_eq!(snap.stats[EDGE].exclusions, 0);
+            assert_eq!(snap.events[0].kind, Decision::Retry);
+            assert_eq!(snap.events[1].kind, Decision::Expire);
+            assert_eq!(snap.events[1].remaining, 0);
+        }
+
+        let r = YouTubeRetries::default();
+        let second = first + FAILURE_WINDOW - Duration::from_millis(1);
+        assert!(r.allow(EDGE, first));
+        assert!(r.allow(EDGE, second));
+        assert_eq!(r.exclusions()[EDGE], SKIPS);
+        assert!(r.skip_at(EDGE, second + EXCLUSION_TTL - Duration::from_millis(1)));
+        assert!(!r.skip_at(EDGE, second + EXCLUSION_TTL));
+        let snap = r.snapshot();
+        assert_eq!(snap.stats[EDGE].skips, 1);
+        assert_eq!(snap.events[0].kind, Decision::Expire);
+        assert_eq!(snap.events[0].remaining, 2);
+        assert!(snap.recorded.is_empty());
+        assert!(snap.exclusions.is_empty());
+        assert!(r.allow(EDGE, second + EXCLUSION_TTL));
+        assert!(r.exclusions().is_empty());
+    }
+
+    #[test]
+    fn snapshot_expires_stale_records_after_sleep_without_touching_other_hosts() {
+        let r = YouTubeRetries::default();
+        let now = Instant::now();
+        let other = "rr3---sn-gvnuxaxjvh-3gg6.googlevideo.com";
+        r.allow(EDGE, now - STARTUP);
+        r.allow(EDGE, now);
+        r.allow(other, now);
+        r.0.lock()
+            .unwrap()
+            .caches
+            .get_mut(EDGE)
+            .unwrap()
+            .recorded_at -= 60_000;
+        let snap = r.snapshot();
+        assert!(snap.exclusions.is_empty());
+        assert_eq!(snap.recorded.len(), 1);
+        assert!(snap.recorded.contains_key(other));
+        assert_eq!(snap.events[0].kind, Decision::Expire);
+        assert_eq!(snap.events[0].remaining, SKIPS);
+        assert_eq!(r.snapshot().events, snap.events);
+        r.0.lock()
+            .unwrap()
+            .caches
+            .get_mut(other)
+            .unwrap()
+            .recorded_at -= 120_000;
+        assert!(r.snapshot().recorded.is_empty());
+        assert_eq!(r.snapshot().events[0].remaining, 0);
+    }
+
+    #[test]
     fn state_is_bounded_and_can_be_cleared_per_cache() {
         let retries = YouTubeRetries::default();
         let now = Instant::now();
@@ -656,7 +755,7 @@ mod tests {
         retries.clear_statistics();
         retries.clear_history();
         assert!(!retries.allow(EDGE, start + STARTUP / 2));
-        assert!(retries.allow(EDGE, start + Duration::from_secs(600)));
+        assert!(retries.allow(EDGE, start + STARTUP));
         assert_eq!(retries.exclusions()[EDGE], 3);
         retries.traffic(EDGE, SILENCE);
         assert!(retries.snapshot().recorded.is_empty());

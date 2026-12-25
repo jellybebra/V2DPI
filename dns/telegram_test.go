@@ -49,16 +49,17 @@ func TestTelegramRelay(t *testing.T) {
 			go func() {
 				defer local.Close()
 				var attempts []string
-				telegramRelay(local, func(_ context.Context, host string) (net.Conn, error) {
+				session := &telegramSession{ws: func(_ context.Context, host string) (net.Conn, error) {
 					attempts = append(attempts, host)
 					if tc.wsFails {
 						return nil, errors.New("upgrade failed")
 					}
 					return up, nil
-				}, func(_ context.Context, dest string) (net.Conn, error) {
+				}, fallback: func(_ context.Context, dest string) (net.Conn, error) {
 					attempts = append(attempts, dest)
 					return up, nil
-				})
+				}}
+				session.relay(local)
 				result <- attempts
 			}()
 			go func() { client.Write([]byte{5, 1, 0}) }()

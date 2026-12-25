@@ -474,6 +474,13 @@ impl Catalog {
             domains["outbound"] = json!(service.tag());
             service_rules.push(domains);
         }
+        // The Instagram static edge is pinned to local DNS only when Meta uses
+        // zapret. Do not retain it if the user routes Meta through a tunnel.
+        if options.meta != Service::Zapret {
+            array(&mut doc["dns"]["rules"])?.retain(|r| {
+                !(r["server"] == "direct-doh" && contains(&r["domain"], "static.cdninstagram.com"))
+            });
+        }
         if options.meta != Service::Vless
             && !(options.meta == Service::Zapret && options.other == Other::Mixed)
         {
@@ -1324,6 +1331,51 @@ mod tests {
                         && r["outbound"] == "dpi"),
                     "{other:?} TCP/{port}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn instagram_static_follows_meta_selection_and_preserves_the_main_site() {
+        let catalog = bundled();
+        for meta in [
+            Service::Zapret,
+            Service::Vless,
+            Service::Warp,
+            Service::Proton,
+        ] {
+            let built = catalog
+                .built_in(
+                    "",
+                    Some(Routes {
+                        meta,
+                        other: Other::Mixed,
+                        ..Routes::default()
+                    }),
+                )
+                .unwrap();
+            let doc = &built.entry.document;
+            let dns = dns_rules(doc).unwrap();
+            let direct = dns.iter().position(|r| {
+                r["server"] == "direct-doh" && contains(&r["domain"], "static.cdninstagram.com")
+            });
+            assert_eq!(direct.is_some(), meta == Service::Zapret, "{meta:?}");
+            let site = dns.iter().position(|r| {
+                r["server"] == "meta-vless" && contains(&r["domain_suffix"], "instagram.com")
+            });
+            assert_eq!(
+                site.is_some(),
+                matches!(meta, Service::Zapret | Service::Vless)
+            );
+            if let Some(i) = direct {
+                assert!(i < site.unwrap());
+                assert_eq!(dns[i]["domain"], json!(["static.cdninstagram.com"]));
+                assert!(rules(doc)
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["override_address"] == "instagram-sni.invalid"
+                        && r["network"] == "tcp"
+                        && r["outbound"] == "dpi"));
             }
         }
     }
