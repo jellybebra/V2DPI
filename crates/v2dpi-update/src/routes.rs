@@ -1317,6 +1317,68 @@ mod tests {
     }
 
     #[test]
+    fn youtube_cache_rules_follow_the_service_without_changing_chatgpt() {
+        let catalog = bundled();
+        let local = &catalog.source("direct-zapret").unwrap().document;
+        let regional = rules(local)
+            .unwrap()
+            .iter()
+            .find(|r| contains(&r["domain"], "rr1---sn-hxb54vo-3gg6.googlevideo.com"))
+            .unwrap();
+        for youtube in [
+            Service::Zapret,
+            Service::Vless,
+            Service::Warp,
+            Service::Proton,
+        ] {
+            let built = catalog
+                .built_in(
+                    "",
+                    Some(Routes {
+                        youtube,
+                        other: Other::Mixed,
+                        telegram: Telegram::Ws,
+                        ..Routes::default()
+                    }),
+                )
+                .unwrap();
+            let doc = &built.entry.document;
+            let routes = rules(doc).unwrap();
+            for name in [
+                "chatgpt.com",
+                "openai.com",
+                "oaistatic.com",
+                "oaiusercontent.com",
+            ] {
+                let first = routes
+                    .iter()
+                    .find(|r| contains(&r["domain_suffix"], name))
+                    .unwrap();
+                assert_eq!(first["outbound"], "vless", "{name} with {youtube:?}");
+            }
+            let dns = dns_rules(doc).unwrap();
+            if youtube == Service::Zapret {
+                let index = routes.iter().position(|r| r == regional).unwrap();
+                assert!(routes[index + 1..].iter().any(|r| {
+                    r["action"] == "reject" && r.get("domain_regex").is_some() && youtube_rule(r)
+                }));
+                let local_dns: Vec<_> = dns_rules(local)
+                    .unwrap()
+                    .iter()
+                    .filter(|r| youtube_rule(r))
+                    .collect();
+                assert_eq!(
+                    dns.iter().filter(|r| youtube_rule(r)).collect::<Vec<_>>(),
+                    local_dns
+                );
+            } else {
+                assert!(!routes.iter().any(|r| r["domain"] == regional["domain"]));
+                assert!(!dns.iter().any(youtube_rule));
+            }
+        }
+    }
+
+    #[test]
     fn independent_routes_keep_exit_and_rule_priority() {
         let catalog = bundled();
         let services = [Service::Zapret, Service::Warp, Service::Vless];

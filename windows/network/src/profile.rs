@@ -182,12 +182,52 @@ mod tests {
             })
     }
 
-    // The VLESS-only profile does not inherit the zapret-specific cache exclusions.
-    fn base_without_direct_cache_exclusions() -> Value {
+    // Neither the cache exclusions nor the regional TCP exceptions apply
+    // to the tunnel-only template. Check the exact rules before comparing.
+    fn base_without_direct_cache_rules() -> Value {
         let mut base = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
         let hosts = base["dns"]["rules"][0]["domain"].clone();
+        let tcp = base["dns"]["rules"][1]["domain"].clone();
         assert!(cache_hosts(&hosts, ".googlevideo.com"));
+        assert!(cache_hosts(&tcp, ".googlevideo.com"));
+        assert!(tcp
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|h| !hosts.as_array().unwrap().contains(h)));
+        let probes: Vec<_> = hosts
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| {
+                h.as_str()
+                    .unwrap()
+                    .replace(".googlevideo.com", ".c.youtube.com")
+            })
+            .collect();
         for (section, expected) in [
+            (
+                "routing",
+                json!({"port": 443, "action":"reject", "no_drop": true,
+                    "domain_regex": [r"^rr[0-9]+---sn-8ph2xajvh-3gg[ls]\.googlevideo\.com$"]}),
+            ),
+            (
+                "routing",
+                json!({"domain": probes, "port":443, "action":"reject", "no_drop":true}),
+            ),
+            (
+                "dns",
+                json!({"domain": tcp, "action": "predefined", "rcode": "NOERROR",
+                       "query_type": ["AAAA", "HTTPS", "SVCB"]}),
+            ),
+            (
+                "dns",
+                json!({"domain": tcp, "action": "route", "server": "direct-doh"}),
+            ),
+            (
+                "routing",
+                json!({"domain": tcp, "network": "tcp", "port": 443, "outbound": "dpi"}),
+            ),
             (
                 "dns",
                 json!({"domain": hosts, "action": "predefined", "rcode": "NXDOMAIN"}),
@@ -201,7 +241,9 @@ mod tests {
             let index = rules
                 .iter()
                 .position(|rule| *rule == expected)
-                .unwrap_or_else(|| panic!("missing direct YouTube cache exclusion in {section}"));
+                .unwrap_or_else(|| {
+                    panic!("missing direct YouTube cache rule in {section}: {expected}")
+                });
             rules.remove(index);
         }
         base
@@ -323,7 +365,7 @@ mod tests {
 
     #[test]
     fn blocked_keeps_base_policy_and_replaces_each_dpi_route() {
-        let mut base = base_without_direct_cache_exclusions();
+        let mut base = base_without_direct_cache_rules();
         let blocked = builtin(Path::new("blocked.json")).unwrap();
         // The VLESS-only profile keeps its TCP fallback for YouTube and uses
         // the general YouTube route for cache probes instead of a DPI relay.

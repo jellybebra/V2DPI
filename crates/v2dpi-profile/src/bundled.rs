@@ -196,6 +196,10 @@ impl Mode {
                 self.services(&mut routes, mixed);
                 if zapret {
                     queries.push(dns["youtubeCaches"].clone());
+                    // An NXDOMAIN for AAAA would also suppress the usable A record.
+                    let mut empty = dns["ipv4"].clone();
+                    empty["domain"] = dns["youtubeRegionalTcp"]["domain"].clone();
+                    queries.extend([empty, dns["youtubeRegionalTcp"].clone()]);
                 }
                 queries.extend([dns["youtubeGroups"].clone(), dns["ipv4"].clone()]);
                 if mixed {
@@ -269,8 +273,32 @@ impl Mode {
         let mut groups = json!({"action":"reject", "no_drop":true, "port":443,
                                 "domain_regex":DNS["youtubeGroups"]["domain_regex"]});
         if zapret {
+            // Reject slow first choices at connection time, including cached DNS answers.
+            let startup: Value =
+                serde_json::from_str(include_str!("../../../profiles/youtube-start.json"))
+                    .expect("youtube-start.json");
+            routes.push(json!({"action":"reject", "no_drop":true, "port":443,
+                               "domain_regex":[startup["pattern"]]}));
+            // Never report a successful relay probe for a blocked playback host.
+            let probes: Vec<_> = DNS["youtubeCaches"]["domain"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|host| {
+                    let prefix = host
+                        .as_str()
+                        .unwrap()
+                        .strip_suffix(".googlevideo.com")
+                        .unwrap();
+                    format!("{prefix}.c.youtube.com")
+                })
+                .collect();
+            routes.push(json!({"action":"reject", "no_drop":true, "port":443, "domain":probes}));
             routes.push(json!({"action":"reject", "no_drop":true, "port":443,
                                "domain":DNS["youtubeCaches"]["domain"]}));
+            // Only these three hosts may use TCP before the broader group denial.
+            routes.push(json!({"network":"tcp", "port":443,"outbound":"dpi",
+                               "domain":DNS["youtubeRegionalTcp"]["domain"]}));
         } else {
             groups["network"] = "tcp".into();
         }
@@ -367,6 +395,74 @@ mod tests {
             expand("^@rutracker"),
             group.iter().map(|d| format!("^{d}")).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn youtube_startup_policy_only_applies_with_zapret() {
+        let names = &DNS["youtubeRegionalTcp"]["domain"];
+        assert_eq!(
+            names,
+            &json!([
+                "rr1---sn-hxb54vo-3gg6.googlevideo.com",
+                "rr1---sn-gvnuxaxjvh-3gg6.googlevideo.com",
+                "rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com",
+            ])
+        );
+        let mut matched = 0;
+        for (id, doc) in documents() {
+            let rules = doc["routing"]["rules"].as_array().unwrap();
+            let dns = doc["dns"]["rules"].as_array().unwrap();
+            let tcp = rules.iter().position(|r| r["domain"] == *names);
+            let resolution = dns
+                .iter()
+                .position(|r| r["domain"] == *names && r["server"] == "direct-doh");
+            let slow = rules.iter().position(|r| {
+                r["domain_regex"] == json!([r"^rr[0-9]+---sn-8ph2xajvh-3gg[ls]\.googlevideo\.com$"])
+            });
+            let probes = rules.iter().position(|r| {
+                r["action"] == "reject"
+                    && r["domain"]
+                        .as_array()
+                        .is_some_and(|v| v.iter().any(|h| h == "rr5---sn-aj5go5-5i.c.youtube.com"))
+            });
+            if doc["youtubeStartupRetry"] != true {
+                assert!(tcp.is_none() && resolution.is_none(), "{id}");
+                assert!(slow.is_none() && probes.is_none(), "{id}");
+                continue;
+            }
+            matched += 1;
+            let tcp = tcp.unwrap();
+            let resolution = resolution.unwrap();
+            let slow = slow.unwrap();
+            let probes = probes.unwrap();
+            let relay = rules
+                .iter()
+                .position(|r| r == &SERVICES["youtubeRelay"])
+                .unwrap();
+            assert!(slow < probes && probes < tcp && tcp < relay);
+            for i in [slow, probes] {
+                assert_eq!(rules[i]["action"], "reject");
+                assert_eq!(rules[i]["port"], 443);
+                assert_eq!(rules[i]["no_drop"], true);
+                assert!(rules[i].get("network").is_none());
+            }
+            let blocked = rules[probes]["domain"].as_array().unwrap();
+            let checks = rules[relay]["domain"].as_array().unwrap();
+            assert_eq!(blocked.len(), 19);
+            assert!(blocked.iter().all(|h| checks.contains(h)));
+            assert_eq!(checks.iter().filter(|h| !blocked.contains(h)).count(), 2);
+            assert_eq!(rules[tcp]["outbound"], "dpi");
+            assert_eq!(rules[tcp]["network"], "tcp");
+            assert_eq!(rules[tcp]["port"], 443);
+            assert!(rules[tcp + 1..].iter().any(|r| r["domain_regex"]
+                == DNS["youtubeGroups"]["domain_regex"]
+                && r["action"] == "reject"));
+            assert!(dns[..resolution]
+                .iter()
+                .any(|r| r["domain"] == *names && r["rcode"] == "NOERROR"));
+            assert!(dns[resolution + 1..].contains(&DNS["youtubeGroups"]));
+        }
+        assert_eq!(matched, 5);
     }
 
     #[test]

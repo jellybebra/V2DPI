@@ -52,6 +52,15 @@
     ],
     "rcode": "NXDOMAIN"
   },
+  "youtubeRegionalTcp": {
+    "domain": [
+      "rr1---sn-hxb54vo-3gg6.googlevideo.com",
+      "rr1---sn-gvnuxaxjvh-3gg6.googlevideo.com",
+      "rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com"
+    ],
+    "action": "route",
+    "server": "direct-doh"
+  },
   "youtubeGroups": {
     "action": "predefined",
     "domain_regex": [
