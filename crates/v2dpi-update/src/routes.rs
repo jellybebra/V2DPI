@@ -769,6 +769,9 @@ fn is_foreign_site(d: &Value) -> bool {
             Some(
                 "anthropic.com"
                     | "claude.ai"
+                    | "grok.com"
+                    | "grokusercontent.com"
+                    | "x.ai"
                     | "notion.com"
                     | "notion.so"
                     | "notion.site"
@@ -1030,6 +1033,7 @@ mod tests {
                 }
                 if choice.foreign == ForeignExit::Proton {
                     assert_eq!(first("domain_suffix", "claude.ai")["outbound"], tag);
+                    assert_eq!(first("domain_suffix", "grok.com")["outbound"], tag);
                     assert_eq!(first("domain_suffix", "notion.so")["outbound"], tag);
                 }
                 assert!(needs(doc, "wireguard") && needs(doc, "warp"));
@@ -1129,7 +1133,15 @@ mod tests {
             ) {
                 assert_eq!(selected.routes.ai, None);
                 let rules = array(&mut document["routing"]["rules"]).unwrap();
-                for name in ["chatgpt.com", "claude.ai", "gemini.google.com", "notion.so"] {
+                for name in [
+                    "chatgpt.com",
+                    "claude.ai",
+                    "gemini.google.com",
+                    "grok.com",
+                    "grokusercontent.com",
+                    "x.ai",
+                    "notion.so",
+                ] {
                     assert!(rules.iter().any(|r| r["outbound"] == "vless"
                         && (contains(&r["domain_suffix"], name) || contains(&r["domain"], name))));
                 }
@@ -1514,6 +1526,9 @@ mod tests {
             "openai.com",
             "claude.ai",
             "anthropic.com",
+            "grok.com",
+            "grokusercontent.com",
+            "x.ai",
             "notion.so",
             "notion.site",
             "notion.com",
