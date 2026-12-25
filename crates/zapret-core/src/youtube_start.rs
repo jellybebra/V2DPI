@@ -47,71 +47,258 @@ pub(super) fn candidate(host: &Host) -> bool {
 const MAX_CACHES: usize = 32;
 const SKIPS: u8 = 3;
 
+const MAX_EVENTS: usize = 64;
+
 struct Cache {
     retry_after: Instant,
+    recorded_at: u64,
     remaining: u8,
 }
 
-/// Per broker, only for regional caches which stalled during startup.
-/// A second independent stall starts a short, attempt-based exclusion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Decision {
+    Retry,
+    Exclude,
+    Skip,
+    Restore,
+    Reset,
+    Traffic,
+    Evict,
+    Forget,
+    StatsReset,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Event {
+    at: u64,
+    host: String,
+    kind: Decision,
+    remaining: u8,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct YouTubeSnapshot {
+    pub network: Option<String>,
+    session: u64,
+    stats: BTreeMap<String, Measurements>,
+    pub exclusions: BTreeMap<String, u8>,
+    pub recorded: BTreeMap<String, u64>,
+    events: std::collections::VecDeque<Event>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Measurements {
+    starts: u32,
+    millis: u64,
+    retries: u32,
+    exclusions: u32,
+    skips: u32,
+}
+
+#[derive(Default)]
+struct Sample {
+    values: Measurements,
+    last: Option<Instant>,
+}
+
+#[derive(Default)]
+struct State {
+    session: Option<u64>,
+    stats: BTreeMap<String, Sample>,
+    caches: BTreeMap<String, Cache>,
+    events: std::collections::VecDeque<Event>,
+}
+
+fn timestamp() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+impl State {
+    fn sample(&mut self, name: &str, now: Instant) -> &mut Sample {
+        if self.stats.len() >= MAX_CACHES && !self.stats.contains_key(name) {
+            if let Some(oldest) = self
+                .stats
+                .iter()
+                .min_by_key(|(_, s)| s.last)
+                .map(|(h, _)| h.clone())
+            {
+                self.stats.remove(&oldest);
+                self.record(&oldest, Decision::Forget, 0);
+            }
+        }
+        let sample = self.stats.entry(name.into()).or_default();
+        sample.last = Some(now);
+        sample
+    }
+
+    fn record(&mut self, name: &str, kind: Decision, remaining: u8) {
+        if self.events.len() == MAX_EVENTS {
+            self.events.pop_back();
+        }
+        self.events.push_front(Event {
+            at: timestamp(),
+            host: name.into(),
+            kind,
+            remaining,
+        });
+    }
+}
+
+/// A cache name is always data, never a request to delete statistics.
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum YouTubeCommand {
+    Restore { host: String },
+    ClearHistory,
+    ClearStatistics,
+}
+
+/// A broker owns one network session. Keep no browsing history on disk.
 #[derive(Clone, Default)]
-pub struct YouTubeRetries(Arc<Mutex<BTreeMap<String, Cache>>>);
+pub struct YouTubeRetries(Arc<Mutex<State>>);
 
 impl YouTubeRetries {
     fn allow(&self, name: &str, now: Instant) -> bool {
-        let mut caches = self.0.lock().unwrap();
-        if let Some(cache) = caches.get_mut(name) {
+        let mut state = self.0.lock().unwrap();
+        if let Some(cache) = state.caches.get_mut(name) {
             if cache.retry_after > now || cache.remaining > 0 {
                 return false;
             }
             cache.remaining = SKIPS;
             cache.retry_after = now + STARTUP;
+            cache.recorded_at = timestamp();
+            state.record(name, Decision::Exclude, SKIPS);
+            let counts = &mut state.sample(name, now).values;
+            counts.exclusions = counts.exclusions.saturating_add(1);
         } else {
-            if caches.len() >= MAX_CACHES {
-                // Prefer losing a single strike to dropping an active exclusion.
-                if let Some(oldest) = caches
+            if state.caches.len() >= MAX_CACHES {
+                if let Some(oldest) = state
+                    .caches
                     .iter()
                     .min_by_key(|(_, c)| (c.remaining > 0, c.retry_after))
                     .map(|(n, _)| n.clone())
                 {
-                    caches.remove(&oldest);
+                    state.caches.remove(&oldest);
+                    state.record(&oldest, Decision::Evict, 0);
                 }
             }
-            caches.insert(
-                name.to_owned(),
+            state.caches.insert(
+                name.into(),
                 Cache {
                     retry_after: now + STARTUP,
+                    recorded_at: timestamp(),
                     remaining: 0,
                 },
             );
+            state.record(name, Decision::Retry, 0);
         }
+        let counts = &mut state.sample(name, now).values;
+        counts.retries = counts.retries.saturating_add(1);
         true
     }
 
     pub(super) fn skip(&self, name: &str) -> bool {
-        let mut caches = self.0.lock().unwrap();
-        let Some(cache) = caches.get_mut(name).filter(|c| c.remaining > 0) else {
+        let mut state = self.0.lock().unwrap();
+        let Some(cache) = state.caches.get_mut(name).filter(|c| c.remaining > 0) else {
             return false;
         };
         cache.remaining -= 1;
-        if cache.remaining == 0 {
-            caches.remove(name);
+        let remaining = cache.remaining;
+        if remaining == 0 {
+            state.caches.remove(name);
         }
+        let counts = &mut state.sample(name, Instant::now()).values;
+        counts.skips = counts.skips.saturating_add(1);
+        state.record(name, Decision::Skip, remaining);
         true
     }
 
+    fn traffic(&self, name: &str, elapsed: Duration) {
+        let mut state = self.0.lock().unwrap();
+        let at = timestamp();
+        let now = Instant::now();
+        let sample = state.sample(name, now);
+        sample.values.starts = sample.values.starts.saturating_add(1);
+        sample.values.millis = sample
+            .values
+            .millis
+            .saturating_add(elapsed.as_millis() as u64);
+        // Show the first recovery after a retry, but group parallel successes.
+        if state.caches.remove(name).is_some()
+            || !state
+                .events
+                .iter()
+                .find(|e| e.host == name)
+                .is_some_and(|e| e.kind == Decision::Traffic && at.saturating_sub(e.at) < 30000)
+        {
+            state.record(name, Decision::Traffic, 0);
+        }
+    }
+
+    pub fn apply(&self, command: YouTubeCommand) {
+        match command {
+            YouTubeCommand::Restore { host } => self.restore(&host),
+            YouTubeCommand::ClearHistory => self.clear_history(),
+            YouTubeCommand::ClearStatistics => self.clear_statistics(),
+        }
+    }
+
     pub fn restore(&self, name: &str) {
-        self.0.lock().unwrap().remove(name);
+        let mut state = self.0.lock().unwrap();
+        if let Some(c) = state.caches.remove(name) {
+            state.record(
+                name,
+                if c.remaining > 0 {
+                    Decision::Restore
+                } else {
+                    Decision::Reset
+                },
+                0,
+            );
+        }
+    }
+
+    pub fn clear_statistics(&self) {
+        let mut state = self.0.lock().unwrap();
+        if !state.stats.is_empty() {
+            state.stats.clear();
+            state.record("", Decision::StatsReset, 0);
+        }
+    }
+
+    pub fn clear_history(&self) {
+        self.0.lock().unwrap().events.clear();
+    }
+
+    pub fn snapshot(&self) -> YouTubeSnapshot {
+        let mut state = self.0.lock().unwrap();
+        let mut result = YouTubeSnapshot {
+            network: None,
+            session: *state.session.get_or_insert_with(timestamp),
+            stats: state
+                .stats
+                .iter()
+                .map(|(h, s)| (h.clone(), s.values.clone()))
+                .collect(),
+            events: state.events.clone(),
+            ..Default::default()
+        };
+        for (host, c) in &state.caches {
+            if c.remaining > 0 {
+                result.exclusions.insert(host.clone(), c.remaining);
+            }
+            result.recorded.insert(host.clone(), c.recorded_at);
+        }
+        result
     }
 
     pub fn exclusions(&self) -> BTreeMap<String, u8> {
-        self.0
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, c)| c.remaining > 0)
-            .map(|(name, c)| (name.clone(), c.remaining))
-            .collect()
+        self.snapshot().exclusions
     }
 }
 
@@ -242,7 +429,10 @@ impl AsyncRead for Startup<'_> {
                 *bytes = bytes.saturating_add(buf.filled().len() - before);
                 if *bytes >= STREAMING {
                     if let Some(name) = &self.name {
-                        self.retries.restore(name);
+                        self.retries.traffic(
+                            name,
+                            Instant::now().saturating_duration_since(self.until - STARTUP),
+                        );
                     }
                     self.done();
                     self.response_bytes = None;
@@ -385,11 +575,92 @@ mod tests {
         for n in 3..80 {
             retries.allow(&format!("rr{n}---sn-gvnuxaxjvh-3gg6.googlevideo.com"), now);
         }
-        assert_eq!(retries.0.lock().unwrap().len(), MAX_CACHES);
+        assert_eq!(retries.0.lock().unwrap().caches.len(), MAX_CACHES);
         assert!(YouTubeRetries::default().exclusions().is_empty());
         assert_eq!(retries.exclusions().len(), 1);
         retries.clone().restore(EDGE);
         assert!(!retries.skip(EDGE));
+    }
+
+    #[test]
+    fn a_restore_command_cannot_clear_the_entire_history_or_statistics() {
+        let r = YouTubeRetries::default();
+        r.allow(EDGE, Instant::now());
+        let before = r.snapshot();
+        for host in ["stats", "clear", "clearHistory", "clearStatistics"] {
+            let action = YouTubeCommand::Restore { host: host.into() };
+            let json = serde_json::to_string(&action).unwrap();
+            let decoded = serde_json::from_str(&json).unwrap();
+            assert_eq!(action, decoded);
+            r.apply(decoded);
+            assert_eq!(r.snapshot(), before);
+        }
+        r.apply(YouTubeCommand::ClearHistory);
+        let cleared = r.snapshot();
+        assert!(cleared.events.is_empty());
+        assert_eq!(cleared.stats, before.stats);
+        r.apply(YouTubeCommand::ClearStatistics);
+        assert!(r.snapshot().stats.is_empty());
+        assert_eq!(r.snapshot().recorded, before.recorded);
+        r.apply(YouTubeCommand::Restore { host: EDGE.into() });
+        assert!(r.snapshot().recorded.is_empty());
+    }
+
+    #[test]
+    fn history_explains_decisions_and_clear_does_not_restore() {
+        let r = YouTubeRetries::default();
+        let start = Instant::now();
+        r.allow(EDGE, start);
+        r.allow(EDGE, start + STARTUP);
+        assert!(r.skip(EDGE));
+        let snap = r.snapshot();
+        assert_eq!(
+            snap.events.iter().map(|e| e.kind).collect::<Vec<_>>(),
+            [Decision::Skip, Decision::Exclude, Decision::Retry]
+        );
+        assert_eq!(snap.events[0].remaining, 2);
+        assert!(snap.recorded[EDGE] <= timestamp());
+        r.clear_history();
+        assert!(r.snapshot().events.is_empty());
+        assert_eq!(r.exclusions()[EDGE], 2);
+        r.restore(EDGE);
+        assert_eq!(r.snapshot().events[0].kind, Decision::Restore);
+        for i in 0..100 {
+            r.traffic(&format!("rr{i}---sn-hxb54vo-3gg6.googlevideo.com"), SILENCE);
+        }
+        assert_eq!(r.snapshot().events.len(), MAX_EVENTS);
+        assert!(serde_json::to_vec(&r.snapshot()).unwrap().len() < 16384);
+    }
+
+    #[test]
+    fn first_failure_can_be_inspected_and_reset_after_history_is_cleared() {
+        let r = YouTubeRetries::default();
+        r.allow(EDGE, Instant::now());
+        r.clear_history();
+        let state = r.snapshot();
+        assert!(state.events.is_empty() && state.exclusions.is_empty());
+        assert!(state.recorded[EDGE] <= timestamp());
+        r.restore(EDGE);
+        assert!(r.snapshot().recorded.is_empty());
+        assert_eq!(r.snapshot().events[0].kind, Decision::Reset);
+    }
+
+    #[test]
+    fn statistics_never_change_retry_or_exclusion_policy() {
+        let retries = YouTubeRetries::default();
+        for _ in 0..3 {
+            retries.traffic(EDGE, SILENCE);
+        }
+        let start = Instant::now();
+        assert!(retries.allow(EDGE, start));
+        retries.clear_statistics();
+        retries.clear_history();
+        assert!(!retries.allow(EDGE, start + STARTUP / 2));
+        assert!(retries.allow(EDGE, start + Duration::from_secs(600)));
+        assert_eq!(retries.exclusions()[EDGE], 3);
+        retries.traffic(EDGE, SILENCE);
+        assert!(retries.snapshot().recorded.is_empty());
+        assert_eq!(retries.snapshot().stats[EDGE].starts, 1);
     }
 
     async fn sockets() -> (TcpStream, TcpStream) {
@@ -507,7 +778,7 @@ mod tests {
             .await
             .unwrap();
             if streaming {
-                assert!(!retries.0.lock().unwrap().contains_key(name));
+                assert!(!retries.0.lock().unwrap().caches.contains_key(name));
             }
             if expect_reset {
                 assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut)

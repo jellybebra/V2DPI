@@ -1,6 +1,22 @@
 import Foundation
 import Darwin
 
+struct YouTubeStatus: Codable, Sendable {
+    struct Event: Codable, Sendable {
+        let at: Int64
+        let host, kind: String
+        let remaining: Int
+    }
+    struct Measurements: Codable, Sendable {
+        let starts, millis, retries, exclusions, skips: Int64
+    }
+    let network: String?
+    let session: Int64?
+    let stats: [String:Measurements]?
+    let recorded: [String:Int64]
+    let events: [Event]
+}
+
 struct HelperReply: Decodable, Sendable {
     let ok: Bool
     let running: Bool
@@ -8,6 +24,7 @@ struct HelperReply: Decodable, Sendable {
     let error: String?
     let version: String
     let priorityIndex: Int?
+    let youtubeStatus: YouTubeStatus?
     let youtubeExclusions: [String:Int]?
     let protocolVersion: Int?
     let selection: StrategySelection?

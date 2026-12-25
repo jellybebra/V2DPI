@@ -1,3 +1,5 @@
+#[cfg(windows)]
+pub use zapret_core::{YouTubeCommand, YouTubeSnapshot};
 mod profile;
 pub use v2dpi_profile::probe::ProbeTransport;
 pub use v2dpi_profile::wireguard::{proton_info, select_proton, validate as validate_wireguard};

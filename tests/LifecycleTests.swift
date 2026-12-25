@@ -71,9 +71,10 @@ final class FakeHelper: @unchecked Sendable {
         unlink(path)
     }
 
-    static func send(_ fd: Int32, running: Bool = false, ok: Bool = true, port: Int = 49946, policy: [String: Any]? = nil, networkKey: String? = nil, youtubeExclusions: [String:Int]? = nil, version: String = "development-helper") {
+    static func send(_ fd: Int32, running: Bool = false, ok: Bool = true, port: Int = 49946, policy: [String: Any]? = nil, networkKey: String? = nil, youtubeExclusions: [String:Int]? = nil, youtubeStatus: [String:Any]? = nil, version: String = "development-helper") {
         var value: [String: Any] = ["ok": ok, "running": running, "port": port,
             "version": version, "protocolVersion": 32, "error": ok ? NSNull() : "Network changed" as Any]
+        if let youtubeStatus { value["youtubeStatus"] = youtubeStatus }
         if let youtubeExclusions { value["youtubeExclusions"] = youtubeExclusions }
         if let policy { value["policy"] = policy }
         if let networkKey { value["networkKey"] = networkKey; value["networkInterface"] = "en0" }
@@ -1385,6 +1386,8 @@ struct LifecycleTests {
             var rejectFastOnce = false
             let edge = "rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com"
             var exclusions = [edge: 2]
+            var measurements = [edge: ["starts":5, "millis":321, "retries":2, "exclusions":1, "skips":1]]
+            var events: [[String:Any]] = [["host": edge, "at": 1234567890123, "kind": "skip", "remaining": 2]]
             let fake = try FakeHelper { command, request, fd in
                 if command == "start" {
                     let retry = (request["node"] as? [String: Any])?["fastConnectRetry"] as? Bool ?? false
@@ -1398,6 +1401,15 @@ struct LifecycleTests {
                     running = true
                 }
                 if command == "stop" { running = false }
+                if command == "clearYoutubeHistory" {
+                    precondition(request["host"] == nil)
+                    events = []
+                }
+                if command == "clearYoutubeStatistics" {
+                    precondition(request["host"] == nil)
+                    measurements = [:]
+                    events.append(["host": "", "at": 1234567890124, "kind": "statsReset", "remaining": 0])
+                }
                 if command == "restoreYoutube" {
                     precondition(request["host"] as? String == edge)
                     exclusions.removeValue(forKey: edge)
@@ -1407,7 +1419,7 @@ struct LifecycleTests {
                     return true
                 }
                 // A failed previous worker is a valid authenticated status, not a missing helper.
-                FakeHelper.send(fd, running: running, ok: (command != "status" || running) && !(failStop && command == "stop"), port: Int(port), youtubeExclusions: running ? exclusions : nil)
+                FakeHelper.send(fd, running: running, ok: (command != "status" || running) && !(failStop && command == "stop"), port: Int(port), youtubeExclusions: running ? exclusions : nil, youtubeStatus: running ? ["events": events, "recorded": [edge: 1234567890999], "session": 1234567890000, "network":"0123456789abcdef01234567", "stats":measurements] : nil)
                 if failStop && command == "stop" { return false }
                 return true
             }
@@ -1418,7 +1430,17 @@ struct LifecycleTests {
             if !failStop {
                 let listed = await service.refresh()
                 precondition(listed.youtubeExclusions == [edge: 2])
-                let restored = try await service.restoreYoutube(edge)
+                precondition(listed.youtubeStatus?.events.first?.kind == "skip")
+                precondition(listed.youtubeStatus?.stats?[edge]?.millis == 321)
+                precondition(listed.youtubeStatus?.recorded[edge] == 1234567890999)
+                let cleared = try await service.youtube(.clearHistory)
+                precondition(cleared.youtubeStatus?.events.isEmpty == true && cleared.youtubeExclusions == [edge:2])
+                precondition(cleared.youtubeStatus?.stats?[edge]?.millis == 321)
+                let reset = try await service.youtube(.clearStatistics)
+                precondition(reset.youtubeStatus?.events.first?.kind == "statsReset")
+                precondition(reset.youtubeExclusions == [edge: 2])
+                precondition(reset.youtubeStatus?.stats?.isEmpty == true)
+                let restored = try await service.youtube(.restore(edge))
                 precondition(restored.running && restored.youtubeExclusions.isEmpty)
                 precondition(fake.commands.filter { $0 == "start" }.count == 1)
                 let recovered = await service.networkDidWake()!

@@ -107,7 +107,33 @@ impl Drop for Engine {
     }
 }
 
+fn cache_network(interface: u32) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetIfEntry2, MIB_IF_ROW2};
+    let mut row = MIB_IF_ROW2 {
+        InterfaceIndex: interface,
+        ..Default::default()
+    };
+    // A GUID is associated with the network, unlike an adapter name or a DHCP address.
+    if unsafe { GetIfEntry2(&mut row) } != 0 {
+        return None;
+    }
+    let id = row.NetworkGuid;
+    if id.data1 == 0 && id.data2 == 0 && id.data3 == 0 && id.data4 == [0; 8] {
+        return None;
+    }
+    let digest = Sha256::new()
+        .chain_update(b"v2dpi-network-v1")
+        .chain_update(id.data1.to_le_bytes())
+        .chain_update(id.data2.to_le_bytes())
+        .chain_update(id.data3.to_le_bytes())
+        .chain_update(id.data4)
+        .finalize();
+    Some(format!("{digest:x}")[..24].to_owned())
+}
+
 pub struct Session {
+    cache_network: Option<String>,
     _trial: Option<zapret_core::trial::Service>,
     pub probe: v2dpi_profile::probe::ProbeTransport,
     tunnel: Engine,
@@ -144,14 +170,16 @@ impl std::fmt::Display for NetworkUnavailable {
 }
 
 impl Session {
-    pub fn youtube_exclusions(
+    pub fn youtube_status(
         &self,
-        restore: Option<&str>,
-    ) -> std::collections::BTreeMap<String, u8> {
-        if let Some(host) = restore {
-            self.broker.youtube_retries.restore(host);
+        command: Option<zapret_core::YouTubeCommand>,
+    ) -> zapret_core::YouTubeSnapshot {
+        if let Some(command) = command {
+            self.broker.youtube_retries.apply(command);
         }
-        self.broker.youtube_retries.exclusions()
+        let mut snapshot = self.broker.youtube_retries.snapshot();
+        snapshot.network.clone_from(&self.cache_network);
+        snapshot
     }
 
     pub fn active_index(&self) -> Option<usize> {
@@ -513,6 +541,7 @@ fn start_session(
     )?;
     let trial = crate::trial::start(&endpoint, network.clone()).ok();
     Ok(Session {
+        cache_network: cache_network(endpoint.interface),
         probe: v2dpi_profile::probe::ProbeTransport {
             trial: trial.as_ref().map(|s| s.endpoint.clone()),
             interface: endpoint.alias.clone(),

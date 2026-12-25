@@ -21,7 +21,7 @@ use tokio_rustls::{rustls, TlsConnector};
 mod doh;
 pub mod trial;
 mod youtube_start;
-pub use youtube_start::YouTubeRetries;
+pub use youtube_start::{YouTubeCommand, YouTubeRetries, YouTubeSnapshot};
 
 #[cfg(windows)]
 mod windows;

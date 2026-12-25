@@ -123,6 +123,12 @@ struct Response {
     )]
     youtube_exclusions: BTreeMap<String, u8>,
     #[serde(
+        default,
+        rename = "youtubeStatus",
+        skip_serializing_if = "Option::is_none"
+    )]
+    youtube_status: Option<zapret_core::YouTubeSnapshot>,
+    #[serde(
         rename = "networkKey",
         default,
         skip_serializing_if = "Option::is_none"
@@ -151,6 +157,7 @@ impl Response {
             probe: None,
             priority_index: None,
             youtube_exclusions: BTreeMap::new(),
+            youtube_status: None,
             network_key: None,
             network_interface: None,
             policy: None,
@@ -1121,7 +1128,10 @@ fn worker(
     {
         command.arg("--youtube-startup-retry");
         if capture {
-            command.arg("--cache-control").stdin(Stdio::inherit());
+            command
+                .arg("--cache-control")
+                .env("V2DPI_CACHE_NETWORK", &network.key()[..24])
+                .stdin(Stdio::inherit());
         }
     }
     runtime.broker = Some(command.spawn()?);
@@ -1259,22 +1269,20 @@ impl WorkerProcess {
             );
         }
     }
-    fn caches(&self, restore: Option<&str>) -> Result<BTreeMap<String, u8>> {
+    fn caches(
+        &self,
+        command: Option<zapret_core::YouTubeCommand>,
+    ) -> Result<zapret_core::YouTubeSnapshot> {
         let mut stream = self.lifetime.as_ref().context("Broker stopped")?;
         let timeout = Some(Duration::from_millis(150));
         stream.set_write_timeout(timeout)?;
         stream.set_read_timeout(timeout)?;
-        let name = restore.unwrap_or_default();
-        ensure!(
-            name.len() <= 64
-                && name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-')),
-            "Invalid cache name"
-        );
-        stream.write_all(format!("{name}\n").as_bytes())?;
+        let mut request = serde_json::to_vec(&command)?;
+        ensure!(request.len() < 160, "Invalid cache command");
+        request.push(b'\n');
+        stream.write_all(&request)?;
         let mut line = String::new();
-        BufReader::new(stream.take(4096)).read_line(&mut line)?;
+        BufReader::new(stream.take(32768)).read_line(&mut line)?;
         Ok(serde_json::from_str(&line)?)
     }
 
@@ -1416,31 +1424,45 @@ impl Controller {
                 Err(error) => self.reject(error),
             };
         }
-        if req.command == "status" || req.command == "restoreYoutube" {
+        if matches!(
+            req.command.as_str(),
+            "status" | "restoreYoutube" | "clearYoutubeHistory" | "clearYoutubeStatistics"
+        ) {
+            use zapret_core::YouTubeCommand;
             let mut status = self.status.clone();
-            let restore = req.command == "restoreYoutube";
-            if restore
-                && (self.owner != Some(session) || req.host.as_deref().is_none_or(str::is_empty))
-            {
-                return self.reject("Не удалось вернуть сервер YouTube");
-            }
-            if self.owner == Some(session)
-                && self
-                    .status
-                    .selection
-                    .custom
-                    .as_ref()
-                    .is_some_and(|p| p.youtube_startup_retry)
-            {
-                if let Some(worker) = &self.worker {
-                    match worker.caches(if restore { req.host.as_deref() } else { None }) {
-                        Ok(caches) => status.youtube_exclusions = caches,
-                        Err(_) if restore => {
-                            return self.reject("Не удалось вернуть сервер YouTube")
-                        }
-                        Err(_) => {}
-                    }
+            let command = match req.command.as_str() {
+                "clearYoutubeHistory" => Some(YouTubeCommand::ClearHistory),
+                "clearYoutubeStatistics" => Some(YouTubeCommand::ClearStatistics),
+                "restoreYoutube" => {
+                    let Some(host) = req.host.filter(|s| {
+                        s.len() <= 64
+                            && s.ends_with(".googlevideo.com")
+                            && s.bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-'))
+                    }) else {
+                        return self.reject("Неверное имя кэша YouTube");
+                    };
+                    Some(YouTubeCommand::Restore { host })
                 }
+                _ => None,
+            };
+            let change = command.is_some();
+            let worker = self.worker.as_ref().filter(|_| {
+                self.owner == Some(session)
+                    && self
+                        .status
+                        .selection
+                        .custom
+                        .as_ref()
+                        .is_some_and(|p| p.youtube_startup_retry)
+            });
+            match worker.map(|worker| worker.caches(command)) {
+                Some(Ok(caches)) => {
+                    status.youtube_exclusions = caches.exclusions.clone();
+                    status.youtube_status = Some(caches);
+                }
+                _ if change => return self.reject("Кэши YouTube недоступны для этого подключения"),
+                _ => {}
             }
             return status;
         }
@@ -1652,14 +1674,18 @@ fn cache_control(stream: UnixStream, retries: zapret_core::YouTubeRetries) -> Re
     let mut reader = BufReader::new(stream);
     loop {
         let mut line = String::new();
-        if reader.by_ref().take(66).read_line(&mut line)? == 0 {
+        if reader.by_ref().take(160).read_line(&mut line)? == 0 {
             return Ok(());
         }
-        let host = line.strip_suffix('\n').context("Invalid cache command")?;
-        if !host.is_empty() {
-            retries.restore(host);
+        let command = line.strip_suffix('\n').context("Invalid cache command")?;
+        if let Some(action) = serde_json::from_str(command)? {
+            retries.apply(action);
         }
-        let mut data = serde_json::to_vec(&retries.exclusions())?;
+        let mut snapshot = retries.snapshot();
+        snapshot.network = std::env::var("V2DPI_CACHE_NETWORK")
+            .ok()
+            .filter(|s| s.len() == 24 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        let mut data = serde_json::to_vec(&snapshot)?;
         data.push(b'\n');
         reader.get_mut().write_all(&data)?;
     }
@@ -2022,7 +2048,9 @@ mod tests {
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         controller
-            .write_all(b"rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com\n\n")
+            .write_all(
+                b"{\"restore\":{\"host\":\"rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com\"}}\nnull\n",
+            )
             .unwrap();
         assert!(lifetime_alive(worker.as_raw_fd()));
         let mut first = [0u8; 1];
@@ -2037,11 +2065,17 @@ mod tests {
             },
             1
         );
-        assert_eq!(first[0], b'r');
-        let handle = thread::spawn(move || cache_control(worker, Default::default()));
-        let mut reply = [0; 6];
-        controller.read_exact(&mut reply).unwrap();
-        assert_eq!(&reply, b"{}\n{}\n");
+        assert_eq!(first[0], b'{');
+        let counters = zapret_core::YouTubeRetries::default();
+        let initial = counters.snapshot();
+        let handle = thread::spawn(move || cache_control(worker, counters));
+        let mut replies = BufReader::new(&controller);
+        for _ in 0..2 {
+            let mut line = String::new();
+            replies.read_line(&mut line).unwrap();
+            let reply: zapret_core::YouTubeSnapshot = serde_json::from_str(&line).unwrap();
+            assert_eq!(reply, initial);
+        }
         drop(controller);
         handle.join().unwrap().unwrap();
     }

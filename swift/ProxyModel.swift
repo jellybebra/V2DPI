@@ -44,6 +44,7 @@ struct ProxyState: Sendable {
     var proton: [String:String]?
     var hasWireGuard: Bool { proton != nil }
     var priorityIndex: Int?
+    var youtubeStatus: YouTubeStatus?
     var youtubeExclusions: [String:Int] = [:]
     var port: UInt16 = 49956
     var running = false
@@ -54,6 +55,12 @@ struct ProxyState: Sendable {
     var configurations: [ProfileConfiguration] = []
     var selectedProfileID: String?
     var activeConfiguration: ProfileConfiguration?
+}
+
+enum YouTubeAction: Sendable {
+    case restore(String)
+    case clearHistory
+    case clearStatistics
 }
 
 actor ProxyService {
@@ -136,6 +143,7 @@ actor ProxyService {
     private var client: HelperClient?
     private var activeConfiguration: ProfileConfiguration?
     private var priorityIndex: Int?
+    private var youtubeStatus: YouTubeStatus?
     private var youtubeExclusions: [String:Int] = [:]
     private var running = false
     private var error: String?
@@ -313,6 +321,7 @@ actor ProxyService {
         let reply = try client!.request("start", port: port, selection: selection, node: node, wireguard: wireguard)
         activeConfiguration = configuration
         priorityIndex = reply.priorityIndex
+        youtubeStatus = reply.youtubeStatus
         youtubeExclusions = reply.youtubeExclusions ?? [:]
         running = reply.running
         logger.notice("Proxy start replied: ok=\(reply.ok), running=\(reply.running)")
@@ -354,16 +363,22 @@ actor ProxyService {
         selectedConfiguration?.selection ?? settings.selection ?? StrategySelection()
     }
 
-    func restoreYoutube(_ host: String) throws -> ProxyState {
+    func youtube(_ action: YouTubeAction) throws -> ProxyState {
         guard running, let client else { throw ProxyError("Подключение завершено") }
-        let reply = try client.request("restoreYoutube", timeout: 3, host: host)
-        guard reply.ok else { throw ProxyError(reply.error ?? "Не удалось вернуть сервер YouTube") }
+        let reply: HelperReply
+        switch action {
+        case .restore(let host): reply = try client.request("restoreYoutube", timeout: 3, host: host)
+        case .clearHistory: reply = try client.request("clearYoutubeHistory", timeout: 3)
+        case .clearStatistics: reply = try client.request("clearYoutubeStatistics", timeout: 3)
+        }
+        guard reply.ok else { throw ProxyError(reply.error ?? "Кэши YouTube недоступны для этого подключения") }
+        youtubeStatus = reply.youtubeStatus
         youtubeExclusions = reply.youtubeExclusions ?? [:]
         return state()
     }
 
     func state() -> ProxyState {
-        return ProxyState(proton: protonInfo, priorityIndex: running ? priorityIndex : nil, youtubeExclusions: running ? youtubeExclusions : [:], port: settings.port, running: running, enabled: settings.lastEnabled, fastRetry: selectedConfiguration?.fastRetry ?? settings.fastRetry ?? false, error: error, selection: selection, configurations: settings.configurations ?? [], selectedProfileID: settings.selectedProfileID, activeConfiguration: activeConfiguration)
+        return ProxyState(proton: protonInfo, priorityIndex: running ? priorityIndex : nil, youtubeStatus: running ? youtubeStatus : nil, youtubeExclusions: running ? youtubeExclusions : [:], port: settings.port, running: running, enabled: settings.lastEnabled, fastRetry: selectedConfiguration?.fastRetry ?? settings.fastRetry ?? false, error: error, selection: selection, configurations: settings.configurations ?? [], selectedProfileID: settings.selectedProfileID, activeConfiguration: activeConfiguration)
     }
 
     func choose(_ candidate: ProxyServer) -> ProxyState {
@@ -816,6 +831,7 @@ actor ProxyService {
                 }
                 running = reply.running
                 priorityIndex = reply.priorityIndex
+                youtubeStatus = reply.youtubeStatus
                 youtubeExclusions = reply.youtubeExclusions ?? [:]
                 if !reply.ok { error = reply.error ?? "Ошибка сетевого помощника" }
             } catch {
@@ -1229,8 +1245,8 @@ final class ProxyModel: ObservableObject {
         probes.setFastRetry(newState.fastRetry)
     }
 
-    func restoreYoutube(_ host: String) async throws {
-        update(try await service.restoreYoutube(host))
+    func youtube(_ action: YouTubeAction) async throws {
+        update(try await service.youtube(action))
     }
 
     func setFastRetry(_ enabled: Bool) {

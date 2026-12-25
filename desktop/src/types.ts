@@ -72,7 +72,18 @@ export interface Routes {
 export interface ProtonInfo { original?: string | null; selected?: string | null }
 export interface ProtonPeer { name: string; ip: string; publicKey: string }
 export interface ProtonSelection { source?: string; server?: ProtonPeer }
+export interface YouTubeEvent {
+  at: number
+  host: string
+  kind: "statsReset" | "forget" | "retry" | "exclude" | "skip" | "restore" | "reset" | "traffic" | "evict"
+  remaining: number
+}
 export interface Snapshot {
+  youtubeStatus?: {
+    network?: string | null
+    session?: number
+    stats?: import("./cacheArchive").Totals
+    recorded: Record<string, number>; events: YouTubeEvent[] } | null
   youtubeExclusions?: Record<string, number>
   proton?: ProtonInfo | null
   routes?: Routes
@@ -102,6 +113,8 @@ export interface Snapshot {
   notice?: string | null
 }
 export type Action =
+  | { type: "clearYoutubeStatistics" }
+  | { type: "clearYoutubeHistory" }
   | { type: "restoreYoutube"; host: string }
   | { type: "setTheme"; theme: Theme }
   | { type: "setHideOnStartup" | "setShowInDock"; enabled: boolean }

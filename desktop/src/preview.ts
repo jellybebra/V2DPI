@@ -21,7 +21,7 @@ export async function previewRoutes(current: Snapshot, routes: Routes): Promise<
       })
   const json = JSON.stringify(built.entry.document, null, 2)
   return {
-    ...current, youtubeExclusions: routes.youtube === "zapret" ? current.youtubeExclusions : undefined, routes: built.routes, selectedProfile: builtIn.id, needsVless: usesVless(json),
+    ...current, youtubeStatus: routes.youtube === "zapret" ? current.youtubeStatus : undefined, youtubeExclusions: routes.youtube === "zapret" ? current.youtubeExclusions : undefined, routes: built.routes, selectedProfile: builtIn.id, needsVless: usesVless(json),
     profiles: current.profiles.map(p => p.recommended ? { ...p, document: json } : p),
   }
 }
@@ -35,10 +35,14 @@ const previewRelease = "0.1.1"
 let options: FinderOptions = {sourceText:"https://example.com/sub", countries:"", requireUdp:true, continuous:true, speedTest:false, publish:false, worker:"", readToken:"", writeToken:"", r2:false}
 export function previewFinderOptions() { return {...options} }
 export async function createPreview(): Promise<Snapshot> {
+  const now = Date.now()
+  const a = "rr1---sn-hxb54vo-3gg6.googlevideo.com"
+  const b = "rr1---sn-gvnuxaxjvh-3gg6.googlevideo.com"
+  const c = "rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com"
   const theme = localStorage.getItem("preview-theme")
   const updated = localStorage.getItem("preview-app-version") === previewRelease
   const routes: Routes = { youtube: "zapret", discord: "zapret", telegram: "ws", meta: "zapret", twitter: "zapret", other: "zapret", ru: "direct", remaining: "direct" }
-  return previewRoutes({
+  const initial = await previewRoutes({
     theme: theme === "light" || theme === "dark" ? theme : "system",
     hideOnStartup: localStorage.getItem("preview-hide-on-startup") !== "false", connectionReport: true,
     showInDock: navigator.platform.includes("Mac") ? localStorage.getItem("preview-show-in-dock") === "true" : undefined,
@@ -49,11 +53,38 @@ export async function createPreview(): Promise<Snapshot> {
     ],
     catalogUpdate: { available: true, busy: false },
     selectedProfile: "builtin", selectedServer: "ams", auto: false, enabled: true, busy: false,
-    youtubeExclusions: { "rr2---sn-gvnuxaxjvh-3ggl.googlevideo.com": 3, "rr5---sn-gvnuxaxjvh-3ggl.googlevideo.com": 1 },
+    youtubeExclusions: { [a]: 3, [b]: 1 },
+    youtubeStatus: {
+      network: "de453891dc11248573aee693", session: now - 240000,
+      stats: {
+        [a]: {starts: 8,millis: 1344,retries: 2,exclusions:1,skips:0},
+        [b]: {starts: 2,millis: 680,retries: 2,exclusions:1,skips:2},
+        [c]: {starts: 4,millis: 800,retries: 1,exclusions:0,skips:0},
+      },
+      recorded: { [a]: now - 12000, [b]: now - 85000, [c]: now - 50000 },
+      events: [
+        { host: a, kind: "exclude", at: now - 12000, remaining: 3 },
+        { host: a, kind: "retry", at: now - 23000, remaining: 0 },
+        { host: c, kind: "retry", at: now - 50000, remaining: 0 },
+        { host: b, kind: "skip", at: now - 51000, remaining: 1 },
+        { host: b, kind: "skip", at: now - 74000, remaining: 2 },
+        { host: b, kind: "exclude", at: now - 85000, remaining: 3 },
+        { host: b, kind: "retry", at: now - 96000, remaining: 0 },
+        { host: a, kind: "traffic", at: now - 164000, remaining: 0 },
+      ],
+    },
     port: 49956, autostart: false, checking: false,
     update: { version: updated ? previewRelease : "0.1.0", nextVersion: updated ? null : previewRelease, available: !updated, busy: false, status: "" },
     finder: { running: false, phase: "", tested: 0, candidates: 0, found: 0 },
   }, routes)
+  // Include a legacy personal copy so the opt-in migration can be tried without a live helper.
+  const legacy = JSON.parse(initial.profiles[0].document!)
+  legacy.name = initial.profiles[1].name
+  for (const section of [legacy.routing, legacy.dns]) {
+    section.rules = section.rules.filter((rule: {domain?: string[]}) => !rule.domain?.includes(a))
+  }
+  initial.profiles[1].document = JSON.stringify(legacy)
+  return initial
 }
 
 function reorder<T extends {id:string}>(all: T[], member: (item:T) => boolean, ids: string[]): T[] {
@@ -91,16 +122,35 @@ export function previewAction(current: Snapshot, action: Action): Snapshot {
     case "setHideOnStartup": s.hideOnStartup = action.enabled; localStorage.setItem("preview-hide-on-startup", String(action.enabled)); break
     case "setShowInDock": s.showInDock = action.enabled; localStorage.setItem("preview-show-in-dock", String(action.enabled)); break
     case "importProfile": return previewAction(current, {type: "saveProfile", id: action.id ?? "", json: action.json})
+    case "clearYoutubeStatistics":
+      if (s.youtubeStatus) {
+        s.youtubeStatus.stats = {}
+        s.youtubeStatus.events.unshift({ host:"",kind:"statsReset",at:Date.now(),remaining:0 })
+      }
+      break
+    case "clearYoutubeHistory":
+      if (s.youtubeStatus) s.youtubeStatus.events = []
+      break
     case "restoreYoutube":
+      if (s.youtubeStatus?.recorded[action.host]) {
+        delete s.youtubeStatus.recorded[action.host]
+        s.youtubeStatus.events.unshift({ host: action.host, kind: s.youtubeExclusions?.[action.host] ? "restore" : "reset", at: Date.now(), remaining: 0 })
+      }
       if (s.youtubeExclusions) delete s.youtubeExclusions[action.host]
       break
     case "toggle":
       if (!s.enabled && !s.selectedProfile) throw Error("Сначала выберите профиль")
       s.enabled = !s.enabled
+      s.youtubeStatus = s.enabled && s.routes?.youtube === "zapret" ? { events: [], recorded: {} } : undefined
       s.youtubeExclusions = undefined
       break
     case "selectServer": s.selectedServer = action.id; s.auto = false; break
-    case "selectProfile": s.selectedProfile = action.id; break
+    case "selectProfile":
+      s.selectedProfile = action.id
+      s.youtubeExclusions = undefined
+      s.youtubeStatus = s.enabled && s.profiles.find(p => p.id === action.id)?.recommended && s.routes?.youtube === "zapret"
+        ? { events: [], recorded: {} } : undefined
+      break
     case "setAuto": s.auto = action.enabled; break
     case "reorderProfiles":
       s.profiles = reorder(s.profiles, item => !item.recommended, action.ids)

@@ -59,7 +59,7 @@ impl Request {
 
 #[derive(Serialize, Deserialize)]
 pub enum Update {
-    Youtube(std::collections::BTreeMap<String, u8>),
+    Youtube(v2dpi_windows_network::YouTubeSnapshot),
     Connected,
     Recovering,
     Probe(v2dpi_windows_network::ProbeTransport),
@@ -72,7 +72,9 @@ pub enum Update {
 #[serde(untagged)]
 enum Change {
     Profile(Request),
-    RestoreYoutube { host: String },
+    Youtube {
+        command: v2dpi_windows_network::YouTubeCommand,
+    },
 }
 
 pub struct Connection {
@@ -82,9 +84,9 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn restore_youtube(&self, host: String) -> Result<(), String> {
+    pub fn youtube(&self, command: v2dpi_windows_network::YouTubeCommand) -> Result<(), String> {
         self.changes
-            .send(Change::RestoreYoutube { host })
+            .send(Change::Youtube { command })
             .map_err(|_| "Сетевой помощник завершился".into())
     }
 
@@ -428,7 +430,7 @@ fn run_session(pipe: &mut File, directory: &Path) -> Result<(), String> {
             }
         },
         v2dpi_windows_network::Session::active_index,
-        v2dpi_windows_network::Session::youtube_exclusions,
+        v2dpi_windows_network::Session::youtube_status,
         |s| Some(s.probe.clone()),
     )
 }
@@ -438,14 +440,17 @@ fn serve<S>(
     mut start: impl FnMut(&Request) -> Result<S, SessionError>,
     failure: impl Fn(&mut S) -> Option<SessionError>,
     active: impl Fn(&S) -> Option<usize>,
-    caches: impl Fn(&S, Option<&str>) -> std::collections::BTreeMap<String, u8>,
+    caches: impl Fn(
+        &S,
+        Option<v2dpi_windows_network::YouTubeCommand>,
+    ) -> v2dpi_windows_network::YouTubeSnapshot,
     probe: impl Fn(&S) -> Option<v2dpi_windows_network::ProbeTransport>,
 ) -> Result<(), String> {
     let mut request: Request =
         serde_json::from_slice(&read_frame(pipe)?).map_err(|e| e.to_string())?;
     request.validate()?;
     let mut session = start(&request).map_err(SessionError::message)?;
-    let mut exclusions = std::collections::BTreeMap::new();
+    let mut exclusions = v2dpi_windows_network::YouTubeSnapshot::default();
     let mut previous = None;
     let mut checked = None::<Instant>;
     let publish = |pipe: &mut File, session: &S| -> Result<(), String> {
@@ -467,8 +472,8 @@ fn serve<S>(
             }
             let next = match serde_json::from_slice(&command).map_err(|e| e.to_string())? {
                 Change::Profile(request) => request,
-                Change::RestoreYoutube { host } => {
-                    exclusions = caches(&session, Some(&host));
+                Change::Youtube { command } => {
+                    exclusions = caches(&session, Some(command));
                     write_json(pipe, &Update::Youtube(exclusions.clone()))?;
                     continue;
                 }
@@ -574,7 +579,7 @@ fn recover<S>(
             // A profile switch can cross the Recovering notification in transit.
             if matches!(
                 serde_json::from_slice::<Change>(&frame).map_err(|e| e.to_string())?,
-                Change::RestoreYoutube { .. }
+                Change::Youtube { .. }
             ) {
                 continue;
             }

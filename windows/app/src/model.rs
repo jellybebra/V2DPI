@@ -36,7 +36,7 @@ pub struct Model {
     pub recovering: bool,
     pub checking: bool,
     pub priority_index: Option<usize>,
-    pub youtube_exclusions: std::collections::BTreeMap<String, u8>,
+    pub youtube: network::YouTubeSnapshot,
     pub pending_server: Option<usize>,
     pub notice: Option<String>,
     connection: Option<Connection>,
@@ -111,7 +111,7 @@ impl Model {
             recovering: false,
             checking: false,
             priority_index: None,
-            youtube_exclusions: Default::default(),
+            youtube: Default::default(),
             pending_server: None,
             notice: autostart.as_ref().err().cloned(),
             connection: None,
@@ -334,15 +334,16 @@ impl Model {
         !self.exiting && (!self.busy || self.recovering)
     }
 
-    pub fn restore_youtube(&mut self, host: String) -> Result<(), String> {
-        if self.youtube_exclusions.contains_key(&host) {
-            self.connection
-                .as_ref()
-                .ok_or("Подключение завершено")?
-                .restore_youtube(host.clone())?;
-            self.youtube_exclusions.remove(&host);
+    pub fn youtube(&self, command: network::YouTubeCommand) -> Result<(), String> {
+        if let network::YouTubeCommand::Restore { host } = &command {
+            if !self.youtube.recorded.contains_key(host) {
+                return Ok(());
+            }
         }
-        Ok(())
+        self.connection
+            .as_ref()
+            .ok_or("Подключение завершено")?
+            .youtube(command)
     }
 
     pub fn toggle(&mut self) {
@@ -517,12 +518,10 @@ impl Model {
                 }
             };
             match event {
-                Update::Youtube(exclusions) if !self.stopping => {
-                    self.youtube_exclusions = exclusions
-                }
+                Update::Youtube(exclusions) if !self.stopping => self.youtube = exclusions,
                 Update::Priority(index) if !self.stopping => self.priority_index = index,
                 Update::Recovering if !self.stopping => {
-                    self.youtube_exclusions.clear();
+                    self.youtube = Default::default();
                     self.recovering = true;
                     self.enabled = false;
                     self.busy = true;
@@ -549,7 +548,7 @@ impl Model {
                     self.busy = self.recovering;
                     self.pending_server = None;
                     if result.is_ok() {
-                        self.youtube_exclusions.clear();
+                        self.youtube = Default::default();
                         self.priority_index = None;
                     }
                     let candidate = self.candidate.take();
@@ -568,7 +567,7 @@ impl Model {
                     }
                 }
                 Update::Ended(result) => {
-                    self.youtube_exclusions.clear();
+                    self.youtube = Default::default();
                     let stopping = self.stopping;
                     self.connection = None;
                     self.priority_index = None;

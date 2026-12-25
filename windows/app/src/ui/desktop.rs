@@ -6,6 +6,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
+use v2dpi_windows_network::YouTubeCommand;
 use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
 // A JSON string can encode one control byte as six ASCII bytes.
@@ -33,6 +34,8 @@ enum Action {
         json: String,
         id: Option<String>,
     },
+    ClearYoutubeStatistics,
+    ClearYoutubeHistory,
     RestoreYoutube {
         host: String,
     },
@@ -447,7 +450,11 @@ impl Desktop {
                               "busy": self.model.checking_catalog(), "error": self.model.catalog_error},
             "refreshingGroup": self.model.refreshing_subscription().map(server_id),
             "refreshedUntil": refreshed_until,
-            "youtubeExclusions": self.model.youtube_exclusions,
+            "youtubeExclusions": self.model.youtube.exclusions,
+            "youtubeStatus": settings.current_profile()
+                .and_then(|profile| serde_json::from_str::<serde_json::Value>(&profile.json).ok())
+                .filter(|doc| self.model.enabled && doc["youtubeStartupRetry"] == true)
+                .map(|_| &self.model.youtube),
             "enabled": self.model.enabled, "recovering": self.model.recovering, "busy": self.model.busy || self.model.downloading(),
             "checking": self.model.checking, "auto": settings.cascade.enabled,
             "priority": settings.priority_indices().into_iter().map(|i| &servers[i]["id"]).collect::<Vec<_>>(),
@@ -518,7 +525,9 @@ impl Desktop {
             RefreshProfiles => self.model.request_catalog(CatalogRequest::Apply),
             Toggle => self.model.toggle(),
             _ if self.model.busy => return Err("Дождитесь завершения переключения".into()),
-            RestoreYoutube { host } => self.model.restore_youtube(host)?,
+            ClearYoutubeStatistics => self.model.youtube(YouTubeCommand::ClearStatistics)?,
+            ClearYoutubeHistory => self.model.youtube(YouTubeCommand::ClearHistory)?,
+            RestoreYoutube { host } => self.model.youtube(YouTubeCommand::Restore { host })?,
             SetPort { port } => self.model.set_port(port, hwnd)?,
             SetAutostart { enabled } => self.model.set_autostart(enabled)?,
             SetTheme { theme } => {

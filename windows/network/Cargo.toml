@@ -16,6 +16,7 @@ url = "2"
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
+sha2 = "0.10"
 tokio.workspace = true
 socket2 = "0.6"
 zapret-core = { path = "../../crates/zapret-core" }
