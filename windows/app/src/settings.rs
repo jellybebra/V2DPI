@@ -784,8 +784,8 @@ mod tests {
             (
                 Some(ForeignExit::Proton),
                 ForeignExit::Proton,
-                Some(WireGuardHop::Vless),
-                true,
+                None,
+                false,
                 true,
             ),
         ] {
@@ -869,7 +869,7 @@ mod tests {
             },
             all.clone(),
             Routes {
-                wireguard_via: Some(WireGuardHop::Vless),
+                wireguard_via: Some(WireGuardHop::Warp),
                 ..all.clone()
             },
         ] {

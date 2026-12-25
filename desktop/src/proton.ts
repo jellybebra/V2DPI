@@ -32,9 +32,9 @@ export function selectionFor(item: Candidate, source?: string) {
   return { source, server: n && { name: n.name, ip: n.ip, publicKey: n.publicKey } }
 }
 
-export async function checkProton(item: Candidate, hop: string, source?: string): Promise<Metric> {
+export async function checkProton(item: Candidate, source?: string): Promise<Metric> {
   if (!isTauri()) throw Error("Проверка доступна в приложении V2DPI")
-  const payload = { selection: selectionFor(item, source), hop }
+  const payload = { selection: selectionFor(item, source), hop: "warp" }
   const reply = await invoke<{metric: Metric}>("probe_proton", { payload })
   return reply.metric
 }
@@ -43,7 +43,7 @@ export function withProtonRoute(routes: Routes, patch: Partial<Routes>): Routes 
   // A missing chatgpt field in older snapshots meant "follow wireguardVia".
   const next: Routes = { ...routes, chatgpt: routes.chatgpt ?? (routes.wireguardVia ? "proton" : "vless"), ...patch }
   const active = Object.values(next).some(value => value === "proton" || value === "mixedProton")
-  if (active) next.wireguardVia ??= "warp"
+  if (active) next.wireguardVia = "warp"
   else {
     delete next.wireguardVia
     delete next.chatgpt

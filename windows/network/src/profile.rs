@@ -545,15 +545,13 @@ mod tests {
             ("direct", 0),
             ("vless", 49957),
             ("wireguard-warp", 0),
-            ("wireguard-vless", 49957),
+            ("wireguard-vless", 0),
         ] {
             let mut profile = builtin(Path::new("direct-zapret.json")).unwrap();
             profile["routing"]["final"] = json!(exit);
             let mut cfg = sing_config(&profile, vless_port, 49222, 49223).unwrap();
-            if exit == "wireguard-warp" {
-                cfg["outbounds"][3] = transport::outbound("warp", 49958);
-            }
             if exit.starts_with("wireguard-") {
+                cfg["outbounds"][3] = transport::outbound("warp", 49958);
                 assert!(wireguard::configure(&mut cfg, None).is_err());
                 wireguard::configure(&mut cfg, Some(&conf)).unwrap();
                 assert_eq!(cfg["endpoints"][0]["tag"], exit);

@@ -10,7 +10,6 @@ import { ProtonServers } from "./ProtonServers"
 import { flag, withoutProton, selectionFor, type Candidate, type Metric, originalServer, protonServers, type ProtonNode } from "./proton"
 import type { Act, ProtonInfo, ProtonSelection, Routes } from "./types"
 
-type Hop = NonNullable<Routes["wireguardVia"]>
 const regions = new Intl.DisplayNames(["ru"], { type: "region" })
 const countryName = (code: string) => code === "US" ? "США" : regions.of(code) ?? code
 const countryOf = (name?: string | null) => name?.match(/^[A-Z]{2}/)?.[0] ?? "US"
@@ -30,14 +29,13 @@ export function ProtonPicker({ routes, saved, act, request, closeRequest, disabl
   const current = saved?.selected || saved?.original
   const [open, setOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
-  const hop = request?.wireguardVia ?? active ?? "warp"
   const [message, setMessage] = useState("")
   const [source, setSource] = useState("")
   const [imported, setImported] = useState<string | null>(null)
   const [removing, setRemoving] = useState(false)
   const [nodes, setNodes] = useState<ProtonNode[]>([])
   const [results, setResults] = useState<Record<string, Metric>>({})
-  const tested = useRef<{ hop: Hop; at: number } | null>(null)
+  const testedAt = useRef(0)
   const [testing, setTesting] = useState(false)
   const [loading, setLoading] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -61,7 +59,7 @@ export function ProtonPicker({ routes, saved, act, request, closeRequest, disabl
   }, [request])
 
   function show(value: boolean) {
-    if (value && (tested.current?.hop !== hop || Date.now() - tested.current.at > 300000)) setResults({})
+    if (value && Date.now() - testedAt.current > 300000) setResults({})
     if (!value && config.current) setResults({})
     ++revision.current
     config.current = undefined
@@ -232,11 +230,11 @@ export function ProtonPicker({ routes, saved, act, request, closeRequest, disabl
                 </SelectContent>
               </Select>
               <ProtonServers skipActive={active && routes.chatgpt === "vless" && !source ? current ?? undefined : undefined}
-                key={hop + "-" + revision.current} items={items} country={country}
+                key={revision.current} items={items} country={country}
                 choice={choice} choose={setChoice} loading={loading} refresh={() => void refresh()}
-                hop={hop} disabled={disabled} hasKey={!!(source || saved) && !message}
+                disabled={disabled} hasKey={!!(source || saved) && !message}
                 results={results} setResults={setResults} source={() => config.current}
-                onBusy={busy => { if (busy) tested.current = {hop, at: Date.now()}; setTesting(busy) }} busy={testing} />
+                onBusy={busy => { if (busy) testedAt.current = Date.now(); setTesting(busy) }} busy={testing} />
               {original && freeNode(original) && countryOf(original) !== country && <Button variant="link" disabled={testing} size="xs" className="justify-self-start px-0"
                 onClick={() => { setCountry(countryOf(original)); setChoice("file") }}>
                 Вернуться к серверу из файла

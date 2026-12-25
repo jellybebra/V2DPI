@@ -1,16 +1,16 @@
 //! A WireGuard profile is a local credential. Only the outbound tag
-//! (including the first hop) is portable.
+//! is portable. Proton VPN always connects through WARP.
 use crate::transport;
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::net::Ipv4Addr;
 
-const HOPS: [&str; 2] = ["vless", "warp"];
+// Keep legacy tags intact so saved policy snapshots and DNS detours still match.
+const TAGS: [&str; 2] = ["wireguard-warp", "wireguard-vless"];
 
 pub fn matches(tag: &str, requested: &str) -> bool {
-    tag.strip_prefix("wireguard-")
-        .is_some_and(|hop| HOPS.contains(&hop) && (requested == hop || requested == "wireguard"))
+    TAGS.contains(&tag) && matches!(requested, "warp" | "wireguard")
 }
 
 fn key(value: &str) -> Result<&str> {
@@ -196,18 +196,17 @@ pub fn validate(text: &str) -> Result<()> {
 }
 
 pub fn configure(config: &mut Value, credential: Option<&str>) -> Result<()> {
-    for hop in HOPS {
-        let tag = format!("wireguard-{hop}");
-        if !transport::uses(&config["route"], &config["dns"], None, &tag) {
+    for tag in TAGS {
+        if !transport::uses(&config["route"], &config["dns"], None, tag) {
             continue;
         }
         ensure!(
             config.get("endpoints").is_none(),
-            "Выберите один маршрут до WireGuard"
+            "В профиле смешаны старые и новые маршруты Proton VPN"
         );
         let mut wg = endpoint(credential.context("Выберите файл .conf из Proton VPN")?)?;
         wg["tag"] = json!(tag);
-        wg["detour"] = json!(hop);
+        wg["detour"] = json!("warp");
         config["endpoints"] = json!([wg]);
     }
     Ok(())
@@ -215,13 +214,12 @@ pub fn configure(config: &mut Value, credential: Option<&str>) -> Result<()> {
 
 // Profile validation has no access to the user's key.
 pub fn check_outbounds(config: &mut Value) {
-    for hop in HOPS {
-        let tag = format!("wireguard-{hop}");
-        if transport::uses(&config["route"], &config["dns"], None, &tag) {
+    for tag in TAGS {
+        if transport::uses(&config["route"], &config["dns"], None, tag) {
             config["outbounds"]
                 .as_array_mut()
                 .unwrap()
-                .push(transport::outbound(&tag, 0));
+                .push(transport::outbound(tag, 0));
         }
     }
 }
@@ -289,14 +287,13 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_depends_on_selected_hop_only_and_requires_a_key() {
-        for hop in HOPS {
-            let tag = format!("wireguard-{hop}");
+    fn current_and_legacy_endpoints_require_warp_and_a_key() {
+        for tag in TAGS {
             let mut cfg = json!({"route":{"rules":[{"outbound":tag}]},"outbounds":[]});
-            for requested in HOPS {
+            for requested in ["warp", "vless"] {
                 assert_eq!(
                     transport::uses(&cfg["route"], &Value::Null, None, requested),
-                    hop == requested
+                    requested == "warp"
                 );
             }
             assert!(transport::uses(
@@ -308,7 +305,7 @@ mod tests {
             assert!(configure(&mut cfg, None).is_err());
             configure(&mut cfg, Some(&sample())).unwrap();
             assert_eq!(cfg["endpoints"][0]["tag"], tag);
-            assert_eq!(cfg["endpoints"][0]["detour"], hop);
+            assert_eq!(cfg["endpoints"][0]["detour"], "warp");
         }
     }
 }

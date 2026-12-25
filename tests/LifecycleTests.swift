@@ -1201,9 +1201,10 @@ struct LifecycleTests {
         try await model.configureProfile(choices)
         let wireguardState = await ProxyService(settingsURL: settings).state()
         let built = wireguardState.configurations.first { $0.key == saved.key }!
+        choices.wireguardVia = "warp"
         precondition(wireguardState.hasWireGuard && built.routes == choices)
         let exportedWireGuard = try EditableProfileConfiguration(built).text()
-        precondition(exportedWireGuard.contains("wireguard-vless") && !exportedWireGuard.contains(secret))
+        precondition(exportedWireGuard.contains("wireguard-warp") && !exportedWireGuard.contains("wireguard-vless") && !exportedWireGuard.contains(secret))
         precondition(!model.connectionReport(version: "test").contains(secret))
         do {
             try await model.configureProfile(choices, wireguard: "invalid")

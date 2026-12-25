@@ -57,7 +57,7 @@ export interface SiteRule {
 }
 export interface Routes {
   myRules?: SiteRule[]
-  wireguardVia?: Tunnel
+  wireguardVia?: "warp"
   chatgpt?: "vless" | "proton"
   foreign?: "vless" | "proton"
   youtube: Service

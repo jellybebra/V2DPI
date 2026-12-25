@@ -3,7 +3,7 @@ import type { Action, FinderOptions, Routes, Snapshot } from "./types"
 
 export function usesVless(json: string) {
   const doc = JSON.parse(json)
-  const vless = (tag?: string) => tag === "vless" || tag === "wireguard-vless"
+  const vless = (tag?: string) => tag === "vless"
   const check = (r: {outbound?: string; rules?: typeof doc.routing.rules}): boolean =>
     vless(r.outbound) || !!r.rules?.some(check)
   return vless(doc.routing.final) || doc.routing.rules.some(check) || doc.telegramWsFallback === "vless" ||

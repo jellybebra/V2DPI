@@ -1,12 +1,11 @@
 import { useId } from "react"
 import { RadioGroup } from "radix-ui"
-import { AtSign, Bot, Camera, Gamepad2, Globe, MapPin, Play, Send, Shield } from "lucide-react"
+import { AtSign, Bot, Camera, Gamepad2, Globe, MapPin, Play, Send } from "lucide-react"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./components/ui/select"
 import { withProtonRoute } from "./proton"
 import type { Routes } from "./types"
 
-const hops = { warp: "WARP", vless: "VLESS" }
-const exits = { ...hops, proton: "Proton VPN" }
+const exits = { warp: "WARP", vless: "VLESS", proton: "Proton VPN" }
 const foreign = { vless: "VLESS", proton: "Proton VPN" }
 const traffic = { direct: "Напрямую", ...exits }
 const service = { zapret: "zapret", ...exits }
@@ -22,7 +21,6 @@ const other = {
 
 const rows = [
   ["chatgpt", "ChatGPT", Bot, foreign],
-  ["wireguardVia", "Proton VPN", Shield, hops],
   ["youtube", "YouTube", Play, service],
   ["discord", "Discord", Gamepad2, service],
   ["telegram", "Telegram", Send, { ws: "WebSocket", ...exits }],
@@ -44,7 +42,6 @@ export function ProfileRoutes({routes, change, disabled, canVless}: {
   return (
     <div className="profile-routes">
       {rows.map(([field, label, Icon, options]) => {
-        if (field === "wireguardVia" && !routes.wireguardVia) return null
         const update = (value: string) => change(withProtonRoute(routes, { [field]: value }))
         const selected = routes[field] ?? (field === "chatgpt" && routes.wireguardVia ? "proton" : "vless")
         const entries = Object.entries(options)

@@ -53,17 +53,9 @@ impl Service {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WireGuardHop {
+    // Older settings used this field both as a selector and a Proton-enabled flag.
+    #[serde(alias = "vless")]
     Warp,
-    Vless,
-}
-
-impl WireGuardHop {
-    fn tag(self) -> &'static str {
-        match self {
-            Self::Warp => "warp",
-            Self::Vless => "vless",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -205,7 +197,7 @@ impl Catalog {
             .as_mut()
             .map(|r| std::mem::take(&mut r.my_rules))
             .unwrap_or_default();
-        let (via, chatgpt, foreign) = if let Some(r) = &mut routes {
+        let (chatgpt, foreign) = if let Some(r) = &mut routes {
             let hop = r.wireguard_via.take();
             let legacy = if hop.is_some() && !r.uses_proton() {
                 ForeignExit::Proton
@@ -213,12 +205,11 @@ impl Catalog {
                 ForeignExit::Vless
             };
             (
-                hop,
                 r.chatgpt.take().unwrap_or(legacy),
                 std::mem::take(&mut r.foreign),
             )
         } else {
-            (None, ForeignExit::Vless, ForeignExit::Vless)
+            (ForeignExit::Vless, ForeignExit::Vless)
         };
         let (mut entry, mut routes) = if let Some(mut routes) = routes {
             if let Some(scope) = routes.scope.take() {
@@ -292,9 +283,8 @@ impl Catalog {
         routes.foreign = foreign;
         routes.chatgpt = Some(chatgpt);
         if routes.uses_proton() {
-            let hop = via.unwrap_or(WireGuardHop::Warp);
-            routes.wireguard_via = Some(hop);
-            self.bind_proton(&mut entry.document, hop)?;
+            routes.wireguard_via = Some(WireGuardHop::Warp);
+            self.bind_proton(&mut entry.document)?;
         } else {
             routes.chatgpt = None;
         }
@@ -311,8 +301,8 @@ impl Catalog {
 
     // Resolve the shared exit once, after service and region precedence has
     // been decided. Only the resulting wireguard-* tags leave the composer.
-    fn bind_proton(&self, doc: &mut Value, hop: WireGuardHop) -> Result<()> {
-        let tag = json!(format!("wireguard-{}", hop.tag()));
+    fn bind_proton(&self, doc: &mut Value) -> Result<()> {
+        let tag = json!("wireguard-warp");
         let mut resolver = self.source("all-vless")?.document["dns"]["servers"]
             .as_array()
             .and_then(|servers| servers.iter().find(|s| s["tag"] == "vless-dns"))
@@ -884,23 +874,17 @@ mod tests {
                 .unwrap()
                 .entry
                 .document;
-            for hop in [WireGuardHop::Vless, WireGuardHop::Warp] {
-                let choice = Routes {
-                    wireguard_via: Some(hop),
-                    ..base.clone()
-                };
+            for legacy in ["vless", "warp"] {
+                let mut saved = json!(base);
+                saved["wireguardVia"] = json!(legacy);
+                let choice: Routes = serde_json::from_value(saved).unwrap();
                 let built = catalog.built_in("", Some(choice.clone())).unwrap();
                 assert_eq!(built.routes.chatgpt, Some(ForeignExit::Proton));
-                assert_eq!(built.routes.wireguard_via, choice.wireguard_via);
+                assert_eq!(built.routes.wireguard_via, Some(WireGuardHop::Warp));
                 let mut doc = built.entry.document;
                 validation::parse(&doc.to_string()).unwrap();
-                let expected = format!("wireguard-{}", hop.tag());
-                assert!(transport::uses(
-                    &doc["routing"],
-                    &doc["dns"],
-                    None,
-                    hop.tag()
-                ));
+                let expected = "wireguard-warp";
+                assert!(transport::uses(&doc["routing"], &doc["dns"], None, "warp"));
                 let rules = array(&mut doc["routing"]["rules"]).unwrap();
                 let index = rules.iter().position(|v| v["action"] == "sniff").unwrap() + 1;
                 let rule = rules.remove(index);
@@ -1020,12 +1004,12 @@ mod tests {
                 "ru",
             ),
         ] {
-            for hop in [WireGuardHop::Warp, WireGuardHop::Vless] {
-                choice.wireguard_via = Some(hop);
+            for via in [None, Some(WireGuardHop::Warp)] {
+                choice.wireguard_via = via;
                 let built = catalog.built_in("", Some(choice.clone())).unwrap();
                 let doc = &built.entry.document;
                 validation::parse(&doc.to_string()).unwrap();
-                let tag = format!("wireguard-{}", hop.tag());
+                let tag = "wireguard-warp";
                 let first =
                     |key: &str, value: &str| find_rule(doc, |r| contains(&r[key], value)).unwrap();
                 assert_eq!(first(field, target)["outbound"], tag, "{choice:?}");
@@ -1048,7 +1032,7 @@ mod tests {
                     assert_eq!(first("domain_suffix", "claude.ai")["outbound"], tag);
                     assert_eq!(first("domain_suffix", "notion.so")["outbound"], tag);
                 }
-                assert!(needs(doc, "wireguard") && needs(doc, hop.tag()));
+                assert!(needs(doc, "wireguard") && needs(doc, "warp"));
                 assert_eq!(built.routes.chatgpt, Some(ForeignExit::Vless));
                 let restored =
                     serde_json::from_value(serde_json::to_value(&built.routes).unwrap()).unwrap();
@@ -1061,7 +1045,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_proton_needs_only_its_selected_hop() {
+    fn shared_proton_needs_warp_without_vless() {
         let catalog = bundled();
         for other in [
             Other::Zapret,
@@ -1075,7 +1059,7 @@ mod tests {
                 TrafficRoute::Proton,
                 TrafficRoute::Warp,
             ] {
-                for via in [None, Some(WireGuardHop::Warp), Some(WireGuardHop::Vless)] {
+                for via in [None, Some(WireGuardHop::Warp)] {
                     let choice = Routes {
                         other,
                         remaining,
@@ -1092,14 +1076,9 @@ mod tests {
                     let built = catalog.built_in("", Some(choice.clone())).unwrap();
                     let doc = &built.entry.document;
                     validation::parse(&doc.to_string()).unwrap();
-                    let hop = via.unwrap_or(WireGuardHop::Warp);
-                    assert_eq!(built.routes.wireguard_via, Some(hop));
-                    assert_eq!(
-                        needs(doc, "vless"),
-                        hop == WireGuardHop::Vless,
-                        "{choice:?}"
-                    );
-                    assert!(needs(doc, "wireguard") && needs(doc, hop.tag()));
+                    assert_eq!(built.routes.wireguard_via, Some(WireGuardHop::Warp));
+                    assert!(!needs(doc, "vless"), "{choice:?}");
+                    assert!(needs(doc, "wireguard") && needs(doc, "warp"));
                     assert_eq!(
                         doc["dns"]["servers"]
                             .as_array()
@@ -1110,7 +1089,7 @@ mod tests {
                         1
                     );
                     if remaining == TrafficRoute::Proton {
-                        assert_eq!(doc["routing"]["final"], format!("wireguard-{}", hop.tag()));
+                        assert_eq!(doc["routing"]["final"], "wireguard-warp");
                         assert_eq!(doc["dns"]["final"], "wireguard-dns");
                     }
                     assert_eq!(

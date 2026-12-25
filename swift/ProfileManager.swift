@@ -142,26 +142,18 @@ private struct NativeRoutes: View {
         VStack(spacing: 10) {
             if !canVless { Text("Для VLESS добавьте или выберите сервер.").font(.caption) }
             foreignExit("ChatGPT", \.chatgpt)
-            HStack {
-                if routes.wireguardVia != nil {
-                    Picker("Proton VPN", selection: binding(\.wireguardVia)) {
-                        Text("WARP").tag("warp" as String?)
-                        Text("VLESS").tag("vless" as String?).disabled(!canVless)
-                    }.pickerStyle(.segmented)
-                }
-                Button("Загрузить .conf") {
-                    let panel = NSOpenPanel()
-                    panel.allowedContentTypes = [UTType(filenameExtension: "conf") ?? .plainText]
-                    guard panel.runModal() == .OK, let url = panel.url else { return }
-                    Task {
-                        do {
-                            let file = try FileHandle(forReadingFrom: url)
-                            defer { try? file.close() }
-                            guard let data = try file.read(upToCount: 16385), !data.isEmpty,
-                                  let text = String(data: data, encoding: .utf8) else { throw ProxyError("Не удалось прочитать файл Proton VPN") }
-                            try await model.configureProfile(routes, wireguard: text)
-                        } catch { model.notice = error.localizedDescription }
-                    }
+            Button("Загрузить .conf") {
+                let panel = NSOpenPanel()
+                panel.allowedContentTypes = [UTType(filenameExtension: "conf") ?? .plainText]
+                guard panel.runModal() == .OK, let url = panel.url else { return }
+                Task {
+                    do {
+                        let file = try FileHandle(forReadingFrom: url)
+                        defer { try? file.close() }
+                        guard let data = try file.read(upToCount: 16385), !data.isEmpty,
+                              let text = String(data: data, encoding: .utf8) else { throw ProxyError("Не удалось прочитать файл Proton VPN") }
+                        try await model.configureProfile(routes, wireguard: text)
+                    } catch { model.notice = error.localizedDescription }
                 }
             }
             service("YouTube", \.youtube)

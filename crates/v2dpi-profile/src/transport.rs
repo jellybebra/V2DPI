@@ -132,10 +132,11 @@ pub fn dpi_arguments<'a>(
 mod tests {
     use super::*;
     #[test]
-    fn wireguard_default_also_needs_its_hop() {
+    fn wireguard_default_always_needs_warp() {
         for hop in ["warp", "vless"] {
             let route = json!({"final": format!("wireguard-{hop}"), "rules":[]});
-            assert!(uses(&route, &Value::Null, None, hop));
+            assert!(uses(&route, &Value::Null, None, "warp"));
+            assert!(!uses(&route, &Value::Null, None, "vless"));
             assert!(uses(&route, &Value::Null, None, "wireguard"));
         }
     }

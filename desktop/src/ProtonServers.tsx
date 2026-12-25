@@ -15,12 +15,12 @@ function Quality({ metric, country }: { metric?: Metric; country: string }) {
   </span>
 }
 
-export function ProtonServers({items, country, choice, choose, loading, refresh, hop, disabled,
+export function ProtonServers({items, country, choice, choose, loading, refresh, disabled,
   hasKey, source, onBusy, busy, results, setResults, skipActive}: {
   results: Record<string, Metric>; setResults: Dispatch<SetStateAction<Record<string, Metric>>>
   items: Candidate[]; country: string; choice: string; choose: (choice: string) => void
   skipActive?: string
-  loading: boolean; refresh: () => void; hop: string; disabled: boolean
+  loading: boolean; refresh: () => void; disabled: boolean
   hasKey: boolean; source: () => string | undefined; onBusy: (busy: boolean) => void; busy: boolean
 }) {
   const [checking, setChecking] = useState<{ name: string; position: number; total: number }>()
@@ -63,7 +63,7 @@ export function ProtonServers({items, country, choice, choose, loading, refresh,
       // Only one candidate at a time. Parallel tunnels contend for Proton Free sessions.
       for (const [index, item] of nodes.entries()) {
         setChecking({ name: item.name, position: index + 1, total: nodes.length })
-        fresh[item.name] = await checkProton(item, hop, source())
+        fresh[item.name] = await checkProton(item, source())
         if (cancel.current) return
         setResults(prev => ({ ...prev, [item.name]: fresh[item.name] }))
         if (stopRequested.current) return
@@ -96,9 +96,9 @@ export function ProtonServers({items, country, choice, choose, loading, refresh,
         </Button>
       ) : (
         <Button variant="outline" size="xs" disabled={disabled || !hasKey || loading || !testable.length}
-          title={hasKey ? "Проверить время ответа ChatGPT через " + hop.toUpperCase() : "Выберите файл .conf из Proton VPN"}
+          title={hasKey ? "Проверить время ответа ChatGPT через WARP" : "Выберите файл .conf из Proton VPN"}
           onClick={() => void measure(testable)}>
-          <Activity />Проверить все · {hop.toUpperCase()}
+          <Activity />Проверить все
         </Button>
       )}
       <Button variant="ghost" size="icon-xs" aria-label="Обновить серверы" title="Обновить серверы"
@@ -129,7 +129,7 @@ export function ProtonServers({items, country, choice, choose, loading, refresh,
             disabled={!hasKey || disabled || busy || item.name === skipActive}
             aria-label={"Проверить " + item.name} title={item.name === skipActive
               ? "Проверка текущего сервера доступна, когда ChatGPT использует Proton VPN"
-              : "Проверить " + item.name + " через " + hop.toUpperCase()}
+              : "Проверить " + item.name + " через WARP"}
             onClick={() => void measure([item])}><Activity /></Button>
         </div>
       ))}

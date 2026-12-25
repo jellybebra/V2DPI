@@ -1,7 +1,7 @@
 //! Measure one explicit choice, never changing the running profile. The native
 //! settings owner passes credentials only on stdin. The UI only receives metrics.
 use super::{bundle, engine, live_transport};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     io::Read,
@@ -31,14 +31,14 @@ impl Drop for Tunnel {
     }
 }
 
-fn tunnel(credential: &str, hop: &str, upstream: u16) -> Result<(Tunnel, u16)> {
+fn tunnel(credential: &str, upstream: u16) -> Result<(Tunnel, u16)> {
     let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = socket.local_addr()?.port();
-    let tag = format!("wireguard-{hop}");
+    let tag = "wireguard-warp";
     let mut cfg = json!({
         "log":{"disabled":true},
         "inbounds":[{"type":"socks","listen":"127.0.0.1","listen_port":port}],
-        "outbounds":[transport::outbound(hop,upstream)],
+        "outbounds":[transport::outbound("warp",upstream)],
         "route":{"final":tag,"default_domain_resolver":"proton-dns"},
         "dns":{"servers":[{"type":"https","tag":"proton-dns","server":"1.1.1.1",
             "tls":{"server_name":"cloudflare-dns.com"},"detour":tag}],"strategy":"ipv4_only"}
@@ -99,17 +99,10 @@ pub(super) fn run() -> Result<(Value, bool)> {
         .ok()
         .context("Не удалось прочитать параметры проверки")?;
     let live = live_transport().context("Включите подключение V2DPI для проверки")?;
-    let hop = input["hop"].as_str().unwrap_or_default();
-    let port = match hop {
-        "vless" => live.vless,
-        "warp" => live.warp.unwrap_or(0),
-        _ => bail!("Выберите WARP или VLESS"),
-    };
-    ensure!(
-        port != 0,
-        "Для проверки нужен активный маршрут через {}",
-        hop.to_uppercase()
-    );
+    let port = live
+        .warp
+        .filter(|&port| port != 0)
+        .context("Для проверки Proton VPN нужен активный маршрут через WARP")?;
     let saved = input["previous"].as_str();
     let credential = if input["selection"].is_null() {
         saved
@@ -120,11 +113,11 @@ pub(super) fn run() -> Result<(Value, bool)> {
     };
     // Two instances with the same WireGuard peer and key would steal each
     // other's session. Use the existing system route for that exact choice.
-    let active = input["active"] == hop && saved == Some(credential.as_str());
+    let active = input["active"] == "warp" && saved == Some(credential.as_str());
     let tunnel = if active {
         None
     } else {
-        Some(tunnel(&credential, hop, port)?)
+        Some(tunnel(&credential, port)?)
     };
     #[cfg(windows)]
     let curl = v2dpi_windows_network::system_curl()?;

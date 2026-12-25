@@ -9,7 +9,7 @@ use widgets::Icon;
 const MAX_JSON: u64 = 2 * 1024 * 1024;
 
 fn profile_routes(ui: &mut Ui, routes: &mut v2dpi_update::routes::Routes, can_vless: bool) {
-    use v2dpi_update::routes::{ForeignExit, Other, Service, Telegram, TrafficRoute, WireGuardHop};
+    use v2dpi_update::routes::{ForeignExit, Other, Service, Telegram, TrafficRoute};
     if !can_vless {
         ui.label("Для VLESS добавьте или выберите сервер.");
     }
@@ -23,19 +23,6 @@ fn profile_routes(ui: &mut Ui, routes: &mut v2dpi_update::routes::Routes, can_vl
     });
     if routes.chatgpt.is_some() || chatgpt == ForeignExit::Proton {
         routes.chatgpt = Some(chatgpt);
-    }
-    if routes.wireguard_via.is_some() {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Proton VPN");
-            ui.selectable_value(&mut routes.wireguard_via, Some(WireGuardHop::Warp), "WARP");
-            ui.add_enabled_ui(can_vless, |ui| {
-                ui.selectable_value(
-                    &mut routes.wireguard_via,
-                    Some(WireGuardHop::Vless),
-                    "VLESS",
-                );
-            });
-        });
     }
     for (label, service) in [
         ("YouTube", &mut routes.youtube),

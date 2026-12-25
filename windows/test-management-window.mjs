@@ -242,7 +242,7 @@ async function run(scale) {
         await dialog.getByRole('button', { name: 'Проверить US-FREE#7', exact: true }).click();
         await us.getByText('853 мс').waitFor();
         assert.deepEqual(protonChecks.splice(0), ['US-FREE#7']);
-        const checkAll = dialog.getByRole('button', { name: 'Проверить все · WARP', exact: true });
+        const checkAll = dialog.getByRole('button', { name: 'Проверить все', exact: true });
         await checkAll.click();
         await checkAll.waitFor();
         const serverNames = await dialog.getByRole('button', { name: /^Проверить US-/ }).evaluateAll(
@@ -252,12 +252,11 @@ async function run(scale) {
         await dialog.waitFor({ state: 'hidden' });
         await picker.waitFor();
         assert.ok(await chatgpt.isChecked());
-        assert.ok(await option('Proton VPN', 'WARP').isChecked());
-        await option('Proton VPN', 'VLESS').click();
+        assert.equal(await page.getByRole('radiogroup', { name: 'Proton VPN', exact: true }).count(), 0);
         await option('Discord', 'Proton VPN').click();
         await option('ChatGPT', 'VLESS').click();
         assert.ok(await picker.isVisible());
-        assert.ok(await option('Proton VPN', 'VLESS').isChecked());
+        assert.equal(state.routes.wireguardVia, 'warp');
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth
           && document.documentElement.scrollHeight <= innerHeight), 'The window itself must not scroll');
         await page.screenshot({ path: join(screenshots, 'proton-' + scale + '.png') });
@@ -278,8 +277,7 @@ async function run(scale) {
         await panel.getByRole('button', { name: 'Добавить сервер' }).waitFor();
         await chatgpt.click();
         await picker.waitFor();
-        assert.ok(await option('Proton VPN', 'VLESS').isDisabled());
-        assert.ok(await option('Proton VPN', 'WARP').isChecked());
+        assert.equal(await page.getByRole('radiogroup', { name: 'Proton VPN', exact: true }).count(), 0);
         assert.ok(await option('YouTube', 'Proton VPN').isEnabled());
         await option('YouTube', 'Proton VPN').click();
         assert.equal(state.routes.youtube, 'proton');

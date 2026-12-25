@@ -165,8 +165,14 @@ actor ProxyService {
                 self.error = "Недопустимый порт в настройках. Используется порт \(settings.port)"
             }
             settings = try JSONDecoder().decode(ProxySettings.self, from: data)
+            var migratedProton = false
+            // Preserve the saved policy snapshot. The engine treats the old exit tag as WARP.
+            for index in settings.configurations?.indices ?? 0..<0 where settings.configurations?[index].routes?.wireguardVia == "vless" {
+                settings.configurations?[index].routes?.wireguardVia = "warp"
+                migratedProton = true
+            }
             let configs = (raw["configurations"] as? [[String: Any]] ?? []) + [raw["defaultConfiguration"] as? [String: Any]].compactMap { $0 }
-            migrateSettings = settings.migrateMergedRecommendation() || configs.contains { $0["savedAt"] != nil || $0["server"] != nil || $0["port"] != nil }
+            migrateSettings = settings.migrateMergedRecommendation() || migratedProton || configs.contains { $0["savedAt"] != nil || $0["server"] != nil || $0["port"] != nil }
         } catch CocoaError.fileReadNoSuchFile {
             freshInstall = true
         } catch {
