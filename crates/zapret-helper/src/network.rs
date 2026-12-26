@@ -75,6 +75,10 @@ const VPN: &[&str] = &[
     "notion.site",
     "notionusercontent.com",
     "notion-static.com",
+    "patreon.com",
+    "patreonusercontent.com",
+    "medium.com",
+    "mediumcdn.com",
 ];
 const TELEGRAM: &[&str] = &[
     "91.108.56.0/22",

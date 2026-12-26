@@ -289,7 +289,11 @@
       "notion.so",
       "notion.site",
       "notionusercontent.com",
-      "notion-static.com"
+      "notion-static.com",
+      "patreon.com",
+      "patreonusercontent.com",
+      "medium.com",
+      "mediumcdn.com"
     ],
     "outbound": "vless"
   },

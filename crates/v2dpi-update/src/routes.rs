@@ -784,6 +784,10 @@ fn is_foreign_site(d: &Value) -> bool {
                     | "notion.site"
                     | "notionusercontent.com"
                     | "notion-static.com"
+                    | "patreon.com"
+                    | "patreonusercontent.com"
+                    | "medium.com"
+                    | "mediumcdn.com"
             )
         )
 }
@@ -1042,6 +1046,13 @@ mod tests {
                     assert_eq!(first("domain_suffix", "claude.ai")["outbound"], tag);
                     assert_eq!(first("domain_suffix", "grok.com")["outbound"], tag);
                     assert_eq!(first("domain_suffix", "notion.so")["outbound"], tag);
+                    assert_eq!(first("domain_suffix", "medium.com")["outbound"], tag);
+                    assert_eq!(first("domain_suffix", "mediumcdn.com")["outbound"], tag);
+                    assert_eq!(first("domain_suffix", "patreon.com")["outbound"], tag);
+                    assert_eq!(
+                        first("domain_suffix", "patreonusercontent.com")["outbound"],
+                        tag
+                    );
                 }
                 assert!(needs(doc, "wireguard") && needs(doc, "warp"));
                 assert_eq!(built.routes.chatgpt, Some(ForeignExit::Vless));
@@ -1148,6 +1159,10 @@ mod tests {
                     "grokusercontent.com",
                     "x.ai",
                     "notion.so",
+                    "patreon.com",
+                    "patreonusercontent.com",
+                    "medium.com",
+                    "mediumcdn.com",
                 ] {
                     assert!(rules.iter().any(|r| r["outbound"] == "vless"
                         && (contains(&r["domain_suffix"], name) || contains(&r["domain"], name))));
@@ -1586,6 +1601,10 @@ mod tests {
             "notion.com",
             "notionusercontent.com",
             "notion-static.com",
+            "patreon.com",
+            "patreonusercontent.com",
+            "medium.com",
+            "mediumcdn.com",
         ] {
             assert_eq!(
                 first("domain_suffix", domain)["outbound"],
