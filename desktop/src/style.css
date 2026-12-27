@@ -243,6 +243,7 @@ body:has([role=dialog]) .page > .error { display: none; }
 .route-row [data-slot=select-trigger] { @apply w-[17.5rem] shrink-0 justify-between; }
 .route-options { @apply grid w-[17.5rem] shrink-0 grid-cols-[1.3fr_0.85fr_0.9fr_1.25fr] items-center rounded-lg bg-muted p-0.5; }
 .route-options[data-count="2"] { @apply grid-cols-2; }
+.route-options[data-route="telegramFallback"] { @apply grid-cols-[0.85fr_1.35fr_0.9fr_0.95fr]; }
 .connection-panel { container-type: inline-size; }
 @container (max-width: 13rem) {
   .connection-panel [data-slot=select-trigger], .connection-panel [data-slot=dropdown-menu-trigger] { @apply px-2 text-[13px]; }

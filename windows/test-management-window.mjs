@@ -29,6 +29,7 @@ async function run(scale) {
       { id: 'home', name: 'Тестовый профиль', recommended: false },
     ],
     routes: { youtube: 'zapret', discord: 'zapret', telegram: 'ws', meta: 'zapret', twitter: 'zapret', other: 'zapret', ru: 'direct', remaining: 'direct' },
+    telegramAuto: 'direct',
     catalogUpdate: { available: false, busy: false },
     selectedServer: 'one', selectedProfile: 'home', enabled: false, busy: false,
     checking: false, auto: false, priority: ['one', 'two'], port: 49956, autostart: false,
@@ -110,6 +111,7 @@ async function run(scale) {
     if (command === 'action' && payload.type === 'selectProfile') state.selectedProfile = payload.id;
     if (command === 'action' && payload.type === 'configureProfile') {
       state.routes = payload.routes;
+      state.telegramAuto = state.routes.other === 'mixedWarp' ? 'warp' : 'direct';
       if (payload.proton) state.proton = { original: 'US-FREE#7', selected: payload.proton.server?.name };
       if (payload.removeProton) state.proton = null;
     }
@@ -221,6 +223,25 @@ async function run(scale) {
         await youtube.click();
         const option = (group, name) => page.getByRole('radiogroup', { name: group, exact: true })
           .getByRole('radio', { name, exact: true });
+        const reserve = page.getByRole('radiogroup', { name: 'Резерв Telegram', exact: true });
+        const fallback = name => option('Резерв Telegram', name);
+        assert.ok(await fallback('Авто').isChecked());
+        await fallback('Напрямую').click();
+        await reserve.getByRole('radio', { name: 'Напрямую', checked: true }).waitFor();
+        assert.equal(state.routes.telegramFallback, 'direct');
+        await option('Telegram', 'WARP').click();
+        await reserve.waitFor({ state: 'hidden' });
+        await option('Telegram', 'WebSocket').click();
+        await reserve.getByRole('radio', { name: 'Напрямую', checked: true }).waitFor();
+        await fallback('WARP').click();
+        await reserve.getByRole('radio', { name: 'WARP', checked: true }).waitFor();
+        assert.equal(state.routes.telegramFallback, 'warp');
+        await fallback('VLESS').click();
+        await reserve.getByRole('radio', { name: 'VLESS', checked: true }).waitFor();
+        assert.equal(state.routes.telegramFallback, 'vless');
+        await fallback('Авто').click();
+        await reserve.getByRole('radio', { name: 'Авто', checked: true }).waitFor();
+        assert.equal(state.routes.telegramFallback, undefined);
         const picker = panel.getByRole('button', { name: 'Сервер Proton VPN' });
         const chatgpt = option('ChatGPT', 'Proton VPN');
         assert.equal(await picker.count(), 0);
@@ -275,6 +296,8 @@ async function run(scale) {
         state.servers = [];
         state.selectedServer = null;
         await panel.getByRole('button', { name: 'Добавить сервер' }).waitFor();
+        assert.ok(await fallback('VLESS').isDisabled());
+        assert.ok(await fallback('WARP').isEnabled());
         await chatgpt.click();
         await picker.waitFor();
         assert.equal(await page.getByRole('radiogroup', { name: 'Proton VPN', exact: true }).count(), 0);
@@ -300,7 +323,7 @@ async function run(scale) {
         assert.ok((await ru.boundingBox()).y < (await rest.boundingBox()).y);
         assert.equal(await page.locator('.profile-routes > :last-child').getByRole('radiogroup', { name: 'Остальной трафик' }).count(), 1);
         assert.ok(await rest.getByRole('radio', { name: 'Напрямую' }).isChecked());
-        assert.equal(await page.getByRole('radio', { name: 'Напрямую' }).count(), 2);
+        assert.equal(await page.getByRole('radio', { name: 'Напрямую' }).count(), 3);
         assert.ok(await ru.getByRole('radio', { name: 'Напрямую' }).isChecked());
         await ru.getByRole('radio', { name: 'WARP' }).click();
         assert.ok(await rest.getByRole('radio', { name: 'Напрямую' }).isChecked());

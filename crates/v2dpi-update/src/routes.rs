@@ -78,6 +78,16 @@ pub enum Telegram {
     Proton,
 }
 
+// Only exits supported by the Telegram bridge. A missing choice follows the
+// catalog, including profiles saved before the separate selector existed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TelegramFallback {
+    Direct,
+    Warp,
+    Vless,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ForeignExit {
@@ -111,6 +121,8 @@ pub struct Routes {
     #[serde(skip_serializing)]
     pub ai: Option<TrafficRoute>,
     pub telegram: Telegram,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telegram_fallback: Option<TelegramFallback>,
     pub other: Other,
     pub remaining: TrafficRoute,
 }
@@ -120,6 +132,9 @@ pub struct BuiltIn {
     pub revision: u64,
     pub entry: Entry,
     pub routes: Routes,
+    // Read-only label for Auto, computed from the actual composed policy.
+    #[serde(rename = "telegramAuto", skip_serializing_if = "Option::is_none")]
+    pub telegram_auto: Option<String>,
 }
 
 impl Routes {
@@ -147,6 +162,7 @@ impl Routes {
             twitter: Service::Vless,
             ai: None,
             telegram: Telegram::Vless,
+            telegram_fallback: None,
             other: Other::Vless,
             remaining: TrafficRoute::Vless,
         }
@@ -197,6 +213,8 @@ impl Catalog {
             .as_mut()
             .map(|r| std::mem::take(&mut r.my_rules))
             .unwrap_or_default();
+        // A dormant preference must not defeat full-tunnel template matching.
+        let fallback = routes.as_mut().and_then(|r| r.telegram_fallback.take());
         let (chatgpt, foreign) = if let Some(r) = &mut routes {
             let hop = r.wireguard_via.take();
             let legacy = if hop.is_some() && !r.uses_proton() {
@@ -292,10 +310,24 @@ impl Catalog {
             self.apply_overrides(&mut entry.document, &overrides)?;
             routes.my_rules = overrides;
         }
+        routes.telegram_fallback = fallback;
+        let mut telegram_auto = None;
+        if routes.telegram == Telegram::Ws {
+            let doc = &mut entry.document;
+            telegram_auto = v2dpi_profile::transport::telegram_fallback(
+                &doc["routing"],
+                doc["telegramWsFallback"].as_str(),
+            )
+            .map(str::to_owned);
+            if let Some(exit) = fallback {
+                doc["telegramWsFallback"] = json!(exit);
+            }
+        }
         Ok(BuiltIn {
             revision: self.revision,
             entry,
             routes,
+            telegram_auto,
         })
     }
 
@@ -938,6 +970,84 @@ mod tests {
             doc["telegramWsFallback"].as_str(),
             tag,
         )
+    }
+
+    #[test]
+    fn telegram_override_changes_only_the_bridge_and_auto_restores_legacy_policy() {
+        let catalog = bundled();
+        for (other, remaining, auto) in [
+            (Other::Zapret, TrafficRoute::Direct, "direct"),
+            (Other::Zapret, TrafficRoute::Warp, "warp"),
+            (Other::Zapret, TrafficRoute::Vless, "vless"),
+            (Other::Mixed, TrafficRoute::Direct, "vless"),
+            (Other::MixedWarp, TrafficRoute::Direct, "warp"),
+            (Other::Vless, TrafficRoute::Warp, "vless"),
+            (Other::Warp, TrafficRoute::Vless, "warp"),
+            (Other::MixedProton, TrafficRoute::Proton, "wireguard-warp"),
+        ] {
+            let old = Routes {
+                other,
+                remaining,
+                ..Default::default()
+            };
+            let legacy = catalog.built_in("", Some(old.clone())).unwrap();
+            assert_eq!(legacy.telegram_auto.as_deref(), Some(auto));
+            assert!(json!(legacy.routes).get("telegramFallback").is_none());
+            for (choice, tag) in [
+                (TelegramFallback::Direct, "direct"),
+                (TelegramFallback::Warp, "warp"),
+                (TelegramFallback::Vless, "vless"),
+            ] {
+                let mut saved = json!(old);
+                saved["telegramFallback"] = json!(tag);
+                let mut configured = catalog
+                    .built_in("", Some(serde_json::from_value(saved).unwrap()))
+                    .unwrap();
+                assert_eq!(configured.routes.telegram_fallback, Some(choice));
+                assert_eq!(configured.telegram_auto, legacy.telegram_auto);
+                let mut expected = legacy.entry.document.clone();
+                expected["telegramWsFallback"] = json!(tag);
+                assert_eq!(configured.entry.document, expected);
+                validation::parse(&expected.to_string()).unwrap();
+                assert!(needs(&expected, tag));
+                configured.routes.telegram_fallback = None;
+                let reset = catalog.built_in("", Some(configured.routes)).unwrap();
+                assert_eq!(reset.entry.document, legacy.entry.document);
+            }
+        }
+    }
+
+    #[test]
+    fn dormant_telegram_reserve_never_changes_full_tunnels_or_other_exits() {
+        let catalog = bundled();
+        for routes in [
+            Routes::full_vless(TrafficRoute::Vless),
+            Routes::full_vless(TrafficRoute::Direct),
+            Routes {
+                telegram: Telegram::Warp,
+                ..Default::default()
+            },
+            Routes {
+                telegram: Telegram::Proton,
+                ..Default::default()
+            },
+        ] {
+            let original = catalog.built_in("", Some(routes.clone())).unwrap();
+            let mut selected = routes;
+            selected.telegram_fallback = Some(TelegramFallback::Warp);
+            let mut built = catalog.built_in("", Some(selected)).unwrap();
+            assert!(built.telegram_auto.is_none());
+            assert_eq!(built.entry.document, original.entry.document);
+            assert_eq!(built.routes.telegram_fallback, Some(TelegramFallback::Warp));
+            built.routes.telegram = Telegram::Ws;
+            let restored = catalog.built_in("", Some(built.routes)).unwrap();
+            assert_eq!(restored.entry.document["telegramWsFallback"], "warp");
+        }
+        for invalid in ["proton", "ws", "auto", "anything"] {
+            let mut saved = json!(Routes::default());
+            saved["telegramFallback"] = json!(invalid);
+            assert!(serde_json::from_value::<Routes>(saved).is_err());
+        }
     }
 
     #[test]

@@ -147,6 +147,7 @@ struct ProfileRoutes: Codable, Equatable, Sendable {
     var youtube: String
     var discord: String
     var telegram: String
+    var telegramFallback: String?
     var meta: String
     var twitter: String
     var other: String
@@ -157,6 +158,7 @@ struct RecommendedProfile: Decodable, Identifiable, Sendable {
     let id: String
     let document: EditableProfileConfiguration
     var routes: ProfileRoutes?
+    var telegramAuto: String?
     var key: String { "recommended:" + id }
 
     func matches(_ saved: ProfileConfiguration?) -> Bool {
@@ -183,11 +185,13 @@ struct RecommendedCatalog: Decodable, Sendable {
             let revision: UInt64
             var entry: RecommendedProfile
             let routes: ProfileRoutes
+            let telegramAuto: String?
         }
         let selection = try routes.map { try JSONEncoder().encode($0) }
         var built: BuiltIn = try run(applyingUpdate ? "catalog-configure-apply" : "catalog-configure",
                                      directory: directory, arguments: [selection == nil ? key : "-"], input: selection)
         built.entry.routes = built.routes
+        built.entry.telegramAuto = built.telegramAuto
         return Self(revision: built.revision, profiles: [built.entry])
     }
 

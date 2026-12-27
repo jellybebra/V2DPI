@@ -886,6 +886,7 @@ mod tests {
             ru: v2dpi_update::routes::TrafficRoute::Warp,
             discord: v2dpi_update::routes::Service::Warp,
             youtube: v2dpi_update::routes::Service::Vless,
+            telegram_fallback: Some(v2dpi_update::routes::TelegramFallback::Warp),
             ..Default::default()
         };
         let entry = catalog.built_in("", Some(routes.clone())).unwrap().entry;
@@ -903,6 +904,8 @@ mod tests {
         let restored = Settings::from_data(&serde_json::to_vec(&settings).unwrap()).unwrap();
         let built = restored.built_in(&catalog).unwrap();
         assert_eq!(built.routes, routes);
+        assert_eq!(built.telegram_auto.as_deref(), Some("direct"));
+        assert_eq!(built.entry.document["telegramWsFallback"], "warp");
         assert_eq!(built.entry.document, entry.document);
         let mut copied: Value =
             serde_json::from_str(&restored.current_profile().unwrap().json).unwrap();

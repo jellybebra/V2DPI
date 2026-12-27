@@ -257,6 +257,7 @@ export function Profiles({
         {s.routes && (
           <ProfileRoutes
             routes={s.routes}
+            telegramAuto={s.telegramAuto}
             change={routes => {
               if (routes.wireguardVia && !s.proton) setupProton(routes)
               else void act({ type: "configureProfile", routes })

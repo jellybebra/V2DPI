@@ -63,6 +63,7 @@ export interface Routes {
   youtube: Service
   discord: Service
   telegram: "ws" | Exit
+  telegramFallback?: "direct" | "warp" | "vless"
   meta: Service
   twitter: Service
   other: Service | "mixed" | "mixedWarp" | "mixedProton"
@@ -87,6 +88,7 @@ export interface Snapshot {
   youtubeExclusions?: Record<string, number>
   proton?: ProtonInfo | null
   routes?: Routes
+  telegramAuto?: string | null
   catalogUpdate?: { available: boolean; busy: boolean; error?: string | null }
   update?: AppUpdate
   theme?: Theme

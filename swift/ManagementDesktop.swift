@@ -251,6 +251,7 @@ final class ManagementDesktop {
             "connectionReport": true, "proton": model.state.proton as Any,
             "port": model.state.port, "autostart": loginStatus == .enabled || loginStatus == .requiresApproval,
             "servers": servers, "profiles": profiles, "routes": routes as Any, "finder": finderState,
+            "telegramAuto": model.catalog.profiles.first?.telegramAuto as Any,
             "catalogUpdate": ["available": model.catalogUpdateAvailable, "busy": model.catalogChecking,
                               "error": model.catalogError as Any],
             "refreshingGroup": model.refreshingSubscription.map(identifier) as Any,

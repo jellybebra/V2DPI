@@ -1117,11 +1117,11 @@ struct LifecycleTests {
         IFS= read -r line && printf '%s' "$line" > snapshot
         echo '{"id":2,"command":"action","payload":{"type":"openNative","page":"finder"}}'
         IFS= read -r line && printf '%s' "$line" > action
-        echo '{"id":3,"command":"action","payload":{"type":"configureProfile","routes":{"myRules":[{"domain":"service.example.org","outbound":"warp","network":"tcp","port":443}],"ru":"warp","youtube":"vless","discord":"warp","telegram":"ws","meta":"zapret","twitter":"warp","other":"mixedWarp","remaining":"direct"}}}'
+        echo '{"id":3,"command":"action","payload":{"type":"configureProfile","routes":{"myRules":[{"domain":"service.example.org","outbound":"warp","network":"tcp","port":443}],"ru":"warp","youtube":"vless","discord":"warp","telegram":"ws","telegramFallback":"direct","meta":"zapret","twitter":"warp","other":"mixedWarp","remaining":"direct"}}}'
         IFS= read -r line && printf '%s' "$line" > configured
         echo '{"id":4,"command":"profileDocument","payload":{"id":"recommended:configured"}}'
         IFS= read -r line && printf '%s' "$line" > exported
-        printf '%s\\n' '{"id":5,"command":"action","payload":{"type":"configureProfile","proton":{"source":\(jsonConf),"server":{"name":"US-FREE#46","ip":"192.0.2.46","publicKey":"\(peerKey)"}},"routes":{"myRules":[{"domain":"service.example.org","outbound":"warp","network":"tcp","port":443}],"ru":"warp","youtube":"vless","discord":"warp","telegram":"ws","meta":"zapret","twitter":"warp","other":"mixedWarp","remaining":"direct"}}}'
+        printf '%s\\n' '{"id":5,"command":"action","payload":{"type":"configureProfile","proton":{"source":\(jsonConf),"server":{"name":"US-FREE#46","ip":"192.0.2.46","publicKey":"\(peerKey)"}},"routes":{"myRules":[{"domain":"service.example.org","outbound":"warp","network":"tcp","port":443}],"ru":"warp","youtube":"vless","discord":"warp","telegram":"ws","telegramFallback":"direct","meta":"zapret","twitter":"warp","other":"mixedWarp","remaining":"direct"}}}'
         IFS= read -r line && printf '%s' "$line" > proton
         IFS= read -r line && printf '%s' "$line" > navigation
         IFS= read -r line && printf '%s' "$line" > reopen
@@ -1164,11 +1164,14 @@ struct LifecycleTests {
         precondition((snapshot?["profiles"] as? [Any])?.count == 1)
         precondition((snapshot?["routes"] as? [String: Any])?["youtube"] as? String == "zapret")
         precondition(snapshot?["needsVless"] as? Bool == true)
+        precondition(snapshot?["telegramAuto"] as? String == "direct")
         let configured = try await response("configured")["result"] as? [String: Any]
         precondition(configured?["selectedProfile"] as? String == "recommended:configured")
         precondition((configured?["profiles"] as? [Any])?.count == 1 && configured?["needsVless"] as? Bool == true)
         precondition((configured?["routes"] as? [String: Any])?["youtube"] as? String == "vless")
         precondition((configured?["routes"] as? [String: Any])?["other"] as? String == "mixedWarp")
+        precondition(configured?["telegramAuto"] as? String == "warp")
+        precondition((configured?["routes"] as? [String: Any])?["telegramFallback"] as? String == "direct")
         precondition((configured?["routes"] as? [String: Any])?["ai"] == nil)
         let exported = try await response("exported")["result"] as? String
         let reply = try await response("proton")
@@ -1177,13 +1180,20 @@ struct LifecycleTests {
         let rendered = try JSONSerialization.data(withJSONObject: reply)
         precondition(!String(decoding: rendered, as: UTF8.self).contains(secret))
         let portable = try EditableProfileConfiguration.parse(exported ?? "")
+        precondition(portable.telegramWsFallback == "direct")
         let restored = await ProxyService(settingsURL: settings).state()
         let saved = restored.configurations.first { $0.key == restored.selectedProfileID }!
         precondition(saved.routes?.ru == "warp" && saved.routes?.scope == nil)
+        precondition(saved.routes?.telegramFallback == "direct")
         precondition(saved.routes?.myRules?.count == 1 && exported?.contains("service.example.org") == true)
         precondition(saved.routes?.remaining == "direct" && saved.routes?.youtube == "vless" && saved.routes?.discord == "warp")
         let reloaded = try RecommendedCatalog.load(directory: root, key: saved.key, routes: saved.routes, applyingUpdate: false)
         precondition(reloaded.profiles.first?.document == portable && reloaded.update(for: saved) == nil)
+        var automatic = saved.routes!
+        automatic.telegramFallback = nil
+        let reset = try RecommendedCatalog.load(directory: root, key: saved.key, routes: automatic, applyingUpdate: false)
+        precondition(reset.profiles.first?.document.telegramWsFallback == "warp")
+        print("PASS: Telegram reserve choice, automatic exit, persistence and portable profile")
         var choices = saved.routes!
         try await model.configureProfile(saved.routes!, wireguard: conf)
         precondition(model.state.hasWireGuard && model.state.configurations.first { $0.key == saved.key }?.routes?.wireguardVia == nil)

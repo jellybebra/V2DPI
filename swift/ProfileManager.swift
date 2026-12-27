@@ -105,6 +105,17 @@ struct PolicyEntry: Codable, Identifiable, Equatable, Sendable {
 private struct NativeRoutes: View {
     @ObservedObject var model: ProxyModel
     let routes: ProfileRoutes
+    let telegramAuto: String?
+
+    private var automaticExit: String {
+        switch telegramAuto {
+        case "direct": "Напрямую"
+        case "warp": "WARP"
+        case "vless": "VLESS"
+        case "dpi": "zapret"
+        default: "Без резерва"
+        }
+    }
 
     private func binding<T>(_ field: WritableKeyPath<ProfileRoutes, T>) -> Binding<T> {
         Binding(get: { routes[keyPath: field] }, set: { value in
@@ -159,6 +170,14 @@ private struct NativeRoutes: View {
             service("YouTube", \.youtube)
             service("Discord", \.discord)
             service("Telegram", \.telegram, local: "WebSocket", tag: "ws")
+            if routes.telegram == "ws" {
+                Picker("Резерв Telegram", selection: binding(\.telegramFallback)) {
+                    Text("Авто · \(automaticExit)").tag(nil as String?).disabled(!canVless && telegramAuto == "vless")
+                    Text("Напрямую").tag("direct" as String?)
+                    Text("WARP").tag("warp" as String?)
+                    Text("VLESS").tag("vless" as String?).disabled(!canVless)
+                }.pickerStyle(.segmented)
+            }
             service("Instagram", \.meta)
             service("X (Twitter)", \.twitter)
             Picker("Ресурсы, заблокированные РКН", selection: binding(\.other)) {
@@ -235,7 +254,7 @@ struct ProfileManager: View {
                         .accessibilityLabel("Действия со встроенным профилем")
                     }.catalogRow().disabled(model.busy)
                     if let routes = entry.routes {
-                        NativeRoutes(model: model, routes: routes)
+                        NativeRoutes(model: model, routes: routes, telegramAuto: entry.telegramAuto)
                             .catalogRow().disabled(model.busy || !selected)
                     }
                 }

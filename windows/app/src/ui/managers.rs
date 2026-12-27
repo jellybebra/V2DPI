@@ -8,8 +8,15 @@ use widgets::Icon;
 
 const MAX_JSON: u64 = 2 * 1024 * 1024;
 
-fn profile_routes(ui: &mut Ui, routes: &mut v2dpi_update::routes::Routes, can_vless: bool) {
-    use v2dpi_update::routes::{ForeignExit, Other, Service, Telegram, TrafficRoute};
+fn profile_routes(
+    ui: &mut Ui,
+    routes: &mut v2dpi_update::routes::Routes,
+    can_vless: bool,
+    telegram_auto: Option<&str>,
+) {
+    use v2dpi_update::routes::{
+        ForeignExit, Other, Service, Telegram, TelegramFallback, TrafficRoute,
+    };
     if !can_vless {
         ui.label("Для VLESS добавьте или выберите сервер.");
     }
@@ -49,6 +56,27 @@ fn profile_routes(ui: &mut Ui, routes: &mut v2dpi_update::routes::Routes, can_vl
         });
         ui.selectable_value(&mut routes.telegram, Telegram::Proton, "Proton VPN");
     });
+    if routes.telegram == Telegram::Ws {
+        let automatic = match telegram_auto {
+            Some("direct") => "Напрямую",
+            Some("warp") => "WARP",
+            Some("vless") => "VLESS",
+            Some("dpi") => "zapret",
+            _ => "Без резерва",
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Резерв Telegram");
+            let choice = &mut routes.telegram_fallback;
+            ui.add_enabled_ui(can_vless || telegram_auto != Some("vless"), |ui| {
+                ui.selectable_value(choice, None, format!("Авто · {automatic}"));
+            });
+            ui.selectable_value(choice, Some(TelegramFallback::Direct), "Напрямую");
+            ui.selectable_value(choice, Some(TelegramFallback::Warp), "WARP");
+            ui.add_enabled_ui(can_vless, |ui| {
+                ui.selectable_value(choice, Some(TelegramFallback::Vless), "VLESS");
+            });
+        });
+    }
     ui.label("Ресурсы, заблокированные РКН");
     ui.horizontal_wrapped(|ui| {
         ui.selectable_value(&mut routes.other, Other::Zapret, "zapret");
@@ -692,6 +720,7 @@ impl Desktop {
                     ui,
                     &mut routes,
                     self.model.settings.cascade.enabled || self.model.settings.selected.is_some(),
+                    self.model.built_in.telegram_auto.as_deref(),
                 );
                 if ui.button("Загрузить .conf Proton VPN").clicked() {
                     if let Some(file) = rfd::FileDialog::new()
