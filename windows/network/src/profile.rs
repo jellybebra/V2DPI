@@ -321,6 +321,20 @@ mod tests {
     #[test]
     fn media_exceptions_precede_general_cdn_routes() {
         let base = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
+        let args = base["dpiArguments"].as_array().unwrap();
+        let media = args
+            .split(|arg| arg == "--new")
+            .find(|section| {
+                section.iter().any(|arg| {
+                    arg.as_str().is_some_and(|s| {
+                        s.starts_with("--hostlist-domains=") && s.contains("twimg.com")
+                    })
+                })
+            })
+            .unwrap();
+        assert!(media.contains(&json!("--filter-tcp=443")));
+        assert!(media.contains(&json!("--hostlist-domains=^pbs.twimg.com,^video.twimg.com")));
+        assert!(media.contains(&json!("--dpi-desync=multisplit")));
         let routes = base["routing"]["rules"].as_array().unwrap();
         let general = routes
             .iter()
