@@ -110,33 +110,34 @@ type telegramSocket struct {
 	net.Conn
 	raw     net.Conn
 	writeMu sync.Mutex
+	media   bool
 }
 
-// relay sends the 64-byte preamble separately. Keep short writes in two
-// binary frames even on long-lived connections. This is one byte stream,
-// so the frame boundaries must not change its contents or write ordering.
+// relay sends the 64-byte preamble separately. File clients can batch
+// many requests in one write. Bound all frames in such a batch, keeping
+// the original chat framing, byte order and large uploads intact.
 func (s *telegramSocket) Write(p []byte) (int, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	if len(p) == 0 {
-		return 0, nil
-	}
-	cut := 0
-	if len(p) > 80 && len(p) <= 2048 {
-		cut = min(128, len(p)/2)
-		n, err := s.Conn.Write(p[:cut])
+	sent := 0
+	for sent < len(p) {
+		size := len(p) - sent
+		switch {
+		case s.media && len(p) > 128 && len(p) <= 32<<10:
+			size = min(128, size)
+		case sent == 0 && size > 80 && size <= 2048:
+			size = min(128, size/2)
+		}
+		n, err := s.Conn.Write(p[sent : sent+size])
+		sent += n
 		if err != nil {
-			return n, err
+			return sent, err
 		}
-		if n != cut {
-			return n, io.ErrShortWrite
+		if n != size {
+			return sent, io.ErrShortWrite
 		}
 	}
-	n, err := s.Conn.Write(p[cut:])
-	if err == nil && n+cut != len(p) {
-		err = io.ErrShortWrite
-	}
-	return n + cut, err
+	return sent, nil
 }
 
 func dialTelegramWS(ctx context.Context, d *net.Dialer, host string) (net.Conn, error) {
@@ -171,7 +172,7 @@ func upgradeTelegramWS(ctx context.Context, raw net.Conn, host string) (net.Conn
 	}
 	ws.PayloadType = websocket.BinaryFrame
 	raw.SetDeadline(time.Time{})
-	return &telegramSocket{Conn: ws, raw: raw}, nil
+	return &telegramSocket{Conn: ws, raw: raw, media: host == telegramMedia2 || host == telegramMedia4}, nil
 }
 
 type telegramDial func(context.Context, string) (net.Conn, error)

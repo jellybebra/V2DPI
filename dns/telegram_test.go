@@ -154,6 +154,30 @@ func (f *telegramFrames) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func TestTelegramMediaRequestBatches(t *testing.T) {
+	f := new(telegramFrames)
+	ws := &telegramSocket{Conn: f, media: true}
+	for _, size := range []int{0, 64, 81, 128, 129, 400, 2048, 2049, 4461, 15272, 32768, 65536} {
+		p := make([]byte, size)
+		for i := range p {
+			p[i] = byte(i)
+		}
+		f.frames = nil
+		n, err := ws.Write(p)
+		if err != nil || n != size || !bytes.Equal(p, bytes.Join(f.frames, nil)) {
+			t.Fatalf("batch %d changed: wrote %d bytes, %v", size, n, err)
+		}
+		for _, frame := range f.frames {
+			if len(frame) == 0 || (size <= 32768 && len(frame) > 128) {
+				t.Fatalf("batch %d has a %d-byte frame", size, len(frame))
+			}
+		}
+		if (size == 64 || size > 32768) && len(f.frames) != 1 {
+			t.Fatalf("unexpected split of %d-byte write", size)
+		}
+	}
+}
+
 func TestTelegramStaysFramedDuringFileTransfer(t *testing.T) {
 	f := &telegramFrames{}
 	ws := &telegramSocket{Conn: f}
