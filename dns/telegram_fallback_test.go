@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const chatDC = "kws2.web.telegram.org"
+const chatDC = "venus.web.telegram.org"
 const testDestination = "192.0.2.1:443"
 
 func waitDeadline(ctx context.Context, _ string) (net.Conn, error) {
@@ -61,7 +61,7 @@ func TestTelegramFallbackWindow(t *testing.T) {
 		if !s.parallel(chatDC) {
 			t.Fatal("two consecutive timeouts did not arm")
 		}
-		if s.parallel("kws2-1.web.telegram.org") || s.parallel("kws4.web.telegram.org") || (&telegramSession{}).parallel(chatDC) {
+		if s.parallel("venus-1.web.telegram.org") || s.parallel("vesta.web.telegram.org") || (&telegramSession{}).parallel(chatDC) {
 			t.Fatal("shared across media, DC or session")
 		}
 		check(chatDC, 1080*time.Millisecond)
@@ -260,9 +260,9 @@ func TestTelegramFallbackLog(t *testing.T) {
 		{"unsupported", "", false, 0, 80, ""},
 		{"unknown name", "not-a-dc.invalid", true, 0, 80, ""},
 		{"regular", chatDC, false, 0, 80, "dc=2 media=false early=false wait_ms=4000 total_ms=4080 winner=fallback\n"},
-		{"media", "kws4-1.web.telegram.org", true, 0, 80, "dc=4 media=true early=true wait_ms=1000 total_ms=1080 winner=fallback\n"},
-		{"primary won", "kws2-1.web.telegram.org", true, 1120, 0, "dc=2 media=true early=true wait_ms=1000 total_ms=1120 winner=ws\n"},
-		{"both failed", "kws4.web.telegram.org", true, 0, 0, "dc=4 media=false early=true wait_ms=1000 total_ms=9000 winner=none\n"},
+		{"media", "vesta-1.web.telegram.org", true, 0, 80, "dc=4 media=true early=true wait_ms=1000 total_ms=1080 winner=fallback\n"},
+		{"primary won", "venus-1.web.telegram.org", true, 1120, 0, "dc=2 media=true early=true wait_ms=1000 total_ms=1120 winner=ws\n"},
+		{"both failed", "vesta.web.telegram.org", true, 0, 0, "dc=4 media=false early=true wait_ms=1000 total_ms=9000 winner=none\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

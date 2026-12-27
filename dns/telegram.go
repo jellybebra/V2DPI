@@ -68,6 +68,13 @@ func telegramDestination(c net.Conn) (netip.AddrPort, error) {
 	return netip.AddrPort{}, errors.New("expected Telegram IPv4 TCP destination")
 }
 
+const (
+	telegramChat2  = "venus.web.telegram.org"
+	telegramMedia2 = "venus-1.web.telegram.org"
+	telegramChat4  = "vesta.web.telegram.org"
+	telegramMedia4 = "vesta-1.web.telegram.org"
+)
+
 // Read only the obfuscated transport marker and signed DC id. The original
 // init and all subsequent ciphertext pass through unchanged in both directions.
 func telegramHost(init []byte) string {
@@ -82,22 +89,54 @@ func telegramHost(init []byte) string {
 	default:
 		return ""
 	}
-	dc := int(int16(binary.LittleEndian.Uint16(plain[60:62])))
-	suffix := ""
-	if dc < 0 {
-		dc = -dc
-		suffix = "-1"
+	// Use Telegram's documented TLS names for each DC. Keep file sessions
+	// separate even when they share the same ingress with chat connections.
+	// https://core.telegram.org/mtproto/transports#tls-uri-format
+	switch int16(binary.LittleEndian.Uint16(plain[60:62])) {
+	case 2:
+		return telegramChat2
+	case -2:
+		return telegramMedia2
+	case 4:
+		return telegramChat4
+	case -4:
+		return telegramMedia4
 	}
-	if dc != 2 && dc != 4 {
-		return ""
-	}
-	return fmt.Sprintf("kws%d%s.web.telegram.org", dc, suffix)
+	return ""
 }
 
 // A losing upgrade must be discarded without a WebSocket/TLS close handshake.
 type telegramSocket struct {
-	*websocket.Conn
-	raw net.Conn
+	net.Conn
+	raw     net.Conn
+	writeMu sync.Mutex
+}
+
+// relay sends the 64-byte preamble separately. Keep short writes in two
+// binary frames even on long-lived connections. This is one byte stream,
+// so the frame boundaries must not change its contents or write ordering.
+func (s *telegramSocket) Write(p []byte) (int, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if len(p) == 0 {
+		return 0, nil
+	}
+	cut := 0
+	if len(p) > 80 && len(p) <= 2048 {
+		cut = min(128, len(p)/2)
+		n, err := s.Conn.Write(p[:cut])
+		if err != nil {
+			return n, err
+		}
+		if n != cut {
+			return n, io.ErrShortWrite
+		}
+	}
+	n, err := s.Conn.Write(p[cut:])
+	if err == nil && n+cut != len(p) {
+		err = io.ErrShortWrite
+	}
+	return n + cut, err
 }
 
 func dialTelegramWS(ctx context.Context, d *net.Dialer, host string) (net.Conn, error) {
@@ -132,7 +171,7 @@ func upgradeTelegramWS(ctx context.Context, raw net.Conn, host string) (net.Conn
 	}
 	ws.PayloadType = websocket.BinaryFrame
 	raw.SetDeadline(time.Time{})
-	return &telegramSocket{ws, raw}, nil
+	return &telegramSocket{Conn: ws, raw: raw}, nil
 }
 
 type telegramDial func(context.Context, string) (net.Conn, error)
@@ -205,13 +244,13 @@ func (s *telegramSession) logFallback(host string, start, backupAt time.Time, ea
 	}
 	dc, media := 0, false
 	switch host {
-	case "kws2.web.telegram.org":
+	case telegramChat2:
 		dc = 2
-	case "kws4.web.telegram.org":
+	case telegramChat4:
 		dc = 4
-	case "kws2-1.web.telegram.org":
+	case telegramMedia2:
 		dc, media = 2, true
-	case "kws4-1.web.telegram.org":
+	case telegramMedia4:
 		dc, media = 4, true
 	default:
 		return

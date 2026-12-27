@@ -35,8 +35,11 @@ func TestTelegramRelay(t *testing.T) {
 		host    string
 		wsFails bool
 	}{
-		{"chat", 2, "kws2.web.telegram.org", false}, {"media", -4, "kws4-1.web.telegram.org", false},
-		{"unavailable", 4, "kws4.web.telegram.org", true}, {"other DC", 1, "", false},
+		{"chat DC2", 2, "venus.web.telegram.org", false},
+		{"chat DC4", 4, "vesta.web.telegram.org", false},
+		{"media DC2", -2, "venus-1.web.telegram.org", false},
+		{"media DC4", -4, "vesta-1.web.telegram.org", false},
+		{"unavailable", 4, "vesta.web.telegram.org", true}, {"other DC", 1, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, local := net.Pipe()
@@ -134,5 +137,42 @@ func TestTelegramSOCKSRejectsOtherDestinations(t *testing.T) {
 				t.Fatalf("forbidden request: reply %v, error %v", reply, err)
 			}
 		})
+	}
+}
+
+type telegramFrames struct {
+	net.Conn
+	frames [][]byte
+	short  bool
+}
+
+func (f *telegramFrames) Write(p []byte) (int, error) {
+	if f.short {
+		return 1, nil
+	}
+	f.frames = append(f.frames, bytes.Clone(p))
+	return len(p), nil
+}
+
+func TestTelegramStaysFramedDuringFileTransfer(t *testing.T) {
+	f := &telegramFrames{}
+	ws := &telegramSocket{Conn: f}
+	for round := 0; round < 32; round++ {
+		for _, size := range []int{64, 80, 81, 89, 400, 2048, 2049, 32768} {
+			original := bytes.Repeat([]byte{byte(round)}, size)
+			f.frames = nil
+			n, err := ws.Write(original)
+			count := 1
+			if size > 80 && size <= 2048 {
+				count = 2
+			}
+			if err != nil || n != size || len(f.frames) != count || !bytes.Equal(bytes.Join(f.frames, nil), original) {
+				t.Fatalf("round %d size %d: %d bytes in %d frames (%v)", round, size, n, len(f.frames), err)
+			}
+		}
+	}
+	f.short = true
+	if n, err := ws.Write(make([]byte, 400)); n != 1 || !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("short write: %d %v", n, err)
 	}
 }
