@@ -310,7 +310,7 @@ func (s *telegramSession) connect(host, dest string) net.Conn {
 			if s.logger != nil {
 				s.logger.Printf("files=warp reason=%s", reason)
 			}
-			return serial()
+			return route.track(serial())
 		}
 	}
 	if !s.parallel(host) {
@@ -389,7 +389,13 @@ func (s *telegramSession) relay(c net.Conn) {
 	go func() {
 		defer close(done)
 		_, err := io.Copy(up, c)
-		if tcp, ok := up.(*net.TCPConn); ok && err == nil {
+		// The file monitor wraps the read side. Keep the underlying
+		// TCP half-close so the peer can finish its response.
+		writer := up
+		if tracked, ok := up.(*telegramFileReserveConn); ok {
+			writer = tracked.Conn
+		}
+		if tcp, ok := writer.(*net.TCPConn); ok && err == nil {
 			tcp.CloseWrite()
 		} else {
 			up.SetDeadline(time.Now())

@@ -3,7 +3,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
 };
-use percent_encoding::percent_decode_str;
+use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::HashMap};
@@ -323,6 +323,63 @@ pub struct Node {
 }
 
 impl Node {
+    // Keep only connection data. Feeding the result through parse_link also
+    // applies the public URI validation rules to provider-supplied profiles.
+    pub(crate) fn subscription_link(&self, name: &str) -> String {
+        const COMPONENT: &percent_encoding::AsciiSet = &NON_ALPHANUMERIC
+            .remove(b'-')
+            .remove(b'.')
+            .remove(b'_')
+            .remove(b'~');
+        let encode = |s: &str| utf8_percent_encode(s, COMPONENT).to_string();
+        let mut uri = format!(
+            "vless://{}@{}?security={}",
+            encode(&self.id),
+            self.endpoint_label(),
+            self.security
+        );
+        let mut put = |key: &str, value: &str| {
+            if !value.is_empty() {
+                uri.push('&');
+                uri.push_str(key);
+                uri.push('=');
+                uri.push_str(&encode(value));
+            }
+        };
+        put("encryption", &self.encryption);
+        put("flow", &self.flow);
+        put("sni", &self.server_name);
+        put("fp", &self.fingerprint);
+        put("pbk", &self.public_key);
+        put("sid", &self.short_id);
+        put("spx", &self.spider);
+        put("pqv", &self.mldsa);
+        put("alpn", &self.alpn.join(","));
+        put("ech", &self.ech_config);
+        match &self.transport {
+            Transport::Raw => put("type", "tcp"),
+            Transport::Grpc {
+                service,
+                authority,
+                multi,
+            } => {
+                put("type", "grpc");
+                put("serviceName", service);
+                put("authority", authority);
+                put("mode", if *multi { "multi" } else { "gun" });
+            }
+            Transport::Xhttp { path, host, mode } => {
+                put("type", "xhttp");
+                put("path", path);
+                put("host", host);
+                put("mode", mode);
+            }
+        }
+        uri.push('#');
+        uri.push_str(&encode(name));
+        uri
+    }
+
     pub fn endpoint_label(&self) -> String {
         if self.host.contains(':') {
             format!("[{}]:{}", self.host, self.port)
