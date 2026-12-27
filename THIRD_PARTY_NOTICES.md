@@ -194,6 +194,35 @@ The distribution includes sing-box 1.14.3 and Xray-core 26.11.9. Their upstream 
 
 [sing-box source](https://github.com/SagerNet/sing-box/tree/v1.14.3) · [Xray source](https://github.com/XTLS/Xray-core/tree/v26.11.9) · [miekg/dns](https://github.com/miekg/dns/tree/v1.1.68)
 
+### Gorilla WebSocket
+
+The Telegram file transport uses [Gorilla WebSocket 1.5.3](https://github.com/gorilla/websocket/tree/v1.5.3).
+
+```
+Copyright (c) 2013 The Gorilla WebSocket Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+  Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+  Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
 ## Country flags
 
 The Windows management window uses the bundled Twemoji Country Flags font from [country-flag-emoji-polyfill 0.1.10](https://github.com/talkjs/country-flag-emoji-polyfill). The flag artwork is by Twitter and other contributors, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The distribution includes the package’s font and artwork notices.

@@ -140,11 +140,18 @@ func (s *telegramSocket) Write(p []byte) (int, error) {
 	return sent, nil
 }
 
-func dialTelegramWS(ctx context.Context, d *net.Dialer, host string) (net.Conn, error) {
+func dialTelegramWS(ctx context.Context, d *net.Dialer, host string, route *telegramFileRoute) (net.Conn, error) {
 	// Telegram's WebSocket ingress for DC2/DC4. TLS authenticates the specific DC.
 	raw, err := d.DialContext(ctx, "tcp4", "149.154.167.220:443")
 	if err != nil {
 		return nil, err
+	}
+	if route != nil {
+		file, err := openTelegramFile(ctx, raw, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}, route)
+		if err != nil {
+			return nil, err
+		}
+		return &telegramSocket{Conn: file, raw: file, media: true}, nil
 	}
 	return upgradeTelegramWS(ctx, raw, host)
 }
@@ -179,10 +186,25 @@ type telegramDial func(context.Context, string) (net.Conn, error)
 
 // Owned by one listener, with at most four keys (DC2/DC4, chat/media).
 type telegramSession struct {
-	ws, fallback telegramDial
-	logger       *log.Logger
-	mu           sync.Mutex
-	stalls       map[string]telegramStall
+	ws, fallback   telegramDial
+	logger         *log.Logger
+	mu             sync.Mutex
+	stalls         map[string]telegramStall
+	recoverFiles   bool
+	media2, media4 telegramFileRoute
+}
+
+func (s *telegramSession) fileRoute(host string) *telegramFileRoute {
+	if !s.recoverFiles || s.fallback == nil {
+		return nil
+	}
+	switch host {
+	case telegramMedia2:
+		return &s.media2
+	case telegramMedia4:
+		return &s.media4
+	}
+	return nil
 }
 
 type telegramStall struct {
@@ -283,6 +305,14 @@ func (s *telegramSession) connect(host, dest string) net.Conn {
 		s.logFallback(host, start, backupAt, false, conn, true)
 		return conn
 	}
+	if route := s.fileRoute(host); route != nil {
+		if reason := route.recovery(); reason != "" {
+			if s.logger != nil {
+				s.logger.Printf("files=warp reason=%s", reason)
+			}
+			return serial()
+		}
+	}
 	if !s.parallel(host) {
 		if conn := s.websocket(ctx, host); conn != nil {
 			return conn
@@ -371,7 +401,7 @@ func (s *telegramSession) relay(c net.Conn) {
 	<-done
 }
 
-func runTelegram(iface string, port uint16, fallback string) error {
+func runTelegram(iface string, port uint16, fallback string, recoverFiles bool) error {
 	dev, err := net.InterfaceByName(iface)
 	if err != nil {
 		return err
@@ -403,9 +433,12 @@ func runTelegram(iface string, port uint16, fallback string) error {
 	defer listener.Close()
 	fmt.Fprintln(os.Stderr, "V2DPI Telegram ready", listener.Addr())
 	session := &telegramSession{
-		ws:       func(ctx context.Context, host string) (net.Conn, error) { return dialTelegramWS(ctx, d, host) },
-		fallback: back,
-		logger:   log.New(os.Stderr, "V2DPI Telegram ", log.LstdFlags),
+		recoverFiles: recoverFiles && fallback != "direct" && fallback != "block",
+		fallback:     back,
+		logger:       log.New(os.Stderr, "V2DPI Telegram ", log.LstdFlags),
+	}
+	session.ws = func(ctx context.Context, host string) (net.Conn, error) {
+		return dialTelegramWS(ctx, d, host, session.fileRoute(host))
 	}
 	return serveLocal(listener, session.relay)
 }

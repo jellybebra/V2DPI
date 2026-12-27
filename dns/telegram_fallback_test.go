@@ -308,3 +308,43 @@ func TestTelegramBlockedFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestTelegramFileRecoverySelectedWarpOnly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logbuf bytes.Buffer
+		var calls, backups int
+		primary := func(context.Context, string) (net.Conn, error) { calls++; a, b := net.Pipe(); b.Close(); return a, nil }
+		s := &telegramSession{ws: primary, logger: log.New(&logbuf, "", 0)}
+		s.recoverFiles = true
+		if s.fileRoute(telegramMedia2) != nil {
+			t.Fatal("fallback forbidden")
+		}
+		s.fallback = func(_ context.Context, dest string) (net.Conn, error) {
+			if dest != testDestination {
+				t.Fatal("wrong endpoint")
+			}
+			backups++
+			a, b := net.Pipe()
+			b.Close()
+			return a, nil
+		}
+		if s.fileRoute(telegramChat2) != nil || s.fileRoute(telegramChat4) != nil || s.fileRoute(telegramMedia4) != &s.media4 {
+			t.Fatal("invalid scope")
+		}
+		s.fileRoute(telegramMedia2).observe("media_silent")
+		s.connect(telegramMedia4, testDestination).Close()
+		s.connect(telegramChat2, testDestination).Close()
+		s.connect(telegramMedia2, testDestination).Close()
+		if calls != 2 || backups != 1 || !bytes.Contains(logbuf.Bytes(), []byte("files=warp reason=media_silent")) || bytes.Contains(logbuf.Bytes(), []byte(testDestination)) {
+			t.Fatal("wrong recovery or unsafe log", calls, backups, logbuf.String())
+		}
+		s.recoverFiles = false
+		s.connect(telegramMedia2, testDestination).Close()
+		s.recoverFiles = true
+		time.Sleep(telegramFileReserve)
+		s.connect(telegramMedia2, testDestination).Close()
+		if calls != 4 || backups != 1 {
+			t.Fatal("route persisted or changed another mode")
+		}
+	})
+}

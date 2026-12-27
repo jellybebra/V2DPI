@@ -65,7 +65,7 @@ pub fn telegram_fallback<'a>(routing: &'a Value, configured: Option<&'a str>) ->
     configured.or_else(|| routing["final"].as_str())
 }
 
-/// At setup failure, use the configured fallback. An unavailable tunnel stays closed.
+/// Only an available WARP fallback may recover interrupted file connections.
 pub fn telegram_config(
     port: u16,
     fallback_tag: Option<&str>,
@@ -83,7 +83,8 @@ pub fn telegram_config(
             .unwrap_or_else(|| "block".to_owned()),
         _ => "block".to_owned(),
     };
-    json!({"port":port, "fallback":fallback})
+    let recover_files = fallback_tag == Some("warp") && fallback != "block";
+    json!({"port":port, "fallback":fallback, "recoverFiles":recover_files})
 }
 
 pub fn outbound(tag: &str, port: u16) -> Value {
@@ -179,10 +180,15 @@ mod tests {
             ("dpi", "32102"),
             ("vless", "32103"),
         ] {
-            assert_eq!(
-                telegram_config(32101, Some(tag), 32102, 32103, Some(32104))["fallback"],
-                fallback
-            );
+            let config = telegram_config(32101, Some(tag), 32102, 32103, Some(32104));
+            assert_eq!(config["fallback"], fallback);
+            assert_eq!(config["recoverFiles"], tag == "warp");
+            for missing in [None, Some(0)] {
+                assert_eq!(
+                    telegram_config(32101, Some(tag), 0, 0, missing)["recoverFiles"],
+                    false
+                );
+            }
             if tag != "direct" {
                 assert_eq!(
                     telegram_config(32101, Some(tag), 0, 0, None)["fallback"],

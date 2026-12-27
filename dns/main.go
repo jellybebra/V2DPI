@@ -142,14 +142,15 @@ func main() {
 	flag.Parse()
 	if *telegram {
 		var conf struct {
-			Port     uint16
-			Fallback string
+			Port         uint16
+			Fallback     string
+			RecoverFiles bool
 		}
 		if err := json.NewDecoder(os.Stdin).Decode(&conf); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		if err := runTelegram(*iface, conf.Port, conf.Fallback); err != nil {
+		if err := runTelegram(*iface, conf.Port, conf.Fallback, conf.RecoverFiles); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
