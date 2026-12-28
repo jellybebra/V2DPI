@@ -96,7 +96,7 @@
   "--new",
   "--filter-tcp=80",
   "--ipset=[списки]/cloudflare-ipv4.txt",
-  "--hostlist-exclude-domains=youtube.com,youtu.be,youtube-nocookie.com,ggpht.com,googlevideo.com,ytimg.com,youtubei.googleapis.com,youtube.googleapis.com,yt3.googleusercontent.com,x.com,twitter.com,t.co,twimg.com,pscp.tv,periscope.tv,discord.com,discord.gg,discordapp.com,discordapp.net,discord.media,discordcdn.com,discordstatus.com,discord.gift,discord.new,instagram.com,cdninstagram.com,facebook.com,fbcdn.net,fbsbx.com,ig.me",
+  "--hostlist-exclude-domains=@youtube,@twitter,@discord,@instagram,@facebook",
   "--dpi-desync=hostfakesplit",
   "--dpi-desync-hostfakesplit-mod=host=ozon.ru",
   "--dpi-desync-repeats=4",

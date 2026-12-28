@@ -199,6 +199,18 @@ impl Routes {
 }
 
 impl Catalog {
+    fn in_group(&self, group: &str, domain: &Value) -> bool {
+        domain
+            .as_str()
+            .is_some_and(|host| contains(&self.shared["domains"][group], host))
+    }
+
+    fn foreign_site(&self, domain: &Value) -> bool {
+        ["openai", "claude", "grok", "notion", "patreon", "medium"]
+            .iter()
+            .any(|key| self.in_group(key, domain))
+    }
+
     fn source(&self, id: &str) -> Result<&Entry> {
         self.profiles
             .iter()
@@ -275,17 +287,17 @@ impl Catalog {
                 .iter()
                 .position(|r| r["action"] == "sniff")
                 .context("Нет правила распознавания доменов")?;
-            let [mut sites, mut gemini] = foreign_rules(mixed)?;
+            let [mut sites, mut gemini] = foreign_rules(self, mixed)?;
             let mut overrides = Vec::new();
             if chatgpt != foreign {
                 let mut openai = sites.clone();
-                array(&mut openai["domain_suffix"])?.retain(is_openai);
+                array(&mut openai["domain_suffix"])?.retain(|d| self.in_group("openai", d));
                 ensure!(
                     contains(&openai["domain_suffix"], "chatgpt.com")
                         && contains(&openai["domain_suffix"], "openai.com"),
                     "В каталоге нет доменов ChatGPT"
                 );
-                array(&mut sites["domain_suffix"])?.retain(|name| !is_openai(name));
+                array(&mut sites["domain_suffix"])?.retain(|name| !self.in_group("openai", name));
                 if chatgpt == ForeignExit::Proton {
                     openai["outbound"] = json!("proton");
                 }
@@ -460,7 +472,7 @@ impl Catalog {
         let telegram_ips = find_rule(mixed, |r| r["ip_cidr"] == ws["ip_cidr"])?;
         let mut telegram_domains =
             find_rule(mixed, |r| contains(&r["domain_suffix"], "telegram.org"))?;
-        array(&mut telegram_domains["domain_suffix"])?.retain(is_telegram);
+        array(&mut telegram_domains["domain_suffix"])?.retain(|d| self.in_group("telegram", d));
         match options.telegram {
             Telegram::Ws => match options.other {
                 Other::Zapret | Other::Proton | Other::MixedProton => (),
@@ -483,16 +495,16 @@ impl Catalog {
             }
         }
 
-        add_youtube(&mut doc, local, options.youtube, &mut service_rules)?;
+        add_youtube(self, &mut doc, local, options.youtube, &mut service_rules)?;
         // Keep zapret's SNI rewrites and QUIC exceptions only for services
         // using it. In particular these must run before the broad domain rule.
-        for (service, matches, special) in [
+        for (service, groups, special) in [
             (
                 options.meta,
-                is_meta as fn(&Value) -> bool,
+                &["instagram", "facebook"][..],
                 meta_rule as fn(&Value) -> bool,
             ),
-            (options.twitter, is_twitter, twitter_rule),
+            (options.twitter, &["twitter"][..], twitter_rule),
         ] {
             if service == Service::Zapret {
                 for rule in rules(local)?.iter().filter(|r| special(r)) {
@@ -502,7 +514,8 @@ impl Catalog {
                 }
             }
             let mut domains = find_rule(local, |r| contains(&r["domain_suffix"], "youtube.com"))?;
-            array(&mut domains["domain_suffix"])?.retain(matches);
+            array(&mut domains["domain_suffix"])?
+                .retain(|d| groups.iter().any(|g| self.in_group(g, d)));
             domains["outbound"] = json!(service.tag());
             service_rules.push(domains);
         }
@@ -545,12 +558,13 @@ impl Catalog {
             }
             if let Some(domains) = rule.get_mut("domain_suffix").and_then(Value::as_array_mut) {
                 domains.retain(|d| {
-                    !is_youtube(d)
-                        && !is_meta(d)
-                        && !is_twitter(d)
+                    !self.in_group("youtube", d)
+                        && !self.in_group("instagram", d)
+                        && !self.in_group("facebook", d)
+                        && !self.in_group("twitter", d)
                         && !contains(&discord_names, d.as_str().unwrap_or_default())
-                        && !is_foreign_site(d)
-                        && (options.telegram == Telegram::Ws || !is_telegram(d))
+                        && !self.foreign_site(d)
+                        && (options.telegram == Telegram::Ws || !self.in_group("telegram", d))
                 });
                 if domains.is_empty() {
                     continue;
@@ -558,7 +572,7 @@ impl Catalog {
             }
             if contains(&rule["domain"], "gemini.google.com") {
                 let domains = array(&mut rule["domain"])?;
-                domains.retain(|d| !is_gemini(d));
+                domains.retain(|d| !self.in_group("gemini", d));
                 if domains.is_empty() {
                     continue;
                 }
@@ -689,6 +703,7 @@ fn set_default(doc: &mut Value, source: &Value) -> Result<()> {
 }
 
 fn add_youtube(
+    catalog: &Catalog,
     doc: &mut Value,
     local: &Value,
     service: Service,
@@ -697,15 +712,17 @@ fn add_youtube(
     // Cache exclusions, QUIC and address rewrites only belong to the local
     // YouTube route. Place them ahead of the generic domain/CDN matchers.
     let mut youtube = find_rule(local, |r| contains(&r["domain_suffix"], "youtube.com"))?;
-    array(&mut youtube["domain_suffix"])?.retain(is_youtube);
+    array(&mut youtube["domain_suffix"])?.retain(|d| catalog.in_group("youtube", d));
     let dns = array(&mut doc["dns"]["rules"])?;
     dns.retain(|r| !youtube_rule(r));
     if service != Service::Zapret {
         youtube["outbound"] = json!(service.tag());
-        array(&mut youtube["domain_suffix"])?.extend([
-            json!("youtubekids.com"),
-            json!("youtubeembeddedplayer.googleapis.com"),
-        ]);
+        for group in ["youtubeKids", "youtubeEmbed"] {
+            let names = catalog.shared["domains"][group]
+                .as_array()
+                .context("Нет дополнительных доменов YouTube")?;
+            array(&mut youtube["domain_suffix"])?.extend(names.iter().cloned());
+        }
         doc.as_object_mut()
             .context("Некорректный профиль")?
             .remove("youtubeStartupRetry");
@@ -746,25 +763,6 @@ fn find_rule(doc: &Value, matches: impl Fn(&Value) -> bool) -> Result<Value> {
 fn contains(v: &Value, s: &str) -> bool {
     v == s || v.as_array().is_some_and(|a| a.iter().any(|d| d == s))
 }
-fn is_meta(d: &Value) -> bool {
-    matches!(
-        d.as_str(),
-        Some(
-            "instagram.com"
-                | "cdninstagram.com"
-                | "facebook.com"
-                | "fbcdn.net"
-                | "fbsbx.com"
-                | "ig.me"
-        )
-    )
-}
-fn is_twitter(d: &Value) -> bool {
-    matches!(
-        d.as_str(),
-        Some("x.com" | "twitter.com" | "t.co" | "twimg.com" | "pscp.tv" | "periscope.tv")
-    )
-}
 fn meta_rule(rule: &Value) -> bool {
     contains(&rule["domain_suffix"], "instagram.com") && rule.get("domain_regex").is_some()
 }
@@ -777,106 +775,17 @@ fn twitter_rule(rule: &Value) -> bool {
 // Extract only the services requiring a foreign exit. Shared sign-in hosts
 // and Telegram stay on their own catalog routes. Without a server, the
 // transport maps VLESS to a blocked outbound, never to the default route.
-fn foreign_rules(mixed: &Value) -> Result<[Value; 2]> {
+fn foreign_rules(catalog: &Catalog, mixed: &Value) -> Result<[Value; 2]> {
     let mut sites = find_rule(mixed, |r| contains(&r["domain_suffix"], "openai.com"))?;
-    array(&mut sites["domain_suffix"])?.retain(is_foreign_site);
+    array(&mut sites["domain_suffix"])?.retain(|d| catalog.foreign_site(d));
     let mut gemini = find_rule(mixed, |r| contains(&r["domain"], "gemini.google.com"))?;
-    array(&mut gemini["domain"])?.retain(is_gemini);
+    array(&mut gemini["domain"])?.retain(|d| catalog.in_group("gemini", d));
     for rule in [&mut sites, &mut gemini] {
         rule["outbound"] = json!("vless");
     }
     Ok([sites, gemini])
 }
 
-fn is_openai(d: &Value) -> bool {
-    matches!(
-        d.as_str(),
-        Some(
-            "openai.com"
-                | "chatgpt.com"
-                | "chatgpt.site"
-                | "oaistatic.com"
-                | "oaiusercontent.com"
-                | "cdn.openaimerge.com"
-        )
-    )
-}
-fn is_foreign_site(d: &Value) -> bool {
-    is_openai(d)
-        || matches!(
-            d.as_str(),
-            Some(
-                "anthropic.com"
-                    | "claude.ai"
-                    | "grok.com"
-                    | "grokusercontent.com"
-                    | "x.ai"
-                    | "notion.com"
-                    | "notion.so"
-                    | "notion.site"
-                    | "notionusercontent.com"
-                    | "notion-static.com"
-                    | "patreon.com"
-                    | "patreonusercontent.com"
-                    | "medium.com"
-                    | "mediumcdn.com"
-            )
-        )
-}
-fn is_gemini(d: &Value) -> bool {
-    // Keep shared Google sign-in, Play and unrelated future rules independent.
-    matches!(
-        d.as_str(),
-        Some(
-            "daily-cloudcode-pa.googleapis.com"
-                | "cloudcode-pa.googleapis.com"
-                | "aicode.googleapis.com"
-                | "generativelanguage.googleapis.com"
-                | "gemini.google.com"
-                | "geminiweb-pa.clients.google.com"
-                | "geminiweb-pa.clients6.google.com"
-                | "gemini.gstatic.com"
-                | "ai.studio"
-                | "aistudio.google.com"
-                | "waa-pa.clients6.google.com"
-                | "alkalimakersuite-pa.clients6.google.com"
-                | "webchannel-alkalimakersuite-pa.clients6.google.com"
-                | "alkalimakersuiteapplets.pa.clients6.google.com"
-        )
-    )
-}
-fn is_telegram(d: &Value) -> bool {
-    matches!(
-        d.as_str(),
-        Some(
-            "telegram.org"
-                | "t.me"
-                | "telegram.me"
-                | "telegram.dog"
-                | "tdesktop.com"
-                | "telegra.ph"
-                | "telesco.pe"
-                | "telegram-cdn.org"
-                | "telegramdownload.com"
-        )
-    )
-}
-fn is_youtube(d: &Value) -> bool {
-    matches!(
-        d.as_str(),
-        Some(
-            "youtube.com"
-                | "youtu.be"
-                | "youtube-nocookie.com"
-                | "ggpht.com"
-                | "googlevideo.com"
-                | "ytimg.com"
-                | "youtubei.googleapis.com"
-                | "youtube.googleapis.com"
-                | "yt3.googleusercontent.com"
-        )
-    )
-}
 fn youtube_rule(rule: &Value) -> bool {
     fn any(value: &Value, matches: fn(&str) -> bool) -> bool {
         value.as_str().is_some_and(matches)
@@ -937,7 +846,11 @@ mod tests {
                 assert_eq!(rule["outbound"], expected);
                 let names = &rule["domain_suffix"];
                 assert_eq!(names.as_array().unwrap().len(), 6);
-                assert!(names.as_array().unwrap().iter().all(is_openai));
+                assert!(names
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|d| catalog.in_group("openai", d)));
                 let dns = array(&mut doc["dns"]["rules"]).unwrap().remove(0);
                 assert_eq!(dns["domain_suffix"], *names);
                 let server = array(&mut doc["dns"]["servers"]).unwrap().pop().unwrap();
@@ -952,7 +865,7 @@ mod tests {
                 {
                     array(&mut group["domain_suffix"])
                         .unwrap()
-                        .retain(|d| !is_openai(d));
+                        .retain(|d| !catalog.in_group("openai", d));
                 } else {
                     array(&mut doc["routing"]["rules"])
                         .unwrap()
@@ -1314,9 +1227,11 @@ mod tests {
                 let mut doc = built.entry.document;
                 doc["name"] = source.document["name"].clone();
                 if ru == TrafficRoute::Direct {
-                    let foreign =
-                        foreign_rules(&catalog.source("youtube-3ggl-direct").unwrap().document)
-                            .unwrap();
+                    let foreign = foreign_rules(
+                        &catalog,
+                        &catalog.source("youtube-3ggl-direct").unwrap().document,
+                    )
+                    .unwrap();
                     let rules = array(&mut doc["routing"]["rules"]).unwrap();
                     assert!(rules.windows(2).any(|pair| pair == foreign));
                     rules.retain(|rule| !foreign.contains(rule));
@@ -1383,6 +1298,51 @@ mod tests {
                         .any(|r| contains(&r["domain_suffix"], name)));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_new_signed_domain_inherits_the_selected_service_route() {
+        let mut catalog = bundled();
+        let host = "catalog-test.example.org";
+        array(&mut catalog.shared["domains"]["twitter"])
+            .unwrap()
+            .push(json!(host));
+        for entry in &mut catalog.profiles {
+            for rule in array(&mut entry.document["routing"]["rules"]).unwrap() {
+                if contains(&rule["domain_suffix"], "twitter.com") {
+                    array(&mut rule["domain_suffix"]).unwrap().push(json!(host));
+                }
+            }
+        }
+        for twitter in [
+            Service::Zapret,
+            Service::Vless,
+            Service::Warp,
+            Service::Proton,
+        ] {
+            let built = catalog
+                .built_in(
+                    "",
+                    Some(Routes {
+                        twitter,
+                        ..Routes::default()
+                    }),
+                )
+                .unwrap();
+            let matches: Vec<_> = rules(&built.entry.document)
+                .unwrap()
+                .iter()
+                .filter(|rule| contains(&rule["domain_suffix"], host))
+                .collect();
+            assert_eq!(matches.len(), 1);
+            let resolved = if twitter == Service::Proton {
+                "wireguard-warp"
+            } else {
+                twitter.tag()
+            };
+            assert_eq!(matches[0]["outbound"], resolved);
+            assert!(contains(&matches[0]["domain_suffix"], "twitter.com"));
         }
     }
 

@@ -6,92 +6,7 @@ use std::os::unix::process::CommandExt;
 
 const CLOUDFLARE: &str = include_str!("../../../resources/cloudflare-ipv4.txt");
 const CLOUDFRONT: &str = include_str!("../../../resources/cloudfront-ipv4.txt");
-pub(super) const MEDIA: &[&str] = &[
-    "youtube.com",
-    "youtu.be",
-    "youtube-nocookie.com",
-    "ggpht.com",
-    "googlevideo.com",
-    "ytimg.com",
-    "youtubei.googleapis.com",
-    "youtube.googleapis.com",
-    "yt3.googleusercontent.com",
-    "x.com",
-    "twitter.com",
-    "t.co",
-    "twimg.com",
-    "pscp.tv",
-    "periscope.tv",
-    "discord.com",
-    "discord.gg",
-    "discordapp.com",
-    "discordapp.net",
-    "discord.media",
-    "discordcdn.com",
-    "discordstatus.com",
-    "discord.gift",
-    "discord.new",
-];
-pub(super) const META: &[&str] = &[
-    "instagram.com",
-    "cdninstagram.com",
-    "facebook.com",
-    "fbcdn.net",
-    "fbsbx.com",
-    "ig.me",
-];
-const AI_STUDIO: &[&str] = &[
-    "ai.studio",
-    "aistudio.google.com",
-    "accounts.google.com",
-    "waa-pa.clients6.google.com",
-    "generativelanguage.googleapis.com",
-    "daily-cloudcode-pa.googleapis.com",
-    "alkalimakersuite-pa.clients6.google.com",
-    "webchannel-alkalimakersuite-pa.clients6.google.com",
-    "alkalimakersuiteapplets.pa.clients6.google.com",
-];
-const VPN: &[&str] = &[
-    "telegram.org",
-    "t.me",
-    "telegram.me",
-    "telegram.dog",
-    "tdesktop.com",
-    "telegra.ph",
-    "telesco.pe",
-    "telegram-cdn.org",
-    "telegramdownload.com",
-    "openai.com",
-    "chatgpt.com",
-    "chatgpt.site",
-    "oaistatic.com",
-    "oaiusercontent.com",
-    "auth0.com",
-    "anthropic.com",
-    "claude.ai",
-    "cdn.openaimerge.com",
-    "notion.com",
-    "notion.so",
-    "notion.site",
-    "notionusercontent.com",
-    "notion-static.com",
-    "patreon.com",
-    "patreonusercontent.com",
-    "medium.com",
-    "mediumcdn.com",
-];
-const TELEGRAM: &[&str] = &[
-    "91.108.56.0/22",
-    "91.108.4.0/22",
-    "91.108.8.0/22",
-    "91.108.16.0/22",
-    "91.108.12.0/22",
-    "149.154.160.0/20",
-    "91.105.192.0/23",
-    "91.108.20.0/22",
-    "185.76.151.0/24",
-];
-pub(crate) const VERCEL: &str="64.29.17.0/24,64.239.109.0/24,64.239.123.0/24,66.33.60.0/24,76.76.21.0/24,143.13.0.0/16,155.121.0.0/16,198.169.1.0/24,198.169.2.0/24,216.150.1.0/24,216.150.16.0/24,216.198.79.0/24,216.230.84.0/24,216.230.86.0/24,76.223.126.88/32";
+use v2dpi_profile::bundled::{dns_rules, service_rules, VERCEL};
 
 pub(crate) use v2dpi_profile::priority::Route;
 use v2dpi_profile::{priority::PoolConfig, vless::Node};
@@ -148,15 +63,13 @@ fn sing(interface: &str, source: Ipv4Addr, tun: &str, dpi: u16, ports: &Ports) -
         .filter(|l| !l.trim().is_empty())
         .collect();
     let cloudfront: Vec<_> = CLOUDFRONT.lines().collect();
-    let vercel: Vec<_> = VERCEL.split(',').collect();
-    let media: Vec<_> = MEDIA.iter().chain(META).collect();
+    let vercel: Vec<_> = VERCEL.lines().collect();
+    let services = service_rules();
     // Match before sniffing when system DNS knows the name so the TUN can
     // immediately return ICMP unreachable. Also match the QUIC SNI when a
     // browser has its own cached DNS answer.
     let regional_fb = r"^(scontent|video)-[^.]+\.xx\.fbcdn\.net$";
-    let instagram_udp = json!({"network":"udp","port":443,
-        "domain_suffix":["instagram.com","cdninstagram.com"],"domain_regex":regional_fb,
-        "action":"reject","no_drop":true});
+    let instagram_udp = &services["instagramQuic"];
     // Leave IPv4 route_address unset. sing-tun on Darwin supplies 1/8 through
     // 128/1 so no unscoped route has an all-zero destination. XNU uses that
     // destination to select its primary interface, irrespective of the netmask.
@@ -167,9 +80,9 @@ fn sing(interface: &str, source: Ipv4Addr, tun: &str, dpi: u16, ports: &Ports) -
       "dns":{"servers":[{"type":"tcp","tag":"direct-doh","server":"127.0.0.1","server_port":ports.doh},
         {"type":"tcp","tag":"meta-vless","server":"8.8.8.8","server_port":53,"detour":"vless"}],
         "final":"direct-doh","strategy":"ipv4_only","reverse_mapping":true,
-        "rules":[{"query_type":["AAAA","HTTPS","SVCB"],"action":"predefined","rcode":"NOERROR"},
-        {"domain_suffix":META,"action":"route","server":"meta-vless","client_subnet":"8.8.8.0/24"},
-        {"domain_suffix":"trycloudflare.com","action":"route","server":"direct-doh","disable_cache":true}]},
+        "rules":[dns_rules()["ipv4"],
+        dns_rules()["metaDirect"], dns_rules()["meta"],
+        dns_rules()["cloudflareTunnel"]]},
       "inbounds":[{"type":"tun","tag":"tun","interface_name":tun,"address":["198.18.61.1/30","fd73:72ab:cd01::1/126"],
         "auto_route":true,"mtu":1500,"dns_mode":"disabled",
         "route_address":["2000::/3"],
@@ -184,7 +97,7 @@ fn sing(interface: &str, source: Ipv4Addr, tun: &str, dpi: u16, ports: &Ports) -
         // Pass the image hostname to the SOCKS resolver even when the browser
         // connected to a cached CDN IP.
         {"domain":"pbs.twimg.com","port":443,"outbound":"dpi","override_address":"pbs.twimg.com"},
-        {"protocol":"tls","network":"tcp","port":443,"domain_suffix":["instagram.com","cdninstagram.com"],"domain_regex":regional_fb,
+        {"protocol":"tls","network":"tcp","port":443,"domain_suffix":instagram_udp["domain_suffix"],"domain_regex":regional_fb,
           "outbound":"dpi","override_address":zapret_core::INSTAGRAM_TLS_RELAY},
         {"ip_cidr":"216.150.1.1/32","network":"tcp","port":[80,443],"outbound":"dpi","override_address":"216.150.16.1"},
         {"ip_cidr":"216.150.1.1/32","network":"udp","port":443,"outbound":"dpi","override_address":"216.150.16.1"},
@@ -192,12 +105,12 @@ fn sing(interface: &str, source: Ipv4Addr, tun: &str, dpi: u16, ports: &Ports) -
         {"ip_is_private":true,"outbound":"direct"},
         // GitHub assets must stay direct, including when CDN address ranges change.
         {"domain_suffix":"githubassets.com","outbound":"direct"},
-        {"domain":AI_STUDIO,"outbound":"vless"},
-        {"domain_suffix":VPN,"outbound":"vless"},{"ip_cidr":TELEGRAM,"outbound":"vless"},
-        {"domain_suffix":["pinterest.com","pinimg.com","pin.it"],"outbound":"direct"},
+        services["google"],
+        services["tunnelDomains"],services["telegram"],
+        services["pinterest"],
         {"network":"udp","port_range":["19294:19344","50000:50100"],"outbound":"dpi"},
-        {"domain_suffix":media,"outbound":"dpi"},
-        {"domain_suffix":["trycloudflare.com","vercel.app","vercel.sh"],"outbound":"dpi"},
+        services["socialAndVideo"],
+        services["cdnDomains"],
         {"ip_cidr":vercel,"outbound":"dpi"},
         {"ip_cidr":cdn,"network":"tcp","port":[80,443,8443],"outbound":"dpi"},
         {"ip_cidr":cdn,"network":"udp","port":443,"outbound":"dpi"},
@@ -1114,14 +1027,18 @@ mod tests {
             &json!({"ip_cidr":cloudfront,"network":"tcp","port":[80,443],"outbound":"vless"})
         ));
         let before_cf = &rules[..cf[0].0];
-        assert!(!VPN.contains(&"githubassets.com"));
+        let services = service_rules();
+        assert!(!services["tunnelDomains"]["domain_suffix"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("githubassets.com")));
         for exception in [
             json!({"domain_suffix":"githubassets.com","outbound":"direct"}),
             json!({"domain":"pbs.twimg.com","port":443,"outbound":"dpi","override_address":"pbs.twimg.com"}),
             json!({"port":7844,"outbound":"dpi"}),
-            json!({"domain":AI_STUDIO,"outbound":"vless"}),
-            json!({"domain_suffix":VPN,"outbound":"vless"}),
-            json!({"ip_cidr":TELEGRAM,"outbound":"vless"}),
+            services["google"].clone(),
+            services["tunnelDomains"].clone(),
+            services["telegram"].clone(),
             json!({"domain_suffix":["pinterest.com","pinimg.com","pin.it"],"outbound":"direct"}),
         ] {
             assert!(before_cf.contains(&exception));
@@ -1129,7 +1046,14 @@ mod tests {
         assert_eq!(config["route"]["final"], "direct");
         assert_eq!(config["outbounds"][0]["bind_interface"], "en0");
         assert_eq!(config["outbounds"][0]["inet4_bind_address"], "192.0.2.11");
-        assert_ne!(config["dns"]["rules"][1]["server"], config["dns"]["final"]);
+        let dns = &config["dns"];
+        assert_eq!(
+            dns["rules"][1]["domain"],
+            json!(["static.cdninstagram.com"])
+        );
+        assert_eq!(dns["rules"][1]["server"], dns["final"]);
+        assert_eq!(dns["rules"][2]["server"], "meta-vless");
+        assert_ne!(dns["rules"][2]["server"], dns["final"]);
         if let Some(binary) = std::env::var_os("ZAPRET_TEST_SING_BOX") {
             let mut file = tempfile::NamedTempFile::new().unwrap();
             serde_json::to_writer(&mut file, &config).unwrap();

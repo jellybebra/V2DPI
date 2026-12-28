@@ -96,16 +96,7 @@
   ],
   "discordTunnel": {
     "domain_suffix": [
-      "dis.gd",
-      "discord.com",
-      "discord.gg",
-      "discord.media",
-      "discordapp.com",
-      "discordapp.net",
-      "discordcdn.com",
-      "discordstatus.com",
-      "discord.gift",
-      "discord.new"
+      "@discord"
     ],
     "outbound": "vless"
   },
@@ -120,21 +111,8 @@
   },
   "google": {
     "domain": [
-      "daily-cloudcode-pa.googleapis.com",
-      "cloudcode-pa.googleapis.com",
-      "aicode.googleapis.com",
-      "generativelanguage.googleapis.com",
-      "gemini.google.com",
-      "geminiweb-pa.clients.google.com",
-      "geminiweb-pa.clients6.google.com",
-      "gemini.gstatic.com",
-      "ai.studio",
-      "aistudio.google.com",
+      "@gemini",
       "accounts.google.com",
-      "waa-pa.clients6.google.com",
-      "alkalimakersuite-pa.clients6.google.com",
-      "webchannel-alkalimakersuite-pa.clients6.google.com",
-      "alkalimakersuiteapplets.pa.clients6.google.com",
       "www.googleapis.com",
       "play.googleapis.com"
     ],
@@ -264,36 +242,14 @@
   },
   "tunnelDomains": {
     "domain_suffix": [
-      "telegram.org",
-      "t.me",
-      "telegram.me",
-      "telegram.dog",
-      "tdesktop.com",
-      "telegra.ph",
-      "telesco.pe",
-      "telegram-cdn.org",
-      "telegramdownload.com",
-      "openai.com",
-      "chatgpt.com",
-      "chatgpt.site",
-      "oaistatic.com",
-      "oaiusercontent.com",
+      "@telegram",
+      "@openai",
       "auth0.com",
-      "anthropic.com",
-      "claude.ai",
-      "grok.com",
-      "grokusercontent.com",
-      "x.ai",
-      "cdn.openaimerge.com",
-      "notion.com",
-      "notion.so",
-      "notion.site",
-      "notionusercontent.com",
-      "notion-static.com",
-      "patreon.com",
-      "patreonusercontent.com",
-      "medium.com",
-      "mediumcdn.com"
+      "@claude",
+      "@grok",
+      "@notion",
+      "@patreon",
+      "@medium"
     ],
     "outbound": "vless"
   },
@@ -307,7 +263,8 @@
       "149.154.160.0/20",
       "91.105.192.0/23",
       "91.108.20.0/22",
-      "185.76.151.0/24"
+      "185.76.151.0/24",
+      "95.161.76.100/32"
     ],
     "outbound": "vless"
   },
@@ -344,8 +301,8 @@
     ]
   },
   "youtubeKids": {
-    "domain": "youtubeembeddedplayer.googleapis.com",
-    "domain_suffix": "youtubekids.com",
+    "domain": "@youtubeEmbed",
+    "domain_suffix": "@youtubeKids",
     "network": "tcp",
     "outbound": "dpi",
     "port": 443

@@ -12,12 +12,12 @@ test("Blocked YouTube probes must not also appear as reachable via the relay", (
     {domain:probes,action:"reject",port:443},
     {domain:dns.youtubeCaches.domain,action:"reject",port:443},
     {domain:dns.youtubeRegionalTcp.domain,network:"tcp",port:443,outbound:"dpi"},
-    {domain_regex:dns.youtubeGroups.domain_regex,action:"reject",port:443},
+    {domain_regex:["^rr[^.]*---sn-(" + dns.youtubeGroups.groups.join("|") + ")\\.googlevideo\\.com$"],action:"reject",port:443},
     services.youtubeRelay,
   ])
   assert.equal(retry,true)
   const counts = groups.map(([,names]) => names.length)
-  assert.deepEqual(counts,[19,19,3,dns.youtubeGroups.domain_regex.length,2])
+  assert.deepEqual(counts,[20,20,4,1,2])
   assert.ok(groups.at(-1)[1].every(host => !probes.includes(host)))
 })
 

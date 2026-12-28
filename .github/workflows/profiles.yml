@@ -5,6 +5,7 @@ on:
     paths:
       - 'profiles/**'
       - 'crates/v2dpi-profile/src/bundled.rs'
+      - 'crates/v2dpi-update/src/catalog.rs'
       - 'resources/cloudflare-ipv4.txt'
       - 'resources/cloudfront-ipv4.txt'
       - '.github/workflows/profiles.yml'

@@ -34,10 +34,13 @@ impl Entry {
 pub struct Catalog {
     pub revision: u64,
     pub profiles: Vec<Entry>,
+    #[serde(default = "v2dpi_profile::bundled::shared")]
+    pub shared: Value,
 }
 
 pub fn bundled() -> Catalog {
     Catalog {
+        shared: v2dpi_profile::bundled::shared(),
         revision: include_str!("../../../profiles/revision")
             .trim()
             .parse()
@@ -84,6 +87,33 @@ pub(crate) fn published() -> Published {
 
 impl Published {
     fn into_catalog(mut self) -> Result<Catalog> {
+        let domains = &self.catalog.shared["domains"];
+        for key in [
+            "youtube",
+            "youtubeKids",
+            "youtubeEmbed",
+            "instagram",
+            "facebook",
+            "twitter",
+            "telegram",
+            "gemini",
+            "openai",
+            "claude",
+            "grok",
+            "notion",
+            "patreon",
+            "medium",
+        ] {
+            ensure!(
+                domains[key]
+                    .as_array()
+                    .is_some_and(|group| !group.is_empty()
+                        && group
+                            .iter()
+                            .all(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 253))),
+                "Нет группы доменов {key}"
+            );
+        }
         for entry in &mut self.catalog.profiles {
             if let Some(rule) = self.meta_direct.remove(&entry.id) {
                 let rules = entry.document["dns"]["rules"]
@@ -236,8 +266,14 @@ mod tests {
     #[test]
     fn published_v3_keeps_legacy_dns_and_round_trips_new_templates() {
         let wire = serde_json::to_string(&published()).unwrap();
-        // Catalog is the exact decoder used by 0.1.61.
-        let legacy: Catalog = serde_json::from_str(&wire).unwrap();
+        // Clients through 0.1.61 read only revision and profiles. Clients
+        // through 0.1.65 also read metaDirect, but have no shared index.
+        #[derive(Serialize, Deserialize)]
+        struct Legacy {
+            revision: u64,
+            profiles: Vec<Entry>,
+        }
+        let legacy: Legacy = serde_json::from_str(&wire).unwrap();
         assert!(!serde_json::to_string(&legacy)
             .unwrap()
             .contains("static.cdninstagram.com"));
@@ -250,7 +286,16 @@ mod tests {
         let as_json = |c: &Catalog| serde_json::to_value(c).unwrap();
         assert_eq!(as_json(&decode(&wire)), as_json(&bundled()));
         let older = serde_json::to_string(&legacy).unwrap();
-        assert_eq!(as_json(&decode(&older)), as_json(&legacy));
+        let recovered = decode(&older);
+        assert_eq!(recovered.revision, legacy.revision);
+        assert_eq!(
+            serde_json::to_value(recovered.profiles).unwrap(),
+            serde_json::to_value(legacy.profiles).unwrap()
+        );
+        assert_eq!(recovered.shared, bundled().shared);
+        let mut old_v3: Value = serde_json::from_str(&wire).unwrap();
+        old_v3.as_object_mut().unwrap().remove("shared");
+        assert_eq!(as_json(&decode(&old_v3.to_string())), as_json(&bundled()));
     }
 
     #[test]

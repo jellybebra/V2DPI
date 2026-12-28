@@ -167,8 +167,10 @@ mod tests {
                 let Some(name) = host.as_str().and_then(|h| h.strip_suffix(suffix)) else {
                     return false;
                 };
-                let Some((number, edge)) =
-                    name.strip_prefix("rr").and_then(|s| s.split_once("---sn-"))
+                let Some((number, edge)) = name
+                    .strip_prefix("rr")
+                    .or_else(|| name.strip_prefix('r'))
+                    .and_then(|s| s.split_once("---sn-"))
                 else {
                     return false;
                 };
@@ -206,11 +208,6 @@ mod tests {
             })
             .collect();
         for (section, expected) in [
-            (
-                "routing",
-                json!({"port": 443, "action":"reject", "no_drop": true,
-                    "domain_regex": [r"^rr[0-9]+---sn-8ph2xajvh-3gg[ls]\.googlevideo\.com$"]}),
-            ),
             (
                 "routing",
                 json!({"domain": probes, "port":443, "action":"reject", "no_drop":true}),

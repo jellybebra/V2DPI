@@ -48,6 +48,7 @@
     "periscope.tv"
   ],
   "discord": [
+    "dis.gd",
     "discord.com",
     "discord.gg",
     "discordapp.com",
@@ -76,5 +77,74 @@
   "vercel": [
     "vercel.app",
     "vercel.sh"
+  ],
+  "telegram": [
+    "telegram.org",
+    "t.me",
+    "telegram.me",
+    "telegram.dog",
+    "tdesktop.com",
+    "telegra.ph",
+    "telesco.pe",
+    "telegram-cdn.org",
+    "telegramdownload.com"
+  ],
+  "openai": [
+    "openai.com",
+    "chatgpt.com",
+    "chatgpt.site",
+    "oaistatic.com",
+    "oaiusercontent.com",
+    "cdn.openaimerge.com"
+  ],
+  "claude": [
+    "claude.ai",
+    "anthropic.com"
+  ],
+  "grok": [
+    "grok.com",
+    "grokusercontent.com",
+    "x.ai"
+  ],
+  "notion": [
+    "notion.so",
+    "notion.site",
+    "notion.com",
+    "notionusercontent.com",
+    "notion-static.com"
+  ],
+  "patreon": [
+    "patreon.com",
+    "patreonusercontent.com"
+  ],
+  "medium": [
+    "medium.com",
+    "mediumcdn.com"
+  ],
+  "gemini": [
+    "daily-cloudcode-pa.googleapis.com",
+    "cloudcode-pa.googleapis.com",
+    "aicode.googleapis.com",
+    "generativelanguage.googleapis.com",
+    "gemini.google.com",
+    "geminiweb-pa.clients.google.com",
+    "geminiweb-pa.clients6.google.com",
+    "gemini.gstatic.com",
+    "ai.studio",
+    "aistudio.google.com",
+    "waa-pa.clients6.google.com",
+    "alkalimakersuite-pa.clients6.google.com",
+    "webchannel-alkalimakersuite-pa.clients6.google.com",
+    "alkalimakersuiteapplets.pa.clients6.google.com"
+  ],
+  "linkedin": [
+    "linkedin.com",
+    "licdn.com"
+  ],
+  "youtubeKids": [
+    "youtubekids.com"
+  ],
+  "youtubeEmbed": [
+    "youtubeembeddedplayer.googleapis.com"
   ]
 }

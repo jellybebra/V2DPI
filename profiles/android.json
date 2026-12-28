@@ -1,0 +1,119 @@
+[
+  {
+    "id": "youtube",
+    "title": "YouTube",
+    "route": "dpi",
+    "also": [
+      "youtubeKids",
+      "youtubeEmbed"
+    ]
+  },
+  {
+    "id": "discord",
+    "title": "Discord",
+    "route": "dpi"
+  },
+  {
+    "id": "twitter",
+    "title": "X / Twitter",
+    "route": "dpi"
+  },
+  {
+    "id": "instagram",
+    "title": "Instagram",
+    "route": "dpi"
+  },
+  {
+    "id": "facebook",
+    "title": "Facebook",
+    "route": "dpi"
+  },
+  {
+    "id": "telegram",
+    "title": "Telegram",
+    "route": "dpi"
+  },
+  {
+    "id": "openai",
+    "title": "ChatGPT",
+    "route": "vless"
+  },
+  {
+    "id": "claude",
+    "title": "Claude",
+    "route": "vless"
+  },
+  {
+    "id": "gemini",
+    "title": "Gemini и AI Studio",
+    "route": "vless",
+    "exact": true
+  },
+  {
+    "id": "grok",
+    "title": "Grok",
+    "route": "vless"
+  },
+  {
+    "id": "notion",
+    "title": "Notion",
+    "route": "vless"
+  },
+  {
+    "id": "linkedin",
+    "title": "LinkedIn",
+    "route": "dpi",
+    "direct": [
+      "static.licdn.com"
+    ]
+  },
+  {
+    "id": "soundcloud",
+    "title": "SoundCloud",
+    "route": "dpi",
+    "direct": [
+      "m.soundcloud.com"
+    ]
+  },
+  {
+    "id": "rutracker",
+    "title": "RuTracker",
+    "route": "dpi",
+    "extra": [
+      "static.rutracker.cc"
+    ]
+  },
+  {
+    "id": "medium",
+    "title": "Medium",
+    "route": "vless"
+  },
+  {
+    "id": "patreon",
+    "title": "Patreon",
+    "route": "vless"
+  },
+  {
+    "id": "twitch",
+    "title": "Twitch",
+    "route": "direct"
+  },
+  {
+    "id": "steam",
+    "title": "Steam",
+    "route": "dpi"
+  },
+  {
+    "id": "pinterest",
+    "title": "Pinterest",
+    "route": "direct"
+  },
+  {
+    "id": "vercel",
+    "title": "Vercel",
+    "route": "dpi",
+    "extra": [
+      "vercel.com"
+    ]
+  }
+]

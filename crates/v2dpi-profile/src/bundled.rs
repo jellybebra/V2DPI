@@ -104,19 +104,80 @@ fn rules(source: &str) -> Value {
 
 static SERVICES: LazyLock<Value> =
     LazyLock::new(|| rules(include_str!("../../../profiles/services.json")));
-static DNS: LazyLock<Value> = LazyLock::new(|| rules(include_str!("../../../profiles/dns.json")));
+
+/// The legacy macOS helper also builds an offline fallback without a user document.
+pub fn service_rules() -> &'static Value {
+    &SERVICES
+}
+
+pub fn dns_rules() -> &'static Value {
+    &DNS
+}
+
+static DNS_SOURCE: LazyLock<Value> =
+    LazyLock::new(|| rules(include_str!("../../../profiles/dns.json")));
+static DNS: LazyLock<Value> = LazyLock::new(|| {
+    let mut dns = DNS_SOURCE.clone();
+    let groups = dns["youtubeGroups"]
+        .as_object_mut()
+        .unwrap()
+        .remove("groups")
+        .unwrap();
+    let groups: Vec<_> = groups
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            let name = g.as_str().unwrap();
+            assert!(
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+            );
+            name
+        })
+        .collect();
+    assert!(!groups.is_empty());
+    dns["youtubeGroups"]["domain_regex"] = json!([format!(
+        r"^rr[^.]*---sn-({})\.googlevideo\.com$",
+        groups.join("|")
+    )]);
+    dns
+});
+
+/// Data only. Older v3 clients continue to read the expanded templates.
+/// The mobile client builds its own transport settings from these lists.
+pub fn shared() -> Value {
+    let android: Value =
+        serde_json::from_str(include_str!("../../../profiles/android.json")).expect("android.json");
+    json!({
+        "schema": 1,
+        "domains": &*DOMAINS,
+        "android": android,
+        "telegramNetworks": SERVICES["telegram"]["ip_cidr"],
+        "metaDirect": DNS_SOURCE["metaDirect"]["domain"],
+        "youtube": {
+            "blocked": DNS_SOURCE["youtubeCaches"]["domain"],
+            "regionalTcp": DNS_SOURCE["youtubeRegionalTcp"]["domain"],
+            "groups": DNS_SOURCE["youtubeGroups"]["groups"],
+        },
+    })
+}
 
 const CLOUDFLARE: &str = include_str!("../../../resources/cloudflare-ipv4.txt");
 const CLOUDFRONT: &str = include_str!("../../../resources/cloudfront-ipv4.txt");
-const VERCEL: &str = include_str!("../../../profiles/lists/vercel-ipv4.txt");
+pub const VERCEL: &str = include_str!("../../../profiles/lists/vercel-ipv4.txt");
 
 static ZAPRET: LazyLock<Value> = LazyLock::new(|| {
     let mut args: Vec<String> =
         serde_json::from_str(include_str!("../../../profiles/zapret.json")).expect("zapret.json");
     for arg in &mut args {
-        if let Some(hosts) = arg.strip_prefix("--hostlist-domains=") {
+        if let Some((flag @ ("--hostlist-domains" | "--hostlist-exclude-domains"), hosts)) =
+            arg.split_once('=')
+        {
             let names = hosts.split(',').flat_map(expand).collect::<Vec<_>>();
-            *arg = format!("--hostlist-domains={}", names.join(","));
+            *arg = format!("{flag}={}", names.join(","));
         } else if arg == "--ipset-ip=@vercel-ipv4" {
             *arg = format!(
                 "--ipset-ip={}",
@@ -276,12 +337,6 @@ impl Mode {
         let mut groups = json!({"action":"reject", "no_drop":true, "port":443,
                                 "domain_regex":DNS["youtubeGroups"]["domain_regex"]});
         if zapret {
-            // Reject slow first choices at connection time, including cached DNS answers.
-            let startup: Value =
-                serde_json::from_str(include_str!("../../../profiles/youtube-start.json"))
-                    .expect("youtube-start.json");
-            routes.push(json!({"action":"reject", "no_drop":true, "port":443,
-                               "domain_regex":[startup["pattern"]]}));
             // Never report a successful relay probe for a blocked playback host.
             let probes: Vec<_> = DNS["youtubeCaches"]["domain"]
                 .as_array()
@@ -299,7 +354,7 @@ impl Mode {
             routes.push(json!({"action":"reject", "no_drop":true, "port":443, "domain":probes}));
             routes.push(json!({"action":"reject", "no_drop":true, "port":443,
                                "domain":DNS["youtubeCaches"]["domain"]}));
-            // Only these three hosts may use TCP before the broader group denial.
+            // Exact TCP exceptions must precede the broader group denial.
             routes.push(json!({"network":"tcp", "port":443,"outbound":"dpi",
                                "domain":DNS["youtubeRegionalTcp"]["domain"]}));
         } else {
@@ -386,6 +441,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shared_rules_are_data_only_and_reference_existing_groups() {
+        let data = shared();
+        assert_eq!(data["schema"], 1);
+        assert_eq!(
+            data["domains"]["discord"],
+            SERVICES["discordTunnel"]["domain_suffix"]
+        );
+        assert_eq!(data["telegramNetworks"], SERVICES["telegram"]["ip_cidr"]);
+        assert_eq!(data["metaDirect"], DNS["metaDirect"]["domain"]);
+        assert_eq!(data["youtube"]["blocked"], DNS["youtubeCaches"]["domain"]);
+        let mut ids = std::collections::BTreeSet::new();
+        for rule in data["android"].as_array().unwrap() {
+            let id = rule["id"].as_str().unwrap();
+            assert!(ids.insert(id) && DOMAINS.contains_key(id), "{id}");
+            for other in rule["also"].as_array().into_iter().flatten() {
+                assert!(DOMAINS.contains_key(other.as_str().unwrap()));
+            }
+            assert!(matches!(
+                rule["route"].as_str(),
+                Some("dpi" | "direct" | "vless")
+            ));
+            if matches!(id, "telegram" | "youtube") {
+                assert_eq!(rule["route"], "dpi");
+            }
+        }
+        assert!(ids.contains("telegram") && ids.contains("youtube"));
+        assert!(data.to_string().len() < 128 * 1024);
+    }
+
+    #[test]
     fn domain_groups_preserve_order_and_exact_matches() {
         let group = &DOMAINS["rutracker"];
         let source = r#"{"example":{"domain":["first.example","@rutracker","last.example"]}}"#;
@@ -434,6 +519,7 @@ mod tests {
             names,
             &json!([
                 "rr1---sn-hxb54vo-3gg6.googlevideo.com",
+                "rr2---sn-hxb54vo-3gg6.googlevideo.com",
                 "rr1---sn-gvnuxaxjvh-3gg6.googlevideo.com",
                 "rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com",
             ])
@@ -446,9 +532,12 @@ mod tests {
             let resolution = dns
                 .iter()
                 .position(|r| r["domain"] == *names && r["server"] == "direct-doh");
-            let slow = rules.iter().position(|r| {
-                r["domain_regex"] == json!([r"^rr[0-9]+---sn-8ph2xajvh-3gg[ls]\.googlevideo\.com$"])
-            });
+            for rule in rules.iter().chain(dns) {
+                if rule["action"] == "reject" || rule["rcode"] == "NXDOMAIN" {
+                    assert!(!rule.to_string().contains("8ph2xajvh"), "{id}");
+                    assert!(!rule.to_string().contains("gvnuxaxjvh-3ggl"), "{id}");
+                }
+            }
             let probes = rules.iter().position(|r| {
                 r["action"] == "reject"
                     && r["domain"]
@@ -457,20 +546,19 @@ mod tests {
             });
             if doc["youtubeStartupRetry"] != true {
                 assert!(tcp.is_none() && resolution.is_none(), "{id}");
-                assert!(slow.is_none() && probes.is_none(), "{id}");
+                assert!(probes.is_none(), "{id}");
                 continue;
             }
             matched += 1;
             let tcp = tcp.unwrap();
             let resolution = resolution.unwrap();
-            let slow = slow.unwrap();
             let probes = probes.unwrap();
             let relay = rules
                 .iter()
                 .position(|r| r == &SERVICES["youtubeRelay"])
                 .unwrap();
-            assert!(slow < probes && probes < tcp && tcp < relay);
-            for i in [slow, probes] {
+            assert!(probes < tcp && tcp < relay);
+            for i in [probes, probes + 1] {
                 assert_eq!(rules[i]["action"], "reject");
                 assert_eq!(rules[i]["port"], 443);
                 assert_eq!(rules[i]["no_drop"], true);
@@ -478,8 +566,9 @@ mod tests {
             }
             let blocked = rules[probes]["domain"].as_array().unwrap();
             let checks = rules[relay]["domain"].as_array().unwrap();
-            assert_eq!(blocked.len(), 19);
-            assert!(blocked.iter().all(|h| checks.contains(h)));
+            assert_eq!(blocked.len(), 20);
+            assert!(blocked.contains(&json!("r1---sn-aj5go5-5i.c.youtube.com")));
+            assert_eq!(blocked.iter().filter(|h| checks.contains(h)).count(), 19);
             assert_eq!(checks.iter().filter(|h| !blocked.contains(h)).count(), 2);
             assert_eq!(rules[tcp]["outbound"], "dpi");
             assert_eq!(rules[tcp]["network"], "tcp");

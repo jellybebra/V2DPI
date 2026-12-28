@@ -191,12 +191,24 @@ impl Selection {
             ("--filter-udp=443,7844", cf.clone(), "quic"),
             (
                 "--filter-tcp=443",
-                format!("--ipset-ip={}", super::network::VERCEL),
+                format!(
+                    "--ipset-ip={}",
+                    v2dpi_profile::bundled::VERCEL
+                        .lines()
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
                 "tls",
             ),
             (
                 "--filter-udp=443",
-                format!("--ipset-ip={}", super::network::VERCEL),
+                format!(
+                    "--ipset-ip={}",
+                    v2dpi_profile::bundled::VERCEL
+                        .lines()
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
                 "quic",
             ),
         ] {
@@ -223,10 +235,11 @@ impl Selection {
             }
             args.push("--new".into());
         }
-        let media = super::network::MEDIA
+        let media = v2dpi_profile::bundled::service_rules()["socialAndVideo"]["domain_suffix"]
+            .as_array()
+            .unwrap()
             .iter()
-            .chain(super::network::META)
-            .copied()
+            .map(|name| name.as_str().unwrap())
             .collect::<Vec<_>>()
             .join(",");
         // ALT9's remaining Cloudflare web profile is HTTP on port 80.
