@@ -29,6 +29,7 @@ V2DPI — приложение для Windows и macOS, которое упра�
 
 - [Серверы, подписки, автопереключение и обновления](docs/usage.md)
 - [Формат профиля и сетевые правила](docs/network.md)
+- [Исследования и замеры](docs/research/README.md) · [Почему YouTube обрабатывается по-разному на Desktop, Android и Cudy](docs/research/youtube.md)
 - [Сборка из исходников и диагностика](docs/development.md)
 
 [Лицензия MIT](LICENSE) · [Лицензии компонентов](THIRD_PARTY_NOTICES.md)
