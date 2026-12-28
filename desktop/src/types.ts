@@ -66,7 +66,10 @@ export interface Routes {
   telegramFallback?: "direct" | "warp" | "vless"
   meta: Service
   twitter: Service
-  other: Service | "mixed" | "mixedWarp" | "mixedProton"
+  rkn: {
+    withZapret: Service
+    withoutZapret: "auto" | Exit
+  }
   ru: "direct" | Exit
   remaining: "direct" | Exit
 }

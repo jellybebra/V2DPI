@@ -127,11 +127,12 @@ actor ProxyService {
     private var settingsLoadError: String?
     func prepareInitialProfile(_ catalog: RecommendedCatalog) -> ProxyState {
         guard freshInstall, settings.selectedProfileID == nil, (settings.configurations ?? []).isEmpty,
-              let entry = catalog.profiles.first(where: { $0.id == "direct-zapret" }) else { return state() }
+              let entry = catalog.profiles.first else { return state() }
         do {
             let blank = ProfileConfiguration(key: entry.key, name: entry.document.name, fastRetry: false,
                 selection: StrategySelection(), policy: PolicySnapshot(strategy: "", entries: []))
-            let config = try entry.document.updating(blank)
+            var config = try entry.document.updating(blank)
+            config.routes = entry.routes
             settings.configurations = [config]
             settings.selectedProfileID = config.key
             freshInstall = false
@@ -294,7 +295,7 @@ actor ProxyService {
         let configuration = selectedConfiguration
         if let config = configuration {
             let policy = try inspectPolicy(selection: config.selection, networkKey: nil)
-            if config.key == "recommended:direct-zapret" && config.policy.entries.isEmpty {
+            if config.needsInitialValidation {
                 // Capture and validate the bundled rules on the first explicit connection.
                 let reply = try client!.request("validate", port: settings.port, selection: config.selection)
                 guard reply.ok else { throw ProxyError(reply.error ?? "Ошибка проверки профиля") }
@@ -303,7 +304,7 @@ actor ProxyService {
                     try save()
                 }
             } else if !policy.matchesSaved(config.policy) {
-                throw ProxyError("Движок изменился: профиль «\(config.name)» требует проверки и повторного сохранения")
+                throw ProxyError("Движок изменился: профиль «\(config.displayName)» требует проверки и повторного сохранения")
             }
         }
         if configuration?.selection.custom?.usesExit("warp") == true && settings.warpAccepted != true {
@@ -677,7 +678,7 @@ actor ProxyService {
             guard let config = settings.configurations?.first(where: { $0.key == key }) else { throw ProxyError("Профиль не найден") }
             if before.lastEnabled {
                 let policy = try inspectPolicy(selection: config.selection, networkKey: nil)
-                if key == "recommended:direct-zapret" && config.policy.entries.isEmpty {
+                if config.needsInitialValidation {
                     if let index = settings.configurations?.firstIndex(where: { $0.key == key }) { settings.configurations?[index].policy = policy }
                 } else if !policy.matchesSaved(config.policy) { throw ProxyError("Профиль требует проверки после обновления движка") }
             }
@@ -919,7 +920,7 @@ final class ProxyModel {
         let current = await service.state()
         let saved = current.configurations.first { $0.key == current.selectedProfileID && $0.key.hasPrefix("recommended:") }
             ?? current.configurations.last { $0.key.hasPrefix("recommended:") }
-        let key = catalog.profiles.first?.key ?? saved?.key ?? "recommended:direct-zapret"
+        let key = catalog.profiles.first?.key ?? saved?.key ?? ""
         return try await Task.detached(priority: .utility) {
             try RecommendedCatalog.load(directory: directory, key: key, routes: routes ?? saved?.routes,
                                         applyingUpdate: applyingUpdate)

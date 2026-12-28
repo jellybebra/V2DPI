@@ -237,14 +237,18 @@ body:has([role=dialog]) .page > .error { display: none; }
 
 .profile-selected { @apply me-2 inline-flex items-center gap-1.5 text-xs font-medium text-foreground; }
 .profile-selected svg { @apply size-4; }
-.profile-routes { @apply divide-y px-4; }
-.route-row { @apply flex min-h-10 items-center justify-between gap-3 py-1 text-sm font-medium; }
-.route-label { @apply flex items-center gap-2.5; }
+.profile-routes { @apply divide-y; }
+.route-row [data-slot=select-trigger] {
+  @apply h-auto min-h-10 w-full cursor-pointer rounded-none border-0 bg-transparent px-4 py-1.5 shadow-none
+    enabled:hover:bg-muted/70 data-[state=open]:bg-muted/70 disabled:cursor-default
+    focus-visible:inset-ring-2 focus-visible:inset-ring-ring/50 focus-visible:ring-0;
+}
+.route-label { @apply flex items-center gap-2.5 text-start text-sm font-medium whitespace-normal text-pretty; }
 .route-label svg { @apply size-4 shrink-0 text-muted-foreground; }
-.route-row [data-slot=select-trigger] { @apply w-[17.5rem] shrink-0 justify-between; }
-.route-options { @apply grid w-[17.5rem] shrink-0 grid-cols-[1.3fr_0.85fr_0.9fr_1.25fr] items-center rounded-lg bg-muted p-0.5; }
-.route-options[data-count="2"] { @apply grid-cols-2; }
-.route-options[data-route="telegramFallback"] { @apply grid-cols-[0.85fr_1.35fr_0.9fr_0.95fr]; }
+.route-row [data-slot=select-value] { @apply ms-auto shrink-0 font-normal text-muted-foreground; }
+.route-row [data-slot=select-trigger] > svg { @apply size-3.5 opacity-80; }
+.route-menu { @apply w-44; }
+.route-menu [data-radix-select-viewport] { min-width: 0; }
 .connection-panel { container-type: inline-size; }
 @container (max-width: 19rem) {
   .connection-panel .auto-suffix { display: none; }
@@ -261,39 +265,15 @@ body:has([role=dialog]) .page > .error { display: none; }
   .connection-panel { @apply py-3; }
   .power-area .power-button { @apply size-28 gap-2; }
 }
-.route-options button { @apply h-7 cursor-pointer rounded-md px-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-60; }
-.route-options button[data-state=checked] { @apply bg-background text-foreground shadow-sm ring-1 ring-border; }
-@container (max-width: 29rem) {
-  .profile-routes { @apply px-3; }
-  .route-row { @apply gap-2; }
-  .route-label { @apply gap-1.5; }
-  .route-row [data-slot=select-trigger], .route-options { @apply w-[16.25rem]; }
-  .route-options button { @apply px-px; }
-}
-@container (max-width: 26rem) {
-  .route-row { @apply text-[13px] leading-4; }
-  .route-options button { @apply text-[11px]; }
-  .route-row [data-slot=select-trigger], .route-options { @apply w-[15.5rem]; }
-  .route-label svg { @apply hidden; }
-}
-
-@media (max-height: 540px) {
-  .page-profiles { @apply py-2 px-4; }
-  .page-profiles .page-heading { @apply mb-2; }
-  .route-row { @apply min-h-9 py-px; }
-}
 
 .proton-list { max-height: clamp(7rem, calc(95vh - 21rem), 13.75rem); }
 
 .my-rules-row {
-  @apply mx-4 flex min-h-10 cursor-pointer items-center gap-2.5 border-b text-sm font-medium hover:text-primary disabled:cursor-default disabled:opacity-50;
+  @apply flex min-h-10 cursor-pointer items-center gap-2.5 border-b px-4 text-sm font-medium enabled:hover:bg-muted/70 disabled:cursor-default disabled:opacity-50;
 }
 .my-rules-row:focus-visible { @apply outline-ring outline-2 -outline-offset-2; }
 .my-rules-row svg { @apply size-4 text-muted-foreground; }
 .my-rules-dialog { @apply flex max-h-[90vh] flex-col overflow-y-auto; }
-@container (max-width: 29rem) {
-  .my-rules-row { @apply mx-3 gap-1.5; }
-}
 @media (max-height: 540px) {
   .my-rules-dialog { @apply max-h-[95vh] gap-3 p-4; }
 }

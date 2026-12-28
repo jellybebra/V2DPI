@@ -10,6 +10,10 @@ struct ProfileConfiguration: Codable, Identifiable, Sendable {
     var policy: PolicySnapshot
     var routes: ProfileRoutes?
     var id: String { key }
+    var displayName: String { key.hasPrefix("recommended:") ? "Встроенный профиль" : name }
+    var needsInitialValidation: Bool {
+        key.hasPrefix("recommended:") && policy.strategy.isEmpty && policy.entries.isEmpty
+    }
 
     func copied(to key: String, name: String) -> Self {
         var copy = self
@@ -93,7 +97,7 @@ struct EditableProfileConfiguration: Codable, Equatable, Sendable {
     var lists: [String: String]
 
     init(_ saved: ProfileConfiguration) throws {
-        name = saved.name; fastRetry = saved.fastRetry
+        name = saved.displayName; fastRetry = saved.fastRetry
         if let custom = saved.selection.custom {
             telegramWsFallback = custom.telegramWsFallback
             youtubeStartupRetry = custom.youtubeStartupRetry
@@ -138,6 +142,11 @@ struct EditableProfileConfiguration: Codable, Equatable, Sendable {
 }
 
 struct ProfileRoutes: Codable, Equatable, Sendable {
+    struct Rkn: Codable, Equatable, Sendable {
+        var withZapret: String
+        var withoutZapret: String
+    }
+
     var myRules: [ConfigurationValue]?
     var scope: String? // Forward older mode selections to the catalog for migration.
     var wireguardVia: String?
@@ -150,7 +159,8 @@ struct ProfileRoutes: Codable, Equatable, Sendable {
     var telegramFallback: String?
     var meta: String
     var twitter: String
-    var other: String
+    var other: String? // Forward the previous combined selection for migration.
+    var rkn: Rkn?
     var remaining: String
 }
 
@@ -164,6 +174,9 @@ struct RecommendedProfile: Decodable, Identifiable, Sendable {
     func matches(_ saved: ProfileConfiguration?) -> Bool {
         guard let saved, saved.key == key, var installed = try? EditableProfileConfiguration(saved),
               (installed.youtubeStartupRetry == true) == (document.youtubeStartupRetry == true) else { return false }
+        // Old snapshots carried the catalog template's name. Only a change
+        // to the actual rules should trigger an update.
+        installed.name = document.name
         // Storage omits the optional flag when it is false.
         installed.youtubeStartupRetry = document.youtubeStartupRetry
         return installed == document

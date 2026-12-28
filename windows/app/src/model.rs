@@ -698,8 +698,8 @@ impl Model {
             .current_profile()
             .filter(|p| p.key == entry.key())
             .is_some_and(|p| {
-                serde_json::from_str::<serde_json::Value>(&p.json)
-                    .is_ok_and(|document| document == entry.document)
+                p.built_in_document(entry)
+                    .is_ok_and(|doc| doc == entry.document)
             })
     }
 
@@ -831,7 +831,7 @@ impl Model {
             .current_profile()
             .filter(|p| p.key == entry.key())
         {
-            return serde_json::from_str(&active.json).map_err(|e| e.to_string());
+            return active.built_in_document(entry);
         }
         Ok(entry.document.clone())
     }

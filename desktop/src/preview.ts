@@ -42,7 +42,10 @@ export async function createPreview(): Promise<Snapshot> {
   const c = "rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com"
   const theme = localStorage.getItem("preview-theme")
   const updated = localStorage.getItem("preview-app-version") === previewRelease
-  const routes: Routes = { youtube: "zapret", discord: "zapret", telegram: "ws", meta: "zapret", twitter: "zapret", other: "zapret", ru: "direct", remaining: "direct" }
+  const routes: Routes = {
+    youtube: "zapret", discord: "zapret", telegram: "ws", meta: "zapret", twitter: "zapret",
+    rkn: { withZapret: "zapret", withoutZapret: "warp" }, ru: "direct", remaining: "direct",
+  }
   const initial = await previewRoutes({
     theme: theme === "light" || theme === "dark" ? theme : "system",
     hideOnStartup: localStorage.getItem("preview-hide-on-startup") !== "false", connectionReport: true,

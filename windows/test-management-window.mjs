@@ -28,8 +28,9 @@ async function run(scale) {
       { id: 'recommended', name: 'Встроенный профиль', recommended: true },
       { id: 'home', name: 'Тестовый профиль', recommended: false },
     ],
-    routes: { youtube: 'zapret', discord: 'zapret', telegram: 'ws', meta: 'zapret', twitter: 'zapret', other: 'zapret', ru: 'direct', remaining: 'direct' },
-    telegramAuto: 'direct',
+    routes: { youtube: 'zapret', discord: 'zapret', telegram: 'ws', meta: 'zapret', twitter: 'zapret',
+      rkn: { withZapret: 'zapret', withoutZapret: 'warp' }, ru: 'direct', remaining: 'direct' },
+    telegramAuto: 'warp',
     catalogUpdate: { available: false, busy: false },
     selectedServer: 'one', selectedProfile: 'home', enabled: false, busy: false,
     checking: false, auto: false, priority: ['one', 'two'], port: 49956, autostart: false,
@@ -111,7 +112,8 @@ async function run(scale) {
     if (command === 'action' && payload.type === 'selectProfile') state.selectedProfile = payload.id;
     if (command === 'action' && payload.type === 'configureProfile') {
       state.routes = payload.routes;
-      state.telegramAuto = state.routes.other === 'mixedWarp' ? 'warp' : 'direct';
+      const { withoutZapret } = state.routes.rkn;
+      state.telegramAuto = ['warp', 'vless'].includes(withoutZapret) ? withoutZapret : state.routes.remaining;
       if (payload.proton) state.proton = { original: 'US-FREE#7', selected: payload.proton.server?.name };
       if (payload.removeProton) state.proton = null;
     }
@@ -300,48 +302,65 @@ async function run(scale) {
         const heading = await page.getByRole('heading', { name: 'Встроенный профиль', exact: true }).boundingBox();
         const row = await update.boundingBox();
         assert.equal(await page.getByRole('combobox', { name: 'Режим' }).count(), 0);
-        const profile = await page.getByRole('radiogroup', { name: 'YouTube' }).boundingBox();
+        const selector = name => page.getByRole('combobox', { name, exact: true });
+        const value = label => selector(label).locator('[data-slot=select-value]');
+        const option = name => page.getByRole('option', { name, exact: true });
+        const choose = async (label, name, opensDialog = false) => {
+          const menu = selector(label);
+          await menu.click();
+          await option(name).click();
+          if (!opensDialog) await value(label).filter({ hasText: name }).waitFor();
+        };
+        const profile = await selector('YouTube').boundingBox();
         assert.ok(heading && row && profile && heading.y + heading.height <= row.y
-          && row.y + row.height <= profile.y, 'The update row belongs above the recommended profiles');
+          && row.y + row.height <= profile.y, 'The update row belongs above the built-in routes');
         assert.ok(await update.getByText('Обновить', { exact: true }).isVisible());
         await update.getByText('Доступно обновление правил').click();
         await update.waitFor({ state: 'hidden' });
         assert.equal(catalogChecks, 1);
-        const youtube = page.getByRole('radiogroup', { name: 'YouTube' }).getByRole('radio', { name: 'VLESS' });
-        assert.ok(await youtube.isDisabled(), 'Personal profile stays independent');
+        const supported = 'Доступное через zapret (РКН)';
+        const tunnel = 'Недоступное через zapret (РКН)';
+        assert.equal(await page.getByText('Заблокировано РКН', { exact: true }).count(), 0);
+        assert.equal(await page.getByRole('combobox', { name: /\(РКН\)$/ }).count(), 2);
+        assert.equal(await page.locator('.route-row .route-label svg').count(), 12);
+        assert.equal(await page.locator('.route-row').getByRole('combobox').count(), 12);
+        for (const label of [supported, tunnel, 'Требуется зарубежный IP']) {
+          assert.equal(await selector(label).locator('.route-label').innerText(), label);
+        }
+        for (const label of ['YouTube', supported, tunnel]) {
+          assert.ok(await selector(label).isDisabled(), 'Personal profile stays independent');
+        }
         await page.getByRole('button', { name: 'Выбрать', exact: true }).click();
-        await youtube.click();
-        const option = (group, name) => page.getByRole('radiogroup', { name: group, exact: true })
-          .getByRole('radio', { name, exact: true });
-        const reserve = page.getByRole('radiogroup', { name: 'Резерв Telegram', exact: true });
-        const fallback = name => option('Резерв Telegram', name);
-        assert.ok(await fallback('Авто').isChecked());
-        await fallback('Напрямую').click();
-        await reserve.getByRole('radio', { name: 'Напрямую', checked: true }).waitFor();
+        await selector(supported).hover();
+        assert.ok(await selector(supported).evaluate(trigger => {
+          const row = trigger.parentElement.getBoundingClientRect();
+          const hover = trigger.getBoundingClientRect();
+          return hover.left === row.left && hover.right === row.right && getComputedStyle(trigger).borderRadius === '0px';
+        }), 'The highlighted row must align with its divider');
+        await choose('YouTube', 'VLESS');
+        const reserve = selector('Резерв Telegram');
+        assert.equal(await value('Резерв Telegram').innerText(), 'Авто (WARP)');
+        await choose('Резерв Telegram', 'Напрямую');
         assert.equal(state.routes.telegramFallback, 'direct');
-        await option('Telegram', 'WARP').click();
+        await choose('Telegram', 'WARP');
         await reserve.waitFor({ state: 'hidden' });
-        await option('Telegram', 'WebSocket').click();
-        await reserve.getByRole('radio', { name: 'Напрямую', checked: true }).waitFor();
-        await fallback('WARP').click();
-        await reserve.getByRole('radio', { name: 'WARP', checked: true }).waitFor();
+        await choose('Telegram', 'WebSocket');
+        await reserve.getByText('Напрямую', { exact: true }).waitFor();
+        await choose('Резерв Telegram', 'WARP');
         assert.equal(state.routes.telegramFallback, 'warp');
-        await fallback('VLESS').click();
-        await reserve.getByRole('radio', { name: 'VLESS', checked: true }).waitFor();
+        await choose('Резерв Telegram', 'VLESS');
         assert.equal(state.routes.telegramFallback, 'vless');
-        await fallback('Авто').click();
-        await reserve.getByRole('radio', { name: 'Авто', checked: true }).waitFor();
+        await choose('Резерв Telegram', 'Авто');
         assert.equal(state.routes.telegramFallback, undefined);
         const picker = panel.getByRole('button', { name: 'Сервер Proton VPN' });
-        const chatgpt = option('ChatGPT', 'Proton VPN');
         assert.equal(await picker.count(), 0);
-        await chatgpt.click();
+        await choose('ChatGPT', 'Proton VPN', true);
         const dialog = page.getByRole('dialog');
         await dialog.getByRole('heading', { name: 'Proton VPN' }).waitFor();
         await dialog.getByRole('button', { name: 'Отмена', exact: true }).click();
         await dialog.waitFor({ state: 'hidden' });
-        assert.ok(await option('ChatGPT', 'VLESS').isChecked());
-        await chatgpt.click();
+        assert.equal(await value('ChatGPT').innerText(), 'VLESS');
+        await choose('ChatGPT', 'Proton VPN', true);
         assert.equal(await dialog.getByRole('textbox').count(), 0);
         assert.equal(await dialog.getByRole('checkbox').count(), 0);
         assert.equal(await dialog.getByRole('link', {name: /Скачать .conf/}).getAttribute('href'), 'https://account.protonvpn.com/downloads');
@@ -362,10 +381,10 @@ async function run(scale) {
         await dialog.getByRole('button', { name: 'Подключить', exact: true }).click();
         await dialog.waitFor({ state: 'hidden' });
         await picker.waitFor();
-        assert.ok(await chatgpt.isChecked());
-        assert.equal(await page.getByRole('radiogroup', { name: 'Proton VPN', exact: true }).count(), 0);
-        await option('Discord', 'Proton VPN').click();
-        await option('ChatGPT', 'VLESS').click();
+        assert.equal(await value('ChatGPT').innerText(), 'Proton VPN');
+        assert.equal(await selector('Proton VPN').count(), 0);
+        await choose('Discord', 'Proton VPN');
+        await choose('ChatGPT', 'VLESS');
         assert.ok(await picker.isVisible());
         assert.equal(state.routes.wireguardVia, 'warp');
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth
@@ -374,51 +393,71 @@ async function run(scale) {
         await picker.click();
         await page.getByRole('menuitem', { name: /US-FREE#7(?![0-9])/ }).waitFor();
         await page.keyboard.press('Escape');
-        await option('Discord', 'zapret').click();
+        await choose('Discord', 'zapret');
         await picker.waitFor({state:'hidden'});
-        assert.equal(await option('Proton VPN', 'VLESS').count(), 0);
-        await chatgpt.click();
+        await choose('ChatGPT', 'Proton VPN');
         await picker.waitFor();
         assert.equal(await dialog.count(), 0);
-        await option('ChatGPT', 'VLESS').click();
+        await choose('ChatGPT', 'VLESS');
         await picker.waitFor({state:'hidden'});
         const savedServers = state.servers;
         state.servers = [];
         state.selectedServer = null;
         await panel.getByRole('button', { name: 'Добавить сервер' }).waitFor();
-        assert.ok(await fallback('VLESS').isDisabled());
-        assert.ok(await fallback('WARP').isEnabled());
-        await chatgpt.click();
+        for (const label of ['Резерв Telegram', supported, tunnel]) {
+          await selector(label).click();
+          await option('VLESS').waitFor();
+          assert.ok(await option('VLESS').isDisabled());
+          assert.ok(await option('WARP').isEnabled());
+          await page.keyboard.press('Escape');
+          await page.getByRole('listbox').waitFor({ state: 'hidden' });
+        }
+        await choose('ChatGPT', 'Proton VPN');
         await picker.waitFor();
-        assert.equal(await page.getByRole('radiogroup', { name: 'Proton VPN', exact: true }).count(), 0);
-        assert.ok(await option('YouTube', 'Proton VPN').isEnabled());
-        await option('YouTube', 'Proton VPN').click();
+        assert.equal(await selector('Proton VPN').count(), 0);
+        await choose('YouTube', 'Proton VPN');
         assert.equal(state.routes.youtube, 'proton');
         assert.equal(state.routes.wireguardVia, 'warp');
         state.servers = savedServers;
         state.selectedServer = 'two';
         await panel.getByRole('combobox', { name: 'Сервер VLESS' }).waitFor();
-        await youtube.click();
-        await option('ChatGPT', 'VLESS').click();
-        const foreign = page.locator('.route-row').filter({ hasText: 'Зарубежный IP' });
-        assert.ok(await foreign.getByText('VLESS', { exact: true }).isVisible());
-        assert.ok(await foreign.getByText(/Claude, Gemini, Notion/).isVisible());
-        await page.getByRole('radiogroup', { name: 'Discord' }).getByRole('radio', { name: 'WARP' }).click();
-        const rest = page.getByRole('radiogroup', { name: 'Остальной трафик' });
-        const other = page.getByRole('combobox', { name: 'Ресурсы, заблокированные РКН', exact: true });
-        await other.click();
-        await page.getByRole('option', { name: 'zapret + WARP', exact: true }).click();
-        const ru = page.getByRole('radiogroup', { name: 'Трафик РФ' });
-        assert.ok((await other.boundingBox()).y < (await ru.boundingBox()).y);
+        await choose('YouTube', 'VLESS');
+        await choose('ChatGPT', 'VLESS');
+        assert.equal(await value('Требуется зарубежный IP').innerText(), 'VLESS');
+        assert.equal(await page.getByText(/Claude, Gemini, Notion/).count(), 0);
+        await choose('Discord', 'WARP');
+        assert.equal(await value(supported).innerText(), 'zapret');
+        assert.equal(await value(tunnel).innerText(), 'WARP');
+        await selector(tunnel).click();
+        await option('Без правила').waitFor();
+        assert.equal(await option('zapret').count(), 0);
+        await option('VLESS').click();
+        await selector(tunnel).getByText('VLESS', { exact: true }).waitFor();
+        await choose(supported, 'WARP');
+        assert.deepEqual(state.routes.rkn, { withZapret: 'warp', withoutZapret: 'vless' });
+        await choose(tunnel, 'WARP');
+        await selector(supported).focus();
+        await page.keyboard.press('Enter');
+        await option('WARP').and(page.locator(':focus')).waitFor();
+        await page.keyboard.press('ArrowUp');
+        await option('zapret').and(page.locator(':focus')).waitFor();
+        await page.keyboard.press('Enter');
+        await selector(supported).getByText('zapret', { exact: true }).waitFor();
+        await selector(supported).and(page.locator(':focus')).waitFor();
+        assert.equal(await value(tunnel).innerText(), 'WARP');
+        const ru = selector('Трафик РФ');
+        const rest = selector('Остальной трафик');
+        assert.ok((await selector(supported).boundingBox()).y < (await selector(tunnel).boundingBox()).y);
+        assert.ok((await selector(tunnel).boundingBox()).y < (await ru.boundingBox()).y);
         assert.ok((await ru.boundingBox()).y < (await rest.boundingBox()).y);
-        assert.equal(await page.locator('.profile-routes > :last-child').getByRole('radiogroup', { name: 'Остальной трафик' }).count(), 1);
-        assert.ok(await rest.getByRole('radio', { name: 'Напрямую' }).isChecked());
-        assert.equal(await page.getByRole('radio', { name: 'Напрямую' }).count(), 3);
-        assert.ok(await ru.getByRole('radio', { name: 'Напрямую' }).isChecked());
-        await ru.getByRole('radio', { name: 'WARP' }).click();
-        assert.ok(await rest.getByRole('radio', { name: 'Напрямую' }).isChecked());
-        await page.getByRole('radiogroup', { name: 'Instagram', exact: true }).getByRole('radio', { name: 'WARP' }).click();
-        assert.deepEqual(state.routes, { youtube: 'vless', discord: 'warp', telegram: 'ws', meta: 'warp', twitter: 'zapret', other: 'mixedWarp', ru: 'warp', remaining: 'direct' });
+        assert.equal(await page.locator('.profile-routes > :last-child').getByRole('combobox', { name: 'Остальной трафик' }).count(), 1);
+        assert.equal(await value('Остальной трафик').innerText(), 'Напрямую');
+        assert.equal(await value('Трафик РФ').innerText(), 'Напрямую');
+        await choose('Трафик РФ', 'WARP');
+        assert.equal(await value('Остальной трафик').innerText(), 'Напрямую');
+        await choose('Instagram', 'WARP');
+        assert.deepEqual(state.routes, { youtube: 'vless', discord: 'warp', telegram: 'ws', meta: 'warp', twitter: 'zapret',
+          rkn: { withZapret: 'zapret', withoutZapret: 'warp' }, ru: 'warp', remaining: 'direct' });
         assert.equal(await page.getByRole('button', { name: 'Действия со встроенным профилем' }).count(), 1);
         await nav.getByRole('tab', { name: 'Серверы' }).click();
         await nav.getByRole('tab', { name: 'Профили' }).click();

@@ -42,7 +42,7 @@ export async function checkProton(item: Candidate, source?: string): Promise<Met
 export function withProtonRoute(routes: Routes, patch: Partial<Routes>): Routes {
   // A missing chatgpt field in older snapshots meant "follow wireguardVia".
   const next: Routes = { ...routes, chatgpt: routes.chatgpt ?? (routes.wireguardVia ? "proton" : "vless"), ...patch }
-  const active = Object.values(next).some(value => value === "proton" || value === "mixedProton")
+  const active = Object.values(next).includes("proton") || Object.values(next.rkn).includes("proton")
   if (active) next.wireguardVia = "warp"
   else {
     delete next.wireguardVia
@@ -52,11 +52,13 @@ export function withProtonRoute(routes: Routes, patch: Partial<Routes>): Routes 
 }
 
 export function withoutProton(routes: Routes): Routes {
-  const next = { ...routes }
-  for (const key of ["youtube", "discord", "telegram", "twitter", "meta", "ru", "remaining", "other", "foreign"] as const) {
+  const next = { ...routes, rkn: { ...routes.rkn } }
+  for (const key of ["youtube", "discord", "telegram", "twitter", "meta", "ru", "remaining", "foreign"] as const) {
     if (next[key] === "proton") next[key] = "vless"
   }
-  if (next.other === "mixedProton") next.other = "mixed"
+  for (const key of ["withZapret", "withoutZapret"] as const) {
+    if (next.rkn[key] === "proton") next.rkn[key] = "vless"
+  }
   delete next.chatgpt
   delete next.wireguardVia
   return next

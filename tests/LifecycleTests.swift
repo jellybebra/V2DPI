@@ -364,6 +364,42 @@ struct LifecycleTests {
         print("PASS: direct profile starts without a server and stays connected when servers change")
     }
 
+    static func checkDefaultRknRoutesWithoutServer() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("settings.json")
+        let catalog = try RecommendedCatalog.load(directory: directory, key: "", routes: nil, applyingUpdate: false)
+        let initial = await ProxyService(settingsURL: url).prepareInitialProfile(catalog)
+        let saved = initial.configurations.first!
+        precondition(initial.selectedProfileID == "recommended:configured" && saved.needsInitialValidation)
+        precondition(saved.routes?.rkn == .init(withZapret: "zapret", withoutZapret: "warp"))
+        precondition(saved.selection.custom?.usesExit("warp") == true)
+        // Simulate consent in this test's private store. No registration or live connection.
+        var fixture = try JSONDecoder().decode(ProxySettings.self, from: Data(contentsOf: url))
+        fixture.warpAccepted = true
+        let port = freePort()
+        fixture.port = port
+        try JSONEncoder().encode(fixture).write(to: url)
+        let fake = try FakeHelper { command, request, fd in
+            if command == "start" {
+                precondition((request["node"] as? [String:Any])?["serverless"] as? Bool == true)
+            }
+            FakeHelper.send(fd, running: command == "start", port: Int(port),
+                            policy: command == "policy" ? ["strategy":"general-exp","entries":[]] : nil)
+            return true
+        }
+        let store = ServerStore(directory: directory)
+        let service = ProxyService(settingsURL: url, profile: { try store.read().connectionData() },
+                                   checkTunnel: {}, clientFactory: { try HelperClient(path: fake.path, expectedUID: getuid()) })
+        let active = await service.setEnabled(true)
+        precondition(active.error == nil && active.running && fake.commands.contains("validate"))
+        precondition(active.configurations.first?.routes == saved.routes)
+        precondition(active.configurations.first?.needsInitialValidation == false)
+        await service.shutdown()
+        fake.finish()
+        print("PASS: new built-in routes persist and start with zapret and WARP without a VLESS server")
+    }
+
     static func checkFirstServerWhileConnected() async throws {
         let document = try bundledDocument("all-vless")
         let entry = RecommendedProfile(id: "all-vless", document: document)
@@ -503,6 +539,16 @@ struct LifecycleTests {
         precondition(restored.error == nil && restored.selectedProfileID == nil)
         let selected = await service.useRecommended(entry, copying: false)
         precondition(selected.error == nil && selected.selectedProfileID == entry.key && selected.configurations.count == 2)
+        // A pre-switches snapshot can still carry a template name on disk.
+        let current = try RecommendedCatalog.load(directory: directory, key: entry.key, routes: nil, applyingUpdate: false)
+        let installed = selected.configurations.first { $0.key == entry.key }!
+        let exported = try EditableProfileConfiguration(installed)
+        precondition(installed.name == document.name && exported.name == "Встроенный профиль")
+        precondition(current.profiles.count == 1 && current.profiles.first?.document == exported)
+        precondition(current.update(for: installed) == nil)
+        let duplicate = await service.useRecommended(current.profiles[0], copying: true)
+        precondition(duplicate.configurations.last?.name == "Встроенный профиль (2)")
+        precondition(duplicate.configurations.first?.name == personalSnapshot.name)
         var changed = document
         changed.fastRetry.toggle()
         let newer = RecommendedCatalog(revision: 2, profiles: [RecommendedProfile(id: entry.id, document: changed)])
@@ -1125,7 +1171,7 @@ struct LifecycleTests {
         IFS= read -r line && printf '%s' "$line" > configured
         echo '{"id":4,"command":"profileDocument","payload":{"id":"recommended:configured"}}'
         IFS= read -r line && printf '%s' "$line" > exported
-        printf '%s\\n' '{"id":5,"command":"action","payload":{"type":"configureProfile","proton":{"source":\(jsonConf),"server":{"name":"US-FREE#46","ip":"192.0.2.46","publicKey":"\(peerKey)"}},"routes":{"myRules":[{"domain":"service.example.org","outbound":"warp","network":"tcp","port":443}],"ru":"warp","youtube":"vless","discord":"warp","telegram":"ws","telegramFallback":"direct","meta":"zapret","twitter":"warp","other":"mixedWarp","remaining":"direct"}}}'
+        printf '%s\\n' '{"id":5,"command":"action","payload":{"type":"configureProfile","proton":{"source":\(jsonConf),"server":{"name":"US-FREE#46","ip":"192.0.2.46","publicKey":"\(peerKey)"}},"routes":{"myRules":[{"domain":"service.example.org","outbound":"warp","network":"tcp","port":443}],"ru":"warp","youtube":"vless","discord":"warp","telegram":"ws","telegramFallback":"direct","meta":"zapret","twitter":"warp","rkn":{"withZapret":"zapret","withoutZapret":"warp"},"remaining":"direct"}}}'
         IFS= read -r line && printf '%s' "$line" > proton
         IFS= read -r line && printf '%s' "$line" > navigation
         IFS= read -r line && printf '%s' "$line" > reopen
@@ -1176,12 +1222,15 @@ struct LifecycleTests {
         precondition((snapshot?["profiles"] as? [Any])?.count == 1)
         precondition((snapshot?["routes"] as? [String: Any])?["youtube"] as? String == "zapret")
         precondition(snapshot?["needsVless"] as? Bool == true)
-        precondition(snapshot?["telegramAuto"] as? String == "direct")
+        precondition((snapshot?["routes"] as? [String: Any])?["rkn"] as? [String: String] == ["withZapret": "zapret", "withoutZapret": "warp"])
+        precondition(snapshot?["telegramAuto"] as? String == "warp")
         let configured = try await response("configured")["result"] as? [String: Any]
         precondition(configured?["selectedProfile"] as? String == "recommended:configured")
         precondition((configured?["profiles"] as? [Any])?.count == 1 && configured?["needsVless"] as? Bool == true)
         precondition((configured?["routes"] as? [String: Any])?["youtube"] as? String == "vless")
-        precondition((configured?["routes"] as? [String: Any])?["other"] as? String == "mixedWarp")
+        let configuredRoutes = configured?["routes"] as? [String: Any]
+        precondition(configuredRoutes?["other"] == nil)
+        precondition(configuredRoutes?["rkn"] as? [String: String] == ["withZapret": "zapret", "withoutZapret": "warp"])
         precondition(configured?["telegramAuto"] as? String == "warp")
         precondition((configured?["routes"] as? [String: Any])?["telegramFallback"] as? String == "direct")
         precondition((configured?["routes"] as? [String: Any])?["ai"] == nil)
@@ -1192,10 +1241,12 @@ struct LifecycleTests {
         let rendered = try JSONSerialization.data(withJSONObject: reply)
         precondition(!String(decoding: rendered, as: UTF8.self).contains(secret))
         let portable = try EditableProfileConfiguration.parse(exported ?? "")
+        precondition(portable.name == "Встроенный профиль")
         precondition(portable.telegramWsFallback == "direct")
         let restored = await ProxyService(settingsURL: settings).state()
         let saved = restored.configurations.first { $0.key == restored.selectedProfileID }!
         precondition(saved.routes?.ru == "warp" && saved.routes?.scope == nil)
+        precondition(saved.routes?.rkn == .init(withZapret: "zapret", withoutZapret: "warp") && saved.routes?.other == nil)
         precondition(saved.routes?.telegramFallback == "direct")
         precondition(saved.routes?.myRules?.count == 1 && exported?.contains("service.example.org") == true)
         precondition(saved.routes?.remaining == "direct" && saved.routes?.youtube == "vless" && saved.routes?.discord == "warp")
@@ -1236,12 +1287,15 @@ struct LifecycleTests {
         let afterError = try JSONDecoder().decode(ProxySettings.self, from: Data(contentsOf: settings))
         precondition(afterError.wireguard == conf)
         var splitRoutes = saved.routes!
+        splitRoutes.rkn = .init(withZapret: "proton", withoutZapret: "warp")
         splitRoutes.chatgpt = "vless"
         splitRoutes.discord = "proton"
         splitRoutes.foreign = "proton"
         splitRoutes.wireguardVia = "warp"
         try await model.configureProfile(splitRoutes)
         precondition(model.state.configurations.first { $0.key == saved.key }?.routes == splitRoutes)
+        let restoredSplit = await ProxyService(settingsURL: settings).state()
+        precondition(restoredSplit.configurations.first { $0.key == saved.key }?.routes == splitRoutes)
         try await model.configureProfile(saved.routes!)
         precondition(model.state.hasWireGuard)
         try await model.configureProfile(choices)
@@ -1348,6 +1402,7 @@ struct LifecycleTests {
         policyClient.disconnect(); policyHelper.finish()
         print("PASS: full policy IPC, large lists, Unicode search and session reuse")
         try await checkFirstConnectionWithoutServer()
+        try await checkDefaultRknRoutesWithoutServer()
         try await checkFirstServerWhileConnected()
         try await checkSettingsRecovery()
         try await checkRecommendedSelection()

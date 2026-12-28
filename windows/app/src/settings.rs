@@ -39,6 +39,17 @@ pub struct Profile {
     pub json: String,
 }
 
+impl Profile {
+    // Keep the installed rules even if an update failed. A historical
+    // template name must not appear in exports or count as a rules update.
+    pub fn built_in_document(&self, entry: &v2dpi_update::catalog::Entry) -> Result<Value, String> {
+        let mut document: Value = serde_json::from_str(&self.json).map_err(|e| e.to_string())?;
+        let name = document.get_mut("name").ok_or("Нет имени профиля")?;
+        *name = entry.name().into();
+        Ok(document)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -239,7 +250,9 @@ impl Settings {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let mut fresh = Self::default();
                 let catalog = v2dpi_update::catalog::bundled();
-                let entry = fresh.built_in(&catalog).map_err(io::Error::other)?.entry;
+                let built = fresh.built_in(&catalog).map_err(io::Error::other)?;
+                fresh.routes = Some(built.routes);
+                let entry = built.entry;
                 fresh.profile = entry.key();
                 fresh.profiles.push(Profile {
                     key: entry.key(),
@@ -836,7 +849,7 @@ mod tests {
     #[ignore = "requires packaged Windows binaries; only validates generated configurations"]
     fn packaged_engines_accept_proton_routes() {
         use v2dpi_update::routes::{
-            ForeignExit, Other, Routes, Service, Telegram, TrafficRoute, WireGuardHop,
+            ForeignExit, RknExit, RknRoutes, Routes, Service, Telegram, TrafficRoute, WireGuardHop,
         };
         let package = PathBuf::from(std::env::var_os("V2DPI_PACKAGE_DIR").unwrap());
         let catalog = v2dpi_update::catalog::bundled();
@@ -851,7 +864,10 @@ mod tests {
             meta: Service::Proton,
             twitter: Service::Proton,
             telegram: Telegram::Proton,
-            other: Other::Proton,
+            rkn: RknRoutes {
+                with_zapret: Service::Proton,
+                without_zapret: RknExit::Proton,
+            },
             remaining: TrafficRoute::Proton,
             ..base.clone()
         };
@@ -859,7 +875,10 @@ mod tests {
             Routes::default(),
             base.clone(),
             Routes {
-                other: Other::MixedProton,
+                rkn: RknRoutes {
+                    with_zapret: Service::Zapret,
+                    without_zapret: RknExit::Proton,
+                },
                 ru: TrafficRoute::Proton,
                 ..base.clone()
             },
@@ -880,13 +899,47 @@ mod tests {
     }
 
     #[test]
-    fn configured_routes_survive_a_personal_selection_and_export_without_metadata() {
+    fn legacy_snapshot_uses_the_built_in_name_without_replacing_installed_rules() {
         let catalog = v2dpi_update::catalog::bundled();
-        let routes = v2dpi_update::routes::Routes {
-            ru: v2dpi_update::routes::TrafficRoute::Warp,
-            discord: v2dpi_update::routes::Service::Warp,
-            youtube: v2dpi_update::routes::Service::Vless,
-            telegram_fallback: Some(v2dpi_update::routes::TelegramFallback::Warp),
+        for template in &catalog.profiles {
+            let entry = catalog.built_in(&template.key(), None).unwrap().entry;
+            let mut saved = entry.document.clone();
+            saved["name"] = template.name().into();
+            let mut profile = Profile {
+                key: entry.key(),
+                name: template.name().into(),
+                json: saved.to_string(),
+            };
+            assert_eq!(profile.built_in_document(&entry).unwrap(), entry.document);
+            saved["fastRetry"] = false.into();
+            profile.json = saved.to_string();
+            let exported = profile.built_in_document(&entry).unwrap();
+            assert_eq!(exported["name"], "Встроенный профиль");
+            assert_eq!(exported["fastRetry"], false);
+            assert_ne!(exported, entry.document);
+            let mut settings = Settings::default();
+            let key = settings.copy_document(exported).unwrap();
+            let copy = settings.profiles.iter().find(|p| p.key == key).unwrap();
+            assert_eq!(copy.name, "Встроенный профиль (2)");
+            assert_eq!(profile.name, template.name());
+        }
+    }
+
+    #[test]
+    fn configured_routes_survive_a_personal_selection_and_export_without_metadata() {
+        use v2dpi_update::routes::{
+            RknExit, RknRoutes, Routes, Service, TelegramFallback, TrafficRoute,
+        };
+        let catalog = v2dpi_update::catalog::bundled();
+        let routes = Routes {
+            ru: TrafficRoute::Warp,
+            discord: Service::Warp,
+            youtube: Service::Vless,
+            telegram_fallback: Some(TelegramFallback::Warp),
+            rkn: RknRoutes {
+                with_zapret: Service::Warp,
+                without_zapret: RknExit::Vless,
+            },
             ..Default::default()
         };
         let entry = catalog.built_in("", Some(routes.clone())).unwrap().entry;
@@ -904,7 +957,7 @@ mod tests {
         let restored = Settings::from_data(&serde_json::to_vec(&settings).unwrap()).unwrap();
         let built = restored.built_in(&catalog).unwrap();
         assert_eq!(built.routes, routes);
-        assert_eq!(built.telegram_auto.as_deref(), Some("direct"));
+        assert_eq!(built.telegram_auto.as_deref(), Some("vless"));
         assert_eq!(built.entry.document["telegramWsFallback"], "warp");
         assert_eq!(built.entry.document, entry.document);
         let mut copied: Value =

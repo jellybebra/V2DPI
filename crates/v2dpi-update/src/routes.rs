@@ -16,21 +16,6 @@ pub enum LegacyScope {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Other {
-    #[default]
-    Zapret,
-    #[serde(rename = "mixedWarp")]
-    MixedWarp,
-    #[serde(rename = "mixedProton")]
-    MixedProton,
-    Mixed,
-    Warp,
-    Vless,
-    Proton,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
 pub enum Service {
     #[default]
     Zapret,
@@ -47,6 +32,78 @@ impl Service {
             Self::Vless => "vless",
             Self::Proton => "proton",
         }
+    }
+}
+
+// Auto leaves sites without a zapret strategy to the normal profile rules,
+// just as the old "zapret" selection did. It does not force a direct exit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RknExit {
+    Auto,
+    #[default]
+    Warp,
+    Vless,
+    Proton,
+}
+
+impl RknExit {
+    fn tag(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Warp => Some("warp"),
+            Self::Vless => Some("vless"),
+            Self::Proton => Some("proton"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RknRoutes {
+    pub with_zapret: Service,
+    pub without_zapret: RknExit,
+}
+
+impl RknRoutes {
+    fn new(with_zapret: Service, without_zapret: RknExit) -> Self {
+        Self {
+            with_zapret,
+            without_zapret,
+        }
+    }
+
+    fn read<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        enum Legacy {
+            Zapret,
+            MixedWarp,
+            Mixed,
+            MixedProton,
+            Warp,
+            Vless,
+            Proton,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Saved {
+            Split(RknRoutes),
+            Combined(Legacy),
+        }
+        let legacy = match Saved::deserialize(input)? {
+            Saved::Split(routes) => return Ok(routes),
+            Saved::Combined(value) => value,
+        };
+        Ok(match legacy {
+            Legacy::Zapret => Self::new(Service::Zapret, RknExit::Auto),
+            Legacy::MixedWarp => Self::new(Service::Zapret, RknExit::Warp),
+            Legacy::Mixed => Self::new(Service::Zapret, RknExit::Vless),
+            Legacy::MixedProton => Self::new(Service::Zapret, RknExit::Proton),
+            Legacy::Warp => Self::new(Service::Warp, RknExit::Warp),
+            Legacy::Vless => Self::new(Service::Vless, RknExit::Vless),
+            Legacy::Proton => Self::new(Service::Proton, RknExit::Proton),
+        })
     }
 }
 
@@ -123,7 +180,8 @@ pub struct Routes {
     pub telegram: Telegram,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub telegram_fallback: Option<TelegramFallback>,
-    pub other: Other,
+    #[serde(alias = "other", deserialize_with = "RknRoutes::read")]
+    pub rkn: RknRoutes,
     pub remaining: TrafficRoute,
 }
 
@@ -143,7 +201,8 @@ impl Routes {
             || self.foreign == ForeignExit::Proton
             || [self.youtube, self.discord, self.meta, self.twitter].contains(&Service::Proton)
             || self.telegram == Telegram::Proton
-            || matches!(self.other, Other::Proton | Other::MixedProton)
+            || self.rkn.with_zapret == Service::Proton
+            || self.rkn.without_zapret == RknExit::Proton
             || self.ru == TrafficRoute::Proton
             || self.remaining == TrafficRoute::Proton
     }
@@ -163,7 +222,7 @@ impl Routes {
             ai: None,
             telegram: Telegram::Vless,
             telegram_fallback: None,
-            other: Other::Vless,
+            rkn: RknRoutes::new(Service::Vless, RknExit::Vless),
             remaining: TrafficRoute::Vless,
         }
     }
@@ -171,14 +230,15 @@ impl Routes {
     fn legacy(id: &str) -> Option<Self> {
         let mut routes = Self::default();
         match id {
-            "direct-zapret" => (),
+            "direct-zapret" => routes.rkn.without_zapret = RknExit::Auto,
             "warp-zapret" => {
+                routes.rkn.without_zapret = RknExit::Auto;
                 routes.ru = TrafficRoute::Warp;
                 routes.remaining = TrafficRoute::Warp;
                 routes.telegram = Telegram::Warp;
             }
             "youtube-3ggl-direct" | "discord-vless" | "telegram-ws" => {
-                routes.other = Other::Mixed;
+                routes.rkn.without_zapret = RknExit::Vless;
                 if id == "discord-vless" {
                     routes.discord = Service::Vless;
                 }
@@ -219,6 +279,12 @@ impl Catalog {
     }
 
     pub fn built_in(&self, key: &str, mut routes: Option<Routes>) -> Result<BuiltIn> {
+        // Start from the route defaults on first use. A specific v3 key still
+        // loads the saved policy until the user edits its routes.
+        let id = key.strip_prefix(MANAGED_PREFIX).unwrap_or("configured");
+        if id == "configured" && routes.is_none() {
+            routes = Some(Routes::default());
+        }
         // Compose the base first, so service overrides do not change the
         // full-tunnel template or its LAN exceptions.
         let overrides = routes
@@ -251,14 +317,13 @@ impl Catalog {
             }
             routes.ai = None;
             // Keep the full-tunnel templates' DNS and LAN exceptions.
-            let mut document = if routes == Routes::full_vless(TrafficRoute::Vless) {
+            let document = if routes == Routes::full_vless(TrafficRoute::Vless) {
                 self.source("all-vless")?.document.clone()
             } else if routes == Routes::full_vless(TrafficRoute::Direct) {
                 self.source("all-except-ru-vless")?.document.clone()
             } else {
                 self.services(routes.clone())?
             };
-            document["name"] = json!("Встроенный профиль");
             (
                 Entry {
                     id: "configured".into(),
@@ -267,10 +332,12 @@ impl Catalog {
                 routes,
             )
         } else {
-            let id = key.strip_prefix(MANAGED_PREFIX).unwrap_or("direct-zapret");
             let routes = Routes::legacy(id).context("Неизвестный встроенный профиль")?;
             (self.source(id)?.clone(), routes)
         };
+        // The key identifies a saved snapshot, not a selectable preset. Never
+        // expose a v3 template name through exports, copies or diagnostics.
+        entry.document["name"] = json!("Встроенный профиль");
         // Full VLESS and the original mixed/blocked templates already use
         // VLESS for these sites. Split tunnels need priority over Russian IPs.
         if chatgpt == ForeignExit::Proton
@@ -385,55 +452,67 @@ impl Catalog {
         Ok(())
     }
 
-    fn services(&self, options: Routes) -> Result<Value> {
-        let local = &self.source("direct-zapret")?.document;
-        let mixed = &self.source("youtube-3ggl-direct")?.document;
-        let warp = &self.source("warp-zapret")?.document;
-        let mut doc = match options.other {
-            Other::Zapret if options.remaining == TrafficRoute::Warp => warp.clone(),
-            Other::Zapret => local.clone(),
-            Other::Mixed | Other::MixedWarp | Other::MixedProton => mixed.clone(),
-            // Changing one service in a full tunnel must not restore unrelated
-            // direct exceptions (Steam, Twitch, GitHub assets, etc.).
-            Other::Vless if options.remaining == TrafficRoute::Vless => {
-                self.source("all-vless")?.document.clone()
-            }
-            Other::Warp if options.remaining == TrafficRoute::Warp => {
-                let mut all = self.source("all-vless")?.document.clone();
+    fn service_template(&self, rkn: RknRoutes, remaining: TrafficRoute) -> Result<Value> {
+        let template = match (rkn.with_zapret, rkn.without_zapret, remaining) {
+            (Service::Zapret, RknExit::Auto, TrafficRoute::Warp) => "warp-zapret",
+            (Service::Zapret, RknExit::Auto, _) => "direct-zapret",
+            (Service::Zapret, _, _) => "youtube-3ggl-direct",
+            // Changing only one group in a full tunnel must not restore
+            // unrelated direct exceptions for Twitch, GitHub assets, etc.
+            (Service::Vless, _, TrafficRoute::Vless)
+            | (_, RknExit::Vless, TrafficRoute::Vless)
+            | (Service::Warp, _, TrafficRoute::Warp)
+            | (_, RknExit::Warp, TrafficRoute::Warp)
+            | (Service::Proton, _, TrafficRoute::Proton)
+            | (_, RknExit::Proton, TrafficRoute::Proton) => "all-vless",
+            _ => "blocked",
+        };
+        let mut all = self.source(template)?.document.clone();
+        if template != "all-vless" {
+            return Ok(all);
+        }
+        match remaining {
+            TrafficRoute::Warp => {
+                let warp = &self.source("warp-zapret")?.document;
                 all["dns"] = warp["dns"].clone();
                 all["routing"]["default_domain_resolver"] =
                     warp["routing"]["default_domain_resolver"].clone();
                 all["routing"]["final"] = warp["routing"]["final"].clone();
-                all
             }
-            Other::Proton if options.remaining == TrafficRoute::Proton => {
-                let mut all = self.source("all-vless")?.document.clone();
-                all["dns"] = local["dns"].clone();
-                all
+            TrafficRoute::Proton => {
+                all["dns"] = self.source("direct-zapret")?.document["dns"].clone()
             }
-            Other::Vless | Other::Warp | Other::Proton => self.source("blocked")?.document.clone(),
-        };
-        let other_proton = matches!(options.other, Other::Proton | Other::MixedProton);
-        if other_proton || matches!(options.other, Other::Warp | Other::MixedWarp) {
-            for rule in array(&mut doc["routing"]["rules"])? {
-                if rule["outbound"] == "vless" {
-                    rule["outbound"] = json!(if other_proton { "proton" } else { "warp" });
-                }
-            }
+            _ => {}
         }
+        if rkn.without_zapret.tag() != Some(rkn.with_zapret.tag()) {
+            // Keep the full template's LAN checks and DNS. Import just the
+            // blocked-site routes and their protocol restrictions, in order.
+            let blocked = rules(&self.source("blocked")?.document)?;
+            let sniff = blocked
+                .iter()
+                .position(|r| r["action"] == "sniff")
+                .context("Нет правила распознавания доменов")?;
+            array(&mut all["routing"]["rules"])?.extend(
+                blocked[sniff + 1..]
+                    .iter()
+                    .filter(|r| r["outbound"] == "vless" || r["action"] == "reject")
+                    .cloned(),
+            );
+        }
+        Ok(all)
+    }
+
+    fn services(&self, options: Routes) -> Result<Value> {
+        let local = &self.source("direct-zapret")?.document;
+        let mixed = &self.source("youtube-3ggl-direct")?.document;
+        let warp = &self.source("warp-zapret")?.document;
+        let RknRoutes {
+            with_zapret,
+            without_zapret,
+        } = options.rkn;
+        let mut doc = self.service_template(options.rkn, options.remaining)?;
         match options.remaining {
-            TrafficRoute::Warp
-                if matches!(
-                    options.other,
-                    Other::Vless
-                        | Other::Mixed
-                        | Other::MixedWarp
-                        | Other::Proton
-                        | Other::MixedProton
-                ) =>
-            {
-                set_default(&mut doc, warp)?
-            }
+            TrafficRoute::Warp if doc["routing"]["final"] != "warp" => set_default(&mut doc, warp)?,
             TrafficRoute::Proton => {
                 doc["routing"]["final"] = json!("proton");
                 doc["routing"]["default_domain_resolver"] = json!("wireguard-dns");
@@ -444,7 +523,7 @@ impl Catalog {
                     }
                 }
             }
-            TrafficRoute::Vless if options.other != Other::Vless => {
+            TrafficRoute::Vless if doc["routing"]["final"] != "vless" => {
                 set_default(&mut doc, &self.source("all-vless")?.document)?
             }
             _ => {}
@@ -474,10 +553,10 @@ impl Catalog {
             find_rule(mixed, |r| contains(&r["domain_suffix"], "telegram.org"))?;
         array(&mut telegram_domains["domain_suffix"])?.retain(|d| self.in_group("telegram", d));
         match options.telegram {
-            Telegram::Ws => match options.other {
-                Other::Zapret | Other::Proton | Other::MixedProton => (),
-                Other::Warp | Other::MixedWarp => doc["telegramWsFallback"] = json!("warp"),
-                Other::Mixed | Other::Vless => {
+            Telegram::Ws => match without_zapret {
+                RknExit::Auto | RknExit::Proton => (),
+                RknExit::Warp => doc["telegramWsFallback"] = json!("warp"),
+                RknExit::Vless => {
                     doc["telegramWsFallback"] =
                         self.source("telegram-ws")?.document["telegramWsFallback"].clone()
                 }
@@ -527,12 +606,14 @@ impl Catalog {
             });
         }
         if options.meta != Service::Vless
-            && !(options.meta == Service::Zapret && options.other == Other::Mixed)
+            && !(options.meta == Service::Zapret
+                && with_zapret == Service::Zapret
+                && without_zapret == RknExit::Vless)
         {
             array(&mut doc["dns"]["rules"])?.retain(|r| r["server"] != "meta-vless");
             array(&mut doc["dns"]["servers"])?.retain(|s| s["tag"] != "meta-vless");
         }
-        if matches!(options.other, Other::Vless | Other::Warp | Other::Proton)
+        if with_zapret != Service::Zapret
             && [
                 options.youtube,
                 options.discord,
@@ -545,6 +626,7 @@ impl Catalog {
             doc["lists"] = local["lists"].clone();
         }
 
+        let mixed_rules = rules(mixed)?;
         let mut result = Vec::new();
         for mut rule in rules(&doc)?.iter().cloned() {
             if youtube_rule(&rule)
@@ -555,6 +637,20 @@ impl Catalog {
                 || (rule["ip_cidr"] == telegram_ips["ip_cidr"] && options.telegram != Telegram::Ws)
             {
                 continue;
+            }
+            // The blocked template turns DPI rules into VLESS rules. Only
+            // those already using VLESS in the mixed template need a tunnel.
+            // Compare whole rules before splitting shared service domains.
+            if rule["outbound"] == "vless" {
+                let tag = if mixed_rules.contains(&rule) {
+                    let Some(exit) = without_zapret.tag() else {
+                        continue;
+                    };
+                    exit
+                } else {
+                    with_zapret.tag()
+                };
+                rule["outbound"] = json!(tag);
             }
             if let Some(domains) = rule.get_mut("domain_suffix").and_then(Value::as_array_mut) {
                 domains.retain(|d| {
@@ -886,20 +982,224 @@ mod tests {
     }
 
     #[test]
+    fn new_install_routes_rkn_sites_without_a_vless_server() {
+        let catalog = bundled();
+        let built = catalog.built_in("", None).unwrap();
+        assert_eq!(built.entry.id, "configured");
+        assert_eq!(
+            built.routes.rkn,
+            RknRoutes::new(Service::Zapret, RknExit::Warp)
+        );
+        assert_eq!(built.telegram_auto.as_deref(), Some("warp"));
+        let doc = &built.entry.document;
+        assert_eq!(doc["routing"]["final"], "direct");
+        assert_eq!(doc["dns"]["final"], "direct-doh");
+        assert!(needs(doc, "warp"));
+        for (host, tag) in [
+            ("rutracker.org", "dpi"),
+            ("vercel.app", "dpi"),
+            ("portwatch-vi.xyz", "warp"),
+            ("officecdn.microsoft.com", "warp"),
+        ] {
+            let rule = find_rule(doc, |r| {
+                r["outbound"].is_string()
+                    && (contains(&r["domain"], host) || contains(&r["domain_suffix"], host))
+            })
+            .unwrap();
+            assert_eq!(rule["outbound"], tag);
+        }
+        let restored = catalog
+            .built_in(&built.entry.key(), Some(built.routes))
+            .unwrap();
+        assert_eq!(restored.entry.document, *doc);
+        let previous = catalog.built_in("recommended:direct-zapret", None).unwrap();
+        assert_eq!(previous.routes.rkn.without_zapret, RknExit::Auto);
+        assert!(!needs(&previous.entry.document, "warp"));
+    }
+
+    #[test]
+    fn combined_rkn_settings_migrate_to_two_choices() {
+        let mut saved = json!(Routes::default());
+        saved.as_object_mut().unwrap().remove("rkn");
+        for (old, first, second) in [
+            ("zapret", "zapret", "auto"),
+            ("mixedWarp", "zapret", "warp"),
+            ("mixed", "zapret", "vless"),
+            ("mixedProton", "zapret", "proton"),
+            ("warp", "warp", "warp"),
+            ("vless", "vless", "vless"),
+            ("proton", "proton", "proton"),
+        ] {
+            saved["other"] = json!(old);
+            let routes: Routes = serde_json::from_value(saved.clone()).unwrap();
+            let migrated = json!(routes);
+            assert!(migrated.get("other").is_none());
+            assert_eq!(
+                migrated["rkn"],
+                json!({"withZapret":first,"withoutZapret":second})
+            );
+            assert_eq!(serde_json::from_value::<Routes>(migrated).unwrap(), routes);
+        }
+        saved["other"] = json!("invalid");
+        assert!(serde_json::from_value::<Routes>(saved).is_err());
+        let mut split = json!(Routes::default());
+        split["rkn"]["withoutZapret"] = json!("zapret");
+        assert!(serde_json::from_value::<Routes>(split).is_err());
+    }
+
+    fn rkn_combinations() -> impl Iterator<Item = RknRoutes> {
+        use Service::{Proton, Vless, Warp, Zapret};
+        let tunnels = [
+            RknExit::Auto,
+            RknExit::Warp,
+            RknExit::Vless,
+            RknExit::Proton,
+        ];
+        [Zapret, Warp, Vless, Proton]
+            .into_iter()
+            .flat_map(move |first| tunnels.map(|second| RknRoutes::new(first, second)))
+    }
+
+    #[test]
+    fn rkn_groups_route_independently_and_keep_service_overrides() {
+        let catalog = bundled();
+        let exit = |tag| match tag {
+            "proton" => "wireguard-warp",
+            _ => tag,
+        };
+        for rkn in rkn_combinations() {
+            let first = exit(rkn.with_zapret.tag());
+            let second = rkn.without_zapret.tag().map(exit);
+            for (remaining, default, resolver) in [
+                (TrafficRoute::Direct, "direct", "direct-doh"),
+                (TrafficRoute::Warp, "warp", "warp-doh"),
+                (TrafficRoute::Vless, "vless", "vless-dns"),
+                (TrafficRoute::Proton, "wireguard-warp", "wireguard-dns"),
+            ] {
+                let routes = Routes {
+                    rkn,
+                    ru: remaining,
+                    remaining,
+                    telegram: Telegram::Warp,
+                    ..Routes::default()
+                };
+                let built = catalog.built_in("", Some(routes)).unwrap();
+                let doc = &built.entry.document;
+                validation::parse(&doc.to_string()).unwrap();
+                assert_eq!(built.routes.rkn, rkn);
+                assert_eq!(doc["routing"]["final"], default);
+                assert_eq!(doc["dns"]["final"], resolver);
+                let ordered = rules(doc).unwrap();
+                for (host, expected) in [
+                    ("rutracker.org", first),
+                    ("vercel.app", first),
+                    ("portwatch-vi.xyz", second.unwrap_or(default)),
+                    ("officecdn.microsoft.com", second.unwrap_or(default)),
+                    ("accounts.google.com", second.unwrap_or(default)),
+                    ("gemini.google.com", "vless"),
+                    ("telegram.org", "warp"),
+                    ("youtube.com", "dpi"),
+                ] {
+                    let matches = |r: &Value| {
+                        contains(&r["domain"], host) || contains(&r["domain_suffix"], host)
+                    };
+                    let tag = ordered
+                        .iter()
+                        .filter(|r| matches(r))
+                        .find_map(|r| r["outbound"].as_str())
+                        .unwrap_or(default);
+                    assert_eq!(tag, expected, "{rkn:?} {host} via {default}");
+                    if remaining == TrafficRoute::Direct
+                        && ["vercel.app", "portwatch-vi.xyz"].contains(&host)
+                    {
+                        let proton = dns_rules(doc)
+                            .unwrap()
+                            .iter()
+                            .any(|r| matches(r) && r["server"] == "wireguard-dns");
+                        assert_eq!(proton, expected == "wireguard-warp", "{rkn:?} {host}");
+                    }
+                }
+                // A different choice in one group must not reintroduce public
+                // direct routes (Twitch, GitHub assets) in a full tunnel.
+                if first != "dpi" && (first == default || second == Some(default)) {
+                    assert!(ordered
+                        .iter()
+                        .any(|r| contains(&r["domain_suffix"], "localhost")));
+                    assert!(ordered.iter().all(|r| r["outbound"] != "direct"
+                        || r["ip_is_private"] == true
+                        || contains(&r["domain_suffix"], "localhost")));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_rule_defers_only_the_second_rkn_group_to_region_routing() {
+        let catalog = bundled();
+        for (first, remaining) in [
+            (Service::Warp, TrafficRoute::Warp),
+            (Service::Vless, TrafficRoute::Vless),
+            (Service::Proton, TrafficRoute::Proton),
+        ] {
+            let options = Routes {
+                rkn: RknRoutes::new(first, RknExit::Auto),
+                remaining,
+                ru: TrafficRoute::Direct,
+                ..Routes::default()
+            };
+            let doc = catalog.built_in("", Some(options)).unwrap().entry.document;
+            validation::parse(&doc.to_string()).unwrap();
+            let ordered = rules(&doc).unwrap();
+            let region = ordered
+                .iter()
+                .position(|r| contains(&r["domain_suffix"], "ru"))
+                .unwrap();
+            for host in ["rutracker.org", "vercel.app"] {
+                assert!(ordered[..region].iter().any(|r| {
+                    r["outbound"] == doc["routing"]["final"]
+                        && (contains(&r["domain"], host) || contains(&r["domain_suffix"], host))
+                }));
+            }
+            for host in ["portwatch-vi.xyz", "officecdn.microsoft.com"] {
+                assert!(!ordered.iter().any(|r| {
+                    contains(&r["domain"], host) || contains(&r["domain_suffix"], host)
+                }));
+            }
+        }
+    }
+
+    #[test]
     fn telegram_override_changes_only_the_bridge_and_auto_restores_legacy_policy() {
         let catalog = bundled();
-        for (other, remaining, auto) in [
-            (Other::Zapret, TrafficRoute::Direct, "direct"),
-            (Other::Zapret, TrafficRoute::Warp, "warp"),
-            (Other::Zapret, TrafficRoute::Vless, "vless"),
-            (Other::Mixed, TrafficRoute::Direct, "vless"),
-            (Other::MixedWarp, TrafficRoute::Direct, "warp"),
-            (Other::Vless, TrafficRoute::Warp, "vless"),
-            (Other::Warp, TrafficRoute::Vless, "warp"),
-            (Other::MixedProton, TrafficRoute::Proton, "wireguard-warp"),
+        for (first, second, remaining, auto) in [
+            (
+                Service::Zapret,
+                RknExit::Auto,
+                TrafficRoute::Direct,
+                "direct",
+            ),
+            (Service::Zapret, RknExit::Auto, TrafficRoute::Warp, "warp"),
+            (Service::Zapret, RknExit::Auto, TrafficRoute::Vless, "vless"),
+            (
+                Service::Zapret,
+                RknExit::Vless,
+                TrafficRoute::Direct,
+                "vless",
+            ),
+            (Service::Zapret, RknExit::Warp, TrafficRoute::Direct, "warp"),
+            (Service::Vless, RknExit::Vless, TrafficRoute::Warp, "vless"),
+            (Service::Warp, RknExit::Warp, TrafficRoute::Vless, "warp"),
+            (Service::Vless, RknExit::Warp, TrafficRoute::Direct, "warp"),
+            (Service::Warp, RknExit::Vless, TrafficRoute::Direct, "vless"),
+            (
+                Service::Zapret,
+                RknExit::Proton,
+                TrafficRoute::Proton,
+                "wireguard-warp",
+            ),
         ] {
             let old = Routes {
-                other,
+                rkn: RknRoutes::new(first, second),
                 remaining,
                 ..Default::default()
             };
@@ -1018,7 +1318,7 @@ mod tests {
             ),
             (
                 Routes {
-                    other: Other::Proton,
+                    rkn: RknRoutes::new(Service::Proton, RknExit::Proton),
                     ..base.clone()
                 },
                 "domain",
@@ -1026,7 +1326,7 @@ mod tests {
             ),
             (
                 Routes {
-                    other: Other::MixedProton,
+                    rkn: RknRoutes::new(Service::Zapret, RknExit::Proton),
                     ..base.clone()
                 },
                 "domain",
@@ -1092,13 +1392,9 @@ mod tests {
     #[test]
     fn shared_proton_needs_warp_without_vless() {
         let catalog = bundled();
-        for other in [
-            Other::Zapret,
-            Other::Warp,
-            Other::MixedWarp,
-            Other::Proton,
-            Other::MixedProton,
-        ] {
+        for rkn in rkn_combinations()
+            .filter(|r| r.with_zapret != Service::Vless && r.without_zapret != RknExit::Vless)
+        {
             for remaining in [
                 TrafficRoute::Direct,
                 TrafficRoute::Proton,
@@ -1106,7 +1402,7 @@ mod tests {
             ] {
                 for via in [None, Some(WireGuardHop::Warp)] {
                     let choice = Routes {
-                        other,
+                        rkn,
                         remaining,
                         wireguard_via: via,
                         chatgpt: Some(ForeignExit::Proton),
@@ -1147,27 +1443,34 @@ mod tests {
     }
 
     #[test]
-    fn last_proton_route_removed_drops_all_dependencies() {
+    fn last_proton_route_removed_keeps_only_explicit_warp_dependencies() {
         let catalog = bundled();
-        let choice = Routes {
-            wireguard_via: Some(WireGuardHop::Warp),
-            chatgpt: Some(ForeignExit::Vless),
-            ..Default::default()
-        };
-        let built = catalog.built_in("", Some(choice.clone())).unwrap();
-        assert_eq!(built.routes, Routes::default());
-        let doc = &built.entry.document;
-        assert!(!needs(doc, "wireguard") && !needs(doc, "warp"));
-        assert!(!doc.to_string().contains("wireguard"));
+        for exit in [RknExit::Auto, RknExit::Warp] {
+            let choice = Routes {
+                rkn: RknRoutes::new(Service::Zapret, exit),
+                wireguard_via: Some(WireGuardHop::Warp),
+                chatgpt: Some(ForeignExit::Vless),
+                ..Default::default()
+            };
+            let built = catalog.built_in("", Some(choice)).unwrap();
+            assert_eq!(built.routes.wireguard_via, None);
+            assert_eq!(built.routes.chatgpt, None);
+            let doc = &built.entry.document;
+            assert_eq!(needs(doc, "warp"), exit == RknExit::Warp);
+            assert!(!needs(doc, "wireguard"));
+            assert!(!doc.to_string().contains("wireguard"));
+        }
     }
 
     #[test]
-    fn keeps_legacy_keys_and_adds_only_missing_foreign_routes() {
+    fn legacy_snapshots_keep_their_keys_and_rules_under_one_built_in_name() {
         let catalog = bundled();
         for entry in &catalog.profiles {
             let selected = catalog.built_in(&entry.key(), None).unwrap();
             assert_eq!(selected.entry.key(), entry.key());
+            assert_eq!(selected.entry.name(), "Встроенный профиль");
             let mut document = selected.entry.document;
+            document["name"] = entry.document["name"].clone();
             if matches!(
                 entry.id.as_str(),
                 "warp-zapret" | "direct-zapret" | "all-except-ru-vless"
@@ -1197,6 +1500,7 @@ mod tests {
             }
             assert_eq!(document, entry.document);
             let rebuilt = catalog.built_in("", Some(selected.routes)).unwrap();
+            assert_eq!(rebuilt.entry.name(), "Встроенный профиль");
             assert_eq!(
                 rebuilt.entry.document["routing"]["final"],
                 entry.document["routing"]["final"]
@@ -1351,6 +1655,7 @@ mod tests {
         let mut catalog = bundled();
         let routes = Routes {
             youtube: Service::Vless,
+            rkn: RknRoutes::new(Service::Zapret, RknExit::Auto),
             remaining: TrafficRoute::Warp,
             ai: None,
             ..Routes::default()
@@ -1382,17 +1687,9 @@ mod tests {
     #[test]
     fn proton_website_uses_zapret_only_when_selected_for_blocked_sites() {
         let catalog = bundled();
-        for other in [
-            Other::Zapret,
-            Other::Mixed,
-            Other::MixedWarp,
-            Other::MixedProton,
-            Other::Warp,
-            Other::Vless,
-            Other::Proton,
-        ] {
+        for rkn in rkn_combinations() {
             let options = Routes {
-                other,
+                rkn,
                 ..Routes::default()
             };
             let built = catalog.built_in("", Some(options)).unwrap();
@@ -1401,8 +1698,8 @@ mod tests {
                 .iter()
                 .filter(|r| contains(&r["domain_suffix"], "protonvpn.com"))
                 .collect::<Vec<_>>();
-            if matches!(other, Other::Warp | Other::Vless | Other::Proton) {
-                assert!(web.is_empty(), "{other:?}");
+            if rkn.with_zapret != Service::Zapret {
+                assert!(web.is_empty(), "{rkn:?}");
                 continue;
             }
             assert!(web.iter().any(|r| r["network"] == "udp"
@@ -1414,7 +1711,7 @@ mod tests {
                     web.iter().any(|r| r["network"] == "tcp"
                         && r["port"] == port
                         && r["outbound"] == "dpi"),
-                    "{other:?} TCP/{port}"
+                    "{rkn:?} TCP/{port}"
                 );
             }
         }
@@ -1434,7 +1731,7 @@ mod tests {
                     "",
                     Some(Routes {
                         meta,
-                        other: Other::Mixed,
+                        rkn: RknRoutes::new(Service::Zapret, RknExit::Vless),
                         ..Routes::default()
                     }),
                 )
@@ -1485,7 +1782,7 @@ mod tests {
                     "",
                     Some(Routes {
                         youtube,
-                        other: Other::Mixed,
+                        rkn: RknRoutes::new(Service::Zapret, RknExit::Vless),
                         telegram: Telegram::Ws,
                         ..Routes::default()
                     }),
@@ -1531,12 +1828,12 @@ mod tests {
     fn independent_routes_keep_exit_and_rule_priority() {
         let catalog = bundled();
         let services = [Service::Zapret, Service::Warp, Service::Vless];
-        for other in [
-            Other::Zapret,
-            Other::MixedWarp,
-            Other::Mixed,
-            Other::Warp,
-            Other::Vless,
+        for rkn in [
+            RknRoutes::new(Service::Zapret, RknExit::Auto),
+            RknRoutes::new(Service::Zapret, RknExit::Warp),
+            RknRoutes::new(Service::Zapret, RknExit::Vless),
+            RknRoutes::new(Service::Warp, RknExit::Warp),
+            RknRoutes::new(Service::Vless, RknExit::Vless),
         ] {
             for remaining in [
                 TrafficRoute::Direct,
@@ -1547,7 +1844,7 @@ mod tests {
                     for (i, youtube) in services.into_iter().enumerate() {
                         for (j, discord) in services.into_iter().enumerate() {
                             let options = Routes {
-                                other,
+                                rkn,
                                 remaining,
                                 ru: [
                                     TrafficRoute::Direct,
@@ -1590,7 +1887,8 @@ mod tests {
         assert!(uses("vless"), "{options:?}");
         assert_eq!(
             uses("warp"),
-            matches!(options.other, Other::Warp | Other::MixedWarp)
+            options.rkn.with_zapret == Service::Warp
+                || options.rkn.without_zapret == RknExit::Warp
                 || options.ru == TrafficRoute::Warp
                 || options.remaining == TrafficRoute::Warp
                 || options.telegram == Telegram::Warp
@@ -1683,12 +1981,9 @@ mod tests {
             );
         }
         assert_eq!(first("domain", "gemini.google.com")["outbound"], "vless");
-        if matches!(options.other, Other::Mixed | Other::MixedWarp) {
-            let tag = if options.other == Other::MixedWarp {
-                "warp"
-            } else {
-                "vless"
-            };
+        if options.rkn.with_zapret == Service::Zapret && options.rkn.without_zapret != RknExit::Auto
+        {
+            let tag = options.rkn.without_zapret.tag().unwrap();
             assert_eq!(first("domain", "portwatch-vi.xyz")["outbound"], tag);
             assert_eq!(first("domain_suffix", "vercel.app")["outbound"], "dpi");
             if options.telegram == Telegram::Ws {
@@ -1708,7 +2003,7 @@ mod tests {
             let mut saved = serde_json::to_value(Routes {
                 remaining: TrafficRoute::Warp,
                 ru: TrafficRoute::Warp,
-                other: Other::Warp,
+                rkn: RknRoutes::new(Service::Warp, RknExit::Warp),
                 ..Default::default()
             })
             .unwrap();
@@ -1753,7 +2048,7 @@ mod tests {
                 ..Default::default()
             },
             Routes {
-                other: Other::Warp,
+                rkn: RknRoutes::new(Service::Warp, RknExit::Warp),
                 ..Default::default()
             },
         ] {
