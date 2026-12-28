@@ -76,7 +76,6 @@ for size in sizes {
     let png = try render(size: size, appIcon: true, white: true)
     guard let image = NSBitmapImageRep(data: png)?.cgImage else { fatalError("Invalid rendered icon") }
     CGImageDestinationAddImage(ico, image, nil)
-    if size == 128 { try png.write(to: windows.appendingPathComponent("app-128.png")) }
 }
 guard CGImageDestinationFinalize(ico) else { fatalError("Cannot write Windows app icon") }
 print("Generated transparent monochrome app and template tray icons.")

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { root } from './common.mjs';
 
@@ -25,7 +25,10 @@ export function runtimeRevision(platform, target) {
     hash.update(value).update('\0');
   }
   for (const name of names) {
-    hash.update(name).update('\0').update(createHash('sha256').update(readFileSync(join(root, name))).digest());
+    // The index still lists files deleted in the worktree until their deletion is staged.
+    const path = join(root, name);
+    if (!statSync(path, { throwIfNoEntry: false })) continue;
+    hash.update(name).update('\0').update(createHash('sha256').update(readFileSync(path)).digest());
   }
   return hash.digest('hex');
 }

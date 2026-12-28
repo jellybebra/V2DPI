@@ -1,7 +1,6 @@
-import AppKit
+import Foundation
 import Darwin
 import Security
-import SwiftUI
 
 struct FinderOptions: Codable {
     var sourceText = ""
@@ -22,7 +21,7 @@ struct FinderOptions: Codable {
     var r2 = false
 }
 
-struct FoundServer: Decodable, Identifiable {
+struct FoundServer: Decodable {
     let name: String
     let uri: String
     let country: String
@@ -31,9 +30,6 @@ struct FoundServer: Decodable, Identifiable {
     let downloadMbps: Double?
     let uploadMbps: Double?
     let checkedAt: Int
-    var id: String { uri }
-
-
 }
 
 struct FinderReport: Decodable {
@@ -122,11 +118,11 @@ private enum FinderStore {
 }
 
 @MainActor
-final class FinderModel: ObservableObject {
-    @Published var options = FinderOptions()
-    @Published private(set) var report = FinderReport()
-    @Published private(set) var running = false
-    @Published var message = ""
+final class FinderModel {
+    private(set) var options = FinderOptions()
+    private(set) var report = FinderReport()
+    private(set) var running = false
+    private(set) var message = ""
     private var loaded = false
     private var process: Process?
     private var input: Pipe?
@@ -147,12 +143,6 @@ final class FinderModel: ObservableObject {
         try FinderStore.save(value)
         options = value
         message = "Настройки сохранены"
-    }
-
-    func save() {
-        guard loaded else { return }
-        do { try FinderStore.save(options); message = "Настройки сохранены" }
-        catch { message = error.localizedDescription }
     }
 
     func start() {
@@ -191,176 +181,4 @@ final class FinderModel: ObservableObject {
     }
 
     func stop() { if running { finish(); report.phase = "Поиск остановлен"; message = "" } }
-}
-
-struct FinderGroup: View {
-    @Environment(\.managementSize) private var windowSize
-    @Environment(\.interfacePalette) private var palette
-    @ObservedObject var finder: FinderModel
-    @ObservedObject var model: ProxyModel
-    let openSettings: () -> Void
-
-    @State private var expanded = true
-
-    var body: some View {
-        ServerGroupHeader(title: "Бесплатные серверы", expanded: expanded) { expanded.toggle() } actions: {
-            Button(action: openSettings) {
-                Image(systemName: "slider.horizontal.3").frame(width: 26, height: 26)
-            }.accessibilityLabel("Параметры поиска").help("Параметры поиска")
-            let action = finder.running ? "Остановить поиск" : "Начать поиск"
-            Button {
-                if finder.running { finder.stop() } else { expanded = true; finder.start() }
-            } label: {
-                Image(systemName: finder.running ? "stop.fill" : "play.fill").frame(width: 26, height: 26)
-            }.disabled(!finder.running && !finder.options.hasActiveSources)
-                .accessibilityLabel(action).help(action)
-        }.catalogRow()
-        if expanded {
-            if finder.report.servers.isEmpty || !finder.report.phase.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 7) {
-                        if finder.running { ProgressView().controlSize(.mini) }
-                        Text(finder.report.phase.isEmpty ? "Нет результатов поиска" : finder.report.phase)
-                    }
-                    if finder.report.candidates > 0 {
-                        Text("Проверено \(finder.report.tested) из \(finder.report.candidates)").monospacedDigit()
-                    }
-                    if !finder.report.lastFailure.isEmpty { Text(finder.report.lastFailure) }
-                    if finder.report.sourcesFailed > 0 { Text("Недоступных или пустых источников: \(finder.report.sourcesFailed)") }
-                }.font(.callout).foregroundStyle(.secondary).padding(.vertical, 9).catalogRow(nested: true)
-            }
-            ForEach(finder.report.servers) { server in
-                VStack(spacing: 0) {
-                    resultRow(server)
-                    Divider().padding(.leading, 38)
-                }.catalogRow(nested: true)
-            }
-            let messages = [finder.report.error, finder.message, finder.report.publication].filter { !$0.isEmpty }
-            if !messages.isEmpty {
-                Text(messages.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
-                    .textSelection(.enabled).padding(.vertical, 6).catalogRow(nested: true)
-            }
-        }
-    }
-
-    private func resultRow(_ server: FoundServer) -> some View {
-        let added = isSaved(server)
-        return HStack(spacing: 8) {
-            Text(server.country).font(.system(size: 11, weight: .bold, design: .monospaced))
-                .foregroundStyle(palette.ink).frame(width: 30, height: 30)
-                .background(palette.selection, in: RoundedRectangle(cornerRadius: 7))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(server.name).fontWeight(.medium).lineLimit(1)
-                Text(server.exitIp).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1)
-                if windowSize.width < 580 { metrics(server) }
-
-            }
-            Spacer()
-            if windowSize.width >= 580 { metrics(server) }
-            Button(added ? "Добавлен" : "Добавить") {
-                Task {
-                    do {
-                        try await model.saveServer(id: nil, name: server.name, link: server.uri)
-                        finder.message = ""
-                    } catch { finder.message = error.localizedDescription }
-                }
-            }.disabled(added || model.working).allowsHitTesting(!model.busy)
-            Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(server.uri, forType: .string)
-            } label: { Image(systemName: "doc.on.doc") }
-                .buttonStyle(.borderless).accessibilityLabel("Скопировать VLESS-ссылку").help("Скопировать VLESS-ссылку")
-        }.padding(.vertical, 8)
-    }
-
-    private func metrics(_ server: FoundServer) -> some View {
-        VStack(alignment: windowSize.width < 580 ? .leading : .trailing, spacing: 3) {
-            Label("\(server.latencyMs) мс", systemImage: "waveform.path.ecg").font(.callout.monospacedDigit())
-            if server.downloadMbps != nil || server.uploadMbps != nil {
-                Text([server.downloadMbps.map { String(format: "↓ %.1f", $0) },
-                      server.uploadMbps.map { String(format: "↑ %.1f", $0) }].compactMap { $0 }.joined(separator: "  ") + " Мбит/с")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private func isSaved(_ server: FoundServer) -> Bool {
-        guard let parsed = try? ProxyServer.fromLink(server.uri), let id = parsed.identity else { return false }
-        return model.servers.contains { $0.identity == id }
-    }
-
-
-}
-
-struct FinderSettingsView: View {
-    @ObservedObject var finder: FinderModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    sources(height: 180)
-                    Divider().padding(.vertical, 4)
-                    subscription
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                // Leave room inside the scroll viewport for native focus rings.
-                .padding(.horizontal, 6)
-            }.padding(.horizontal, -6)
-                .disabled(finder.running)
-            HStack {
-                if finder.running { Text("Остановите поиск, чтобы изменить настройки.").font(.caption) }
-                else if !finder.message.isEmpty { Text(finder.message).font(.caption).textSelection(.enabled) }
-                Spacer()
-                Button("Сохранить") { finder.save() }.disabled(finder.running)
-            }
-        }
-    }
-
-    @ViewBuilder private func sources(height: CGFloat) -> some View {
-        Text("Подписки и VLESS-ссылки").font(.headline)
-        TextEditor(text: $finder.options.sourceText)
-            .font(.system(.body, design: .monospaced)).autocorrectionDisabled()
-            .scrollContentBackground(.hidden).padding(6).frame(height: height)
-            .background(.background, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary))
-            .accessibilityLabel("Подписки и VLESS-ссылки")
-            .onChange(of: finder.options.sourceText) { _, _ in finder.message = "" }
-        Text("Одна ссылка на строку. Чтобы отключить ссылку, поставьте # в начале строки.")
-            .font(.caption).foregroundStyle(.secondary)
-        TextField("Страны выхода, например DE, NL (пусто — любые)", text: $finder.options.countries).textFieldStyle(.roundedBorder)
-        searchToggle("Проверять UDP", isOn: $finder.options.requireUdp,
-                     detail: "Для голосовых звонков.")
-        Toggle("Замер скорости", isOn: Binding(get: {finder.options.speedTest ?? false}, set: {finder.options.speedTest = $0}))
-        searchToggle("Непрерывный поиск", isOn: $finder.options.continuous,
-                     detail: "Серверы перепроверяются до остановки поиска. Источники обновляются каждые 15 минут.")
-    }
-
-    private func searchToggle(_ title: String, isOn: Binding<Bool>, detail: String) -> some View {
-        Toggle(isOn: isOn) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(detail).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .accessibilityLabel(title)
-        .accessibilityHint(detail)
-    }
-
-    @ViewBuilder private var subscription: some View {
-        Toggle("Публикация в Cloudflare", isOn: $finder.options.publish)
-        if finder.options.publish {
-            TextField("HTTPS-адрес Worker", text: $finder.options.worker).textFieldStyle(.roundedBorder)
-            SecureField("Ключ записи", text: $finder.options.writeToken).textFieldStyle(.roundedBorder)
-            SecureField("Ключ чтения", text: $finder.options.readToken).textFieldStyle(.roundedBorder)
-            Picker("Хранилище Worker", selection: $finder.options.r2) {
-                Text("Workers KV").tag(false); Text("R2").tag(true)
-            }.fixedSize()
-            Button("Скопировать ссылку подписки") {
-                let base = finder.options.worker.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(base + "/s/" + finder.options.readToken, forType: .string)
-            }.disabled(finder.options.readToken.count != 43 || !finder.options.worker.hasPrefix("https://"))
-        }
-    }
 }

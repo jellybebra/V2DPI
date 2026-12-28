@@ -15,7 +15,7 @@ import { Profiles } from "./Profiles"
 import { Settings } from "./Settings"
 import { AppUpdateControl } from "./AppUpdateControl"
 import { useFinderOptions } from "./useFinderOptions"
-import { FinderSettings } from "./Finder"
+import { FinderResults, FinderSettings } from "./Finder"
 import { useDesktop } from "./useDesktop"
 import { Button } from "./components/ui/button"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "./components/ui/dialog"
@@ -28,7 +28,7 @@ const tabs = [
 function PagePanel({ page, children }: { page: Page; children: ReactNode }) {
   return (
     <ScrollArea.Root type="scroll" className="min-h-0 min-w-0" scrollHideDelay={450}>
-      <TabsContent value={page === "finder" ? "servers" : page} asChild>
+      <TabsContent value={page} asChild>
         <ScrollArea.Viewport className="size-full" disableImplicitContentElement>
           <ScrollArea.Content
             className={`page page-${page}`}
@@ -63,9 +63,11 @@ export default function App() {
     panelIds: ["catalog", "connection"],
     onlySaveAfterUserInteractions: true,
   })
+  const finderOpen = page === "finder"
+  const activeTab = finderOpen ? "servers" : page
   const finderOptions = useFinderOptions(
     !!snapshot,
-    page === "finder",
+    finderOpen,
     mode === "preview",
     pending || !!snapshot?.busy,
     act
@@ -237,7 +239,7 @@ export default function App() {
         <ResizablePanel id="catalog" defaultSize="58%" minSize="26.5rem">
           <Tabs
             className="left-panel"
-            value={page === "finder" ? "servers" : page}
+            value={activeTab}
             onValueChange={(id) => {
               const tab = tabs.find(([key]) => key === id)
               if (tab) {
@@ -249,16 +251,7 @@ export default function App() {
             <div className="tabs-bar">
               <TabsList variant="line" aria-label="Разделы">
                 {tabs.map(([id, label, Icon]) => (
-                  <TabsTrigger
-                    key={id}
-                    value={id}
-                    onClick={() => {
-                      if (page === "finder" && id === "servers") {
-                        setPage("servers")
-                        clearError()
-                      }
-                    }}
-                  >
+                  <TabsTrigger key={id} value={id}>
                     <Icon />
                     {label}
                   </TabsTrigger>
@@ -270,18 +263,23 @@ export default function App() {
                 install={() => void act({ type: "installUpdate" })}
               />
             </div>
-            <PagePanel key={page} page={page}>
+            <PagePanel key={activeTab} page={activeTab}>
               {snapshot.update?.error && <p className="error" role="alert">{snapshot.update.error}</p>}
-              {page === "servers" && (
-                <Servers
-                  {...props}
-                  openForm={openServerForm}
-                  finderOptionsPending={finderOptions.dirty}
-                  configure={() => {
-                    clearError()
-                    setPage("finder")
-                  }}
-                />
+              {activeTab === "servers" && (
+                <>
+                  <Servers {...props} openForm={openServerForm} />
+                  <Dialog open={finderOpen} onOpenChange={open => {
+                    if (!finderOptions.saveFailed) clearError()
+                    setPage(open ? "finder" : "servers")
+                  }}>
+                    <FinderResults {...props} finderOptionsPending={finderOptions.dirty} />
+                    <FinderSettings
+                      {...props}
+                      preferences={finderOptions}
+                      locked={snapshot.busy || finderOptions.closing || (pending && !finderOptions.saving)}
+                    />
+                  </Dialog>
+                </>
               )}
               {page === "profiles" && (
                 <Profiles
@@ -295,17 +293,6 @@ export default function App() {
                 />
               )}
               {page === "settings" && <Settings {...props} />}
-              {page === "finder" && (
-                <FinderSettings
-                  {...props}
-                  preferences={finderOptions}
-                  locked={!!snapshot.busy || finderOptions.closing || (pending && !finderOptions.saving)}
-                  back={() => {
-                    clearError()
-                    setPage("servers")
-                  }}
-                />
-              )}
               {(error || finderOptions.closeError) && (
                 <p className="error" role="alert">
                   {finderOptions.closeError || error}

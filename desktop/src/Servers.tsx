@@ -1,12 +1,9 @@
 import { useEffect, useState } from "react"
 import {
   Activity,
-  ArrowDown,
-  ArrowUp,
   Check,
   CircleAlert,
   Ellipsis,
-  ListOrdered,
   Pencil,
   Plus,
   RefreshCw,
@@ -15,7 +12,7 @@ import {
 } from "lucide-react"
 import { Button } from "./components/ui/button"
 import { Input } from "./components/ui/input"
-import { Item, ItemActions, ItemContent, ItemGroup, ItemMedia, ItemTitle } from "./components/ui/item"
+import { ItemActions } from "./components/ui/item"
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "./components/ui/field"
 import { Spinner } from "./components/ui/spinner"
 import {
@@ -34,12 +31,12 @@ import {
 } from "./components/ui/dropdown-menu"
 import { GroupBar, RowName, Tool } from "./Controls"
 import { SortableList } from "./SortableList"
-import { FinderResults } from "./Finder"
 import type { ScreenProps, Server } from "./types"
 
 export type ServerForm =
-  { type: "add" } | { type: "edit" | "delete"; item: Server; groupId?: string } | { type: "priority" }
-type Props = ScreenProps & { finderOptionsPending: boolean; configure: () => void; openForm: (form: ServerForm) => void; error: string; clearError: () => void }
+  | { type: "add" }
+  | { type: "edit" | "delete"; item: Server; groupId?: string }
+type Props = ScreenProps & { openForm: (form: ServerForm) => void }
 
 function SubscriptionRefreshButton({ name, loading, until = 0, disabled, refresh }: {
   name: string
@@ -66,8 +63,7 @@ function SubscriptionRefreshButton({ name, loading, until = 0, disabled, refresh
   )
 }
 
-export function Servers(props: Props) {
-  const { state: s, locked, act, configure, openForm } = props
+export function Servers({ state: s, locked, act, openForm }: Props) {
   const [collapsed, setCollapsed] = useState(new Set<string>())
   const groups =
     s.groups ??
@@ -88,7 +84,6 @@ export function Servers(props: Props) {
     })
   }
   function row(item: Server, groupId?: string, alias = item.name) {
-    const rank = s.priority?.indexOf(item.id) ?? -1
     return (
       <>
         <RowName
@@ -99,7 +94,6 @@ export function Servers(props: Props) {
           disabled={locked || s.auto}
           select={() => act({ type: "selectServer", id: item.id })}
         />
-        {s.auto && rank >= 0 && <small>{rank === 0 ? "Основной" : "Резерв " + rank}</small>}
         {item.probe === "checking" ? (
           <Spinner aria-label="Проверка" />
         ) : item.probe === "failed" ? (
@@ -137,62 +131,32 @@ export function Servers(props: Props) {
     <>
       <header className="page-heading">
         <h1>Серверы</h1>
-        <div className="toolbar">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="outline"
-                size="icon-sm"
-                aria-label="Инструменты серверов"
-                title="Инструменты серверов"
-              >
-                <Ellipsis />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem
-                disabled={locked || s.servers.length < 2}
-                onSelect={() => openForm({ type: "priority" })}
-              >
-                <ListOrdered />
-                Порядок автопереключения
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={locked || s.checking || !s.servers.length}
-                onSelect={() => act({ type: "check" })}
-              >
-                <Activity />
-                Проверить серверы
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <Button
-            size="sm"
-            disabled={locked}
-            aria-label="Добавить сервер"
-            onClick={() => openForm({ type: "add" })}
-          >
-            <Plus />
-            Добавить
-          </Button>
-        </div>
+        <Button
+          size="sm"
+          disabled={locked}
+          aria-label="Добавить сервер"
+          onClick={() => openForm({ type: "add" })}
+        >
+          <Plus />
+          Добавить
+        </Button>
       </header>
-      <GroupBar
-        title="Мои серверы"
-        icon={<ServerIcon />}
-        open={!collapsed.has("")}
-        onOpenChange={open => setGroupOpen("", open)}
-        actions={
-          <Tool
-            label="Проверить мои серверы"
-            disabled={locked || s.checking || !manual.length}
-            onClick={() => act({ type: "checkGroup", id: "" })}
-          >
-            {manual.some(item => item.probe === "checking") ? <Spinner /> : <Activity />}
-          </Tool>
-        }
-      >
-        {manual.length > 0 ? (
+      {manual.length > 0 && (
+        <GroupBar
+          title="Мои серверы"
+          icon={<ServerIcon />}
+          open={!collapsed.has("")}
+          onOpenChange={open => setGroupOpen("", open)}
+          actions={
+            <Tool
+              label="Проверить мои серверы"
+              disabled={locked || s.checking}
+              onClick={() => act({ type: "checkGroup", id: "" })}
+            >
+              {manual.some(item => item.probe === "checking") ? <Spinner /> : <Activity />}
+            </Tool>
+          }
+        >
           <SortableList
             items={manual}
             label="Ручные серверы"
@@ -202,10 +166,8 @@ export function Servers(props: Props) {
           >
             {(x) => row(x)}
           </SortableList>
-        ) : (
-          <FieldDescription className="px-4 py-3">Пока нет добавленных серверов</FieldDescription>
-        )}
-      </GroupBar>
+        </GroupBar>
+      )}
       {groups.map((g) => (
         <GroupBar
           key={g.id}
@@ -245,7 +207,6 @@ export function Servers(props: Props) {
           </SortableList>
         </GroupBar>
       ))}
-      <FinderResults {...props} configure={configure} />
     </>
   )
 }
@@ -257,15 +218,10 @@ export function ServerDialog({ form, state: s, locked, act, error, onClose }: Sc
 }) {
   const [name, setName] = useState(form.type === "edit" ? form.item.name : "")
   const [link, setLink] = useState("")
-  const [draft, setDraft] = useState(() => s.priority ?? s.servers.map(server => server.id))
-  const byId = new Map(s.servers.map(server => [server.id, server]))
   const inUse = form.type === "edit" && s.enabled && s.needsVless !== false && (s.auto || s.selectedServer === form.item.id)
   async function submit() {
     let ok = false
     switch (form.type) {
-      case "priority":
-        ok = await act({ type: "setPriority", ids: draft })
-        break
       case "delete":
         ok = await act({ type: "removeServer", id: form.item.id, groupId: form.groupId })
         break
@@ -277,11 +233,6 @@ export function ServerDialog({ form, state: s, locked, act, error, onClose }: Sc
         break
     }
     if (ok) onClose()
-  }
-  function move(i: number, dir: number) {
-    const copy = [...draft]
-    ;[copy[i], copy[i + dir]] = [copy[i + dir], copy[i]]
-    setDraft(copy)
   }
   return (
     <Dialog open onOpenChange={open => { if (!open && !locked) onClose() }}>
@@ -299,16 +250,11 @@ export function ServerDialog({ form, state: s, locked, act, error, onClose }: Sc
                   add: "Добавить сервер или подписку",
                   edit: "Изменить сервер",
                   delete: "Удалить сервер?",
-                  priority: "Порядок автопереключения",
                 }[form.type]
               }
             </DialogTitle>
-            <DialogDescription className={form.type === "delete" || form.type === "priority" ? "" : "sr-only"}>
-              {form.type === "delete"
-                ? form.item.name
-                : form.type === "priority"
-                  ? "Этот порядок действует только в режиме «Автопереключение». Если текущий сервер перестанет отвечать, V2DPI переключится на первый доступный сервер в списке."
-                  : "Параметры сервера"}
+            <DialogDescription className={form.type === "delete" ? "" : "sr-only"}>
+              {form.type === "delete" ? form.item.name : "Параметры сервера"}
             </DialogDescription>
           </DialogHeader>
           <div className="dialog-body">
@@ -340,29 +286,6 @@ export function ServerDialog({ form, state: s, locked, act, error, onClose }: Sc
                   </Field>
                 )}
               </FieldGroup>
-            )}
-            {form.type === "priority" && (
-              <ItemGroup
-                className="divide-y rounded-md border"
-                aria-label="Порядок автопереключения"
-              >
-                {draft.map((id, i) => (
-                  <Item role="listitem" size="sm" key={id} className="flex-nowrap">
-                    <ItemMedia>{i + 1}</ItemMedia>
-                    <ItemContent className="min-w-0">
-                      <ItemTitle className="block truncate">{byId.get(id)?.name}</ItemTitle>
-                    </ItemContent>
-                    <ItemActions>
-                      <Tool label="Выше" disabled={!i} onClick={() => move(i, -1)}>
-                        <ArrowUp />
-                      </Tool>
-                      <Tool label="Ниже" disabled={i === draft.length - 1} onClick={() => move(i, 1)}>
-                        <ArrowDown />
-                      </Tool>
-                    </ItemActions>
-                  </Item>
-                ))}
-              </ItemGroup>
             )}
             {error && <FieldError>{error}</FieldError>}
           </div>

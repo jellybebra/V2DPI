@@ -177,14 +177,14 @@ enum DownloadProgress: Equatable, Sendable {
 }
 
 @MainActor
-final class AppUpdates: ObservableObject {
+final class AppUpdates {
     enum CheckStatus: Equatable {
         case idle, checking, finished, failed(String)
     }
 
     let installedVersion: String?
-    @Published private(set) var checkStatus: CheckStatus = .idle
-    @Published private(set) var availableVersion: String?
+    private(set) var checkStatus: CheckStatus = .idle
+    private(set) var availableVersion: String?
     @Published private(set) var progress: DownloadProgress?
     var downloading: Bool { progress != nil }
     private let app: URL

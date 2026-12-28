@@ -1,4 +1,4 @@
-use super::{CatalogRequest, Context, Desktop, Manager, Probe, ViewportId};
+use super::{tray, CatalogRequest, Desktop, Probe};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -121,9 +121,6 @@ enum Action {
     AddFound {
         id: String,
     },
-    OpenNative {
-        page: Manager,
-    },
     StartFinder,
     StopFinder,
 }
@@ -139,7 +136,6 @@ pub(super) struct Management {
     child: Child,
     incoming: Receiver<Input>,
     outgoing: SyncSender<Value>,
-    pub(super) initial_page: Manager,
     ready: bool,
     launched: Instant,
 }
@@ -152,13 +148,13 @@ impl Drop for Management {
 }
 
 impl Management {
-    fn spawn(ctx: &Context, page: Manager, exe: std::path::PathBuf) -> std::io::Result<Self> {
+    fn spawn(wake: tray::Wake, exe: std::path::PathBuf) -> std::io::Result<Self> {
         let mut child = Command::new(exe)
             .env(
                 "V2DPI_AGENT_PATH",
                 std::env::current_exe()?.with_file_name("v2dpi-agent.exe"),
             )
-            .args(["--native-bridge", "--page", page.identifier()])
+            .args(["--native-bridge", "--page", "servers"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -170,11 +166,9 @@ impl Management {
             child,
             incoming,
             outgoing,
-            initial_page: page,
             ready: false,
             launched: Instant::now(),
         };
-        let mut wake_on_start = Some(ctx.clone());
         std::thread::Builder::new()
             .name("V2DPI management requests".into())
             .spawn(move || {
@@ -199,10 +193,7 @@ impl Management {
                     if requests.send(Input::Request(request)).is_err() {
                         break;
                     }
-                    // Don't make the first snapshot wait for the tray's 500 ms idle poll.
-                    if let Some(ctx) = wake_on_start.take() {
-                        ctx.request_repaint_of(ViewportId::ROOT);
-                    }
+                    wake.notify();
                 }
             })?;
         std::thread::Builder::new()
@@ -243,33 +234,27 @@ fn proton_probe(input: Value) -> std::io::Result<Value> {
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
-impl Manager {
-    fn identifier(self) -> &'static str {
-        match self {
-            Self::Servers => "servers",
-            Self::Profiles => "profiles",
-            Self::Finder => "finder",
-            Self::Settings => "settings",
-        }
-    }
+fn is_subscription(link: &str) -> bool {
+    link.trim()
+        .split_once("://")
+        .is_some_and(|(s, _)| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"))
 }
 
 impl Desktop {
-    pub(super) fn show_desktop(
-        &mut self,
-        ctx: &Context,
-        page: Manager,
-        navigate: bool,
-    ) -> Result<(), String> {
+    pub(super) fn show_desktop(&mut self, navigate_to_servers: bool) -> Result<(), String> {
         if let Some(window) = &mut self.management {
             if matches!(window.child.try_wait(), Ok(None)) {
                 unsafe {
                     AllowSetForegroundWindow(window.child.id());
                 }
-                let event = if navigate { "navigate" } else { "show" };
+                let event = if navigate_to_servers {
+                    "navigate"
+                } else {
+                    "show"
+                };
                 if window
                     .outgoing
-                    .try_send(json!({"event": event, "page": page.identifier()}))
+                    .try_send(json!({"event": event, "page": "servers"}))
                     .is_ok()
                 {
                     return Ok(());
@@ -280,30 +265,28 @@ impl Desktop {
         self.management = Some(
             self.updater
                 .desktop_exe()
-                .and_then(|exe| Management::spawn(ctx, page, exe))
+                .and_then(|exe| Management::spawn(self.tray.waker(), exe))
                 .map_err(|e| e.to_string())?,
         );
         Ok(())
     }
 
-    pub(super) fn poll_desktop(&mut self, ctx: &Context) {
+    pub(super) fn poll_desktop(&mut self) {
         let Some(mut session) = self.management.take() else {
             return;
         };
         if !session.ready && session.launched.elapsed() > Duration::from_secs(45) {
-            self.model.notice = Some(
+            self.window_error = Some(
                 "Окно управления не ответило. Проверьте установку Microsoft Edge WebView2.".into(),
             );
-            self.open_native(ctx, session.initial_page);
             return;
         }
         loop {
             let req = match session.incoming.try_recv() {
                 Ok(Input::Request(req)) => req,
                 Ok(Input::Invalid) => {
-                    self.model.notice =
+                    self.window_error =
                         Some("Окно управления отправило некорректный запрос".into());
-                    self.open_native(ctx, session.initial_page);
                     return;
                 }
                 Err(TryRecvError::Disconnected) => {
@@ -311,8 +294,7 @@ impl Desktop {
                         Ok(None) => break,
                         Ok(Some(status)) if status.success() => (),
                         _ if !self.exiting => {
-                            self.model.notice = Some("Окно управления неожиданно закрылось. Проверьте установку Microsoft Edge WebView2.".into());
-                            self.open_native(ctx, session.initial_page);
+                            self.window_error = Some("Окно управления неожиданно закрылось. Проверьте установку Microsoft Edge WebView2.".into());
                         }
                         _ => (),
                     }
@@ -360,7 +342,7 @@ impl Desktop {
                 "profileDocument" => self.profile_document(&req.payload).map(Value::String),
                 "action" => serde_json::from_value(req.payload)
                     .map_err(|_| "Некорректная команда".to_string())
-                    .and_then(|action| self.desktop_action(ctx, action))
+                    .and_then(|action| self.desktop_action(action))
                     .map(|()| self.desktop_snapshot()),
                 _ => Err("Неизвестная команда".to_string()),
             };
@@ -369,6 +351,8 @@ impl Desktop {
                 Err(message) => json!({"id": req.id, "error": message}),
             };
             if session.outgoing.try_send(reply).is_err() {
+                self.window_error =
+                    Some("Потеряна связь с окном V2DPI. Откройте его ещё раз.".into());
                 return;
             }
         }
@@ -419,9 +403,7 @@ impl Desktop {
             })
             .collect();
         let selected = if settings.cascade.enabled {
-            self.model
-                .priority_index
-                .and_then(|rank| settings.priority_indices().get(rank).copied())
+            self.active_reserve_index()
         } else {
             settings.selected
         };
@@ -515,26 +497,23 @@ impl Desktop {
             .ok_or_else(|| "Сервер уже удалён".into())
     }
 
-    fn desktop_action(&mut self, ctx: &Context, action: Action) -> Result<(), String> {
+    fn desktop_action(&mut self, action: Action) -> Result<(), String> {
         use Action::*;
-        let hwnd = self.hwnd();
         match action {
-            OpenNative { page } => self.open_native(ctx, page),
-            StartFinder => self.finder.start(&mut self.model)?,
             StopFinder => self.finder.stop(),
             CheckProfiles => self.model.request_catalog(CatalogRequest::Check),
             RefreshProfiles => self.model.request_catalog(CatalogRequest::Apply),
             Toggle => self.model.toggle(),
             _ if self.model.busy => return Err("Дождитесь завершения переключения".into()),
+            StartFinder => self.finder.start(&self.model)?,
             ClearYoutubeStatistics => self.model.youtube(YouTubeCommand::ClearStatistics)?,
             ClearYoutubeHistory => self.model.youtube(YouTubeCommand::ClearHistory)?,
             RestoreYoutube { host } => self.model.youtube(YouTubeCommand::Restore { host })?,
-            SetPort { port } => self.model.set_port(port, hwnd)?,
+            SetPort { port } => self.model.set_port(port)?,
             SetAutostart { enabled } => self.model.set_autostart(enabled)?,
             SetTheme { theme } => {
                 self.model
                     .set_appearance(theme, self.model.settings.hide_on_startup)?;
-                ctx.set_theme(super::theme_preference(theme));
             }
             SetHideOnStartup { enabled } => self
                 .model
@@ -556,9 +535,9 @@ impl Desktop {
                         .as_object_mut()
                         .ok_or("Выберите JSON-файл профиля V2DPI.")?;
                     object.insert("name".into(), Value::String(original.name.clone()));
-                    self.model.save_profile(&id, &doc.to_string(), hwnd)?;
+                    self.model.save_profile(&id, &doc.to_string())?;
                 } else {
-                    self.model.save_profile("", &json, hwnd)?;
+                    self.model.save_profile("", &json)?;
                 }
             }
             AddFound { id } => {
@@ -575,7 +554,7 @@ impl Desktop {
             }
             SaveFinderOptions { options } => self.finder.save_options(&mut self.model, options)?,
             Check => self.model.check_servers(|_| true),
-            SelectServer { id } => self.model.choose_server(self.server_index(&id)?, hwnd),
+            SelectServer { id } => self.model.choose_server(self.server_index(&id)?),
             ConfigureProfile {
                 routes,
                 proton,
@@ -625,7 +604,7 @@ impl Desktop {
                 if !id.is_empty() && !self.model.settings.profiles.iter().any(|p| p.key == id) {
                     return Err("Профиль уже удалён".into());
                 }
-                self.model.save_profile(&id, &json, hwnd)?;
+                self.model.save_profile(&id, &json)?;
             }
             RenameProfile { id, name } => self.model.rename_profile(&id, &name)?,
             RemoveProfile { id } => self.model.remove_profile(&id)?,
@@ -645,7 +624,7 @@ impl Desktop {
                 self.model.remove_server(i)?;
             }
             AddServer { name, value } => {
-                if super::managers::is_subscription(&value) {
+                if is_subscription(&value) {
                     self.model.import_subscription(&value)?;
                 } else {
                     self.model.save_server(None, &name, &value)?;

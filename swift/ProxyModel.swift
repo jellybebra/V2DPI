@@ -711,19 +711,6 @@ actor ProxyService {
         return state()
     }
 
-    func moveConfiguration(_ key: String, to index: Int) -> ProxyState {
-        guard var configs = settings.configurations, let from = configs.firstIndex(where: { $0.key == key }),
-              configs.indices.contains(index), from != index else { return state() }
-        let previous = configs
-        let config = configs.remove(at: from)
-        configs.insert(config, at: index)
-        settings.configurations = configs
-        error = nil
-        do { try save() }
-        catch { settings.configurations = previous; self.error = error.localizedDescription }
-        return state()
-    }
-
     func renameConfiguration(_ key: String, to name: String) -> ProxyState {
         guard var profile = settings.configurations?.first(where: { $0.key == key }) else {
             error = "Профиль не найден"
@@ -885,13 +872,13 @@ actor ProxyService {
 }
 
 @MainActor
-final class ProxyModel: ObservableObject {
+final class ProxyModel {
     private(set) var history = ConnectionHistory()
     let probes = ServerProbes()
-    @Published private(set) var catalog = RecommendedCatalog()
-    @Published private(set) var catalogChecking = false
-    @Published private var pendingCatalog = false
-    @Published private(set) var catalogError: String?
+    private(set) var catalog = RecommendedCatalog()
+    private(set) var catalogChecking = false
+    private var pendingCatalog = false
+    private(set) var catalogError: String?
 
     private var selectedRecommendationUpdate: RecommendedProfile? {
         catalog.update(for: state.configurations.first { $0.key == state.selectedProfileID })
@@ -946,8 +933,8 @@ final class ProxyModel: ObservableObject {
 
     func configureProfile(_ routes: ProfileRoutes, wireguard: String? = nil, proton: Data? = nil) async throws {
         guard !busy else { throw ProxyError("Дождитесь завершения операции") }
-        operation = .working
-        defer { operation = .idle }
+        busy = true
+        defer { busy = false }
         let credential: String?
         if let proton { credential = try await service.protonCredential(proton) }
         else { credential = wireguard }
@@ -961,10 +948,10 @@ final class ProxyModel: ObservableObject {
 
     func applyCatalogUpdate() async {
         guard !busy, !catalogChecking, catalogUpdateAvailable else { return }
-        operation = .working
+        busy = true
         catalogChecking = true
         catalogError = nil
-        defer { catalogChecking = false; operation = .idle }
+        defer { catalogChecking = false; busy = false }
         do {
             if pendingCatalog {
                 catalog = try await loadCatalog(applyingUpdate: true)
@@ -977,26 +964,23 @@ final class ProxyModel: ObservableObject {
 
     func useRecommended(_ entry: RecommendedProfile, copying: Bool = false) {
         guard !busy else { return }
-        operation = .working
+        busy = true
         Task {
-            defer { operation = .idle }
+            defer { busy = false }
             if state.enabled && !copying { await probes.shutdown() }
             update(await service.useRecommended(entry, copying: copying))
         }
     }
 
-    @Published private(set) var state = ProxyState()
-    enum Operation { case idle, working, importingSubscription, switchingServer, switchingProfile }
-    @Published private(set) var operation = Operation.idle
-    var busy: Bool { operation != .idle }
-    var working: Bool { operation == .working || operation == .importingSubscription }
-    @Published var notice: String?
-    @Published private(set) var refreshingSubscription: String?
-    @Published private(set) var subscriptionChecksUntil: [String: Date] = [:]
-    @Published private(set) var cascade = ServerCascade()
-    @Published private(set) var servers: [ProxyServer] = []
-    @Published private(set) var priorityServers: [ProxyServer] = []
-    @Published private(set) var selectedServer: ProxyServer?
+    private(set) var state = ProxyState()
+    private(set) var busy = false
+    var notice: String?
+    private(set) var refreshingSubscription: String?
+    private(set) var subscriptionChecksUntil: [String: Date] = [:]
+    private(set) var cascade = ServerCascade()
+    private(set) var servers: [ProxyServer] = []
+    private(set) var priorityServers: [ProxyServer] = []
+    private(set) var selectedServer: ProxyServer?
 
     func refreshServers() {
         do {
@@ -1059,21 +1043,11 @@ final class ProxyModel: ObservableObject {
         }
     }
 
-    func moveServer(_ id: String, to index: Int) async throws {
-        try await changeServers { library in
-            guard let from = library.servers.firstIndex(where: { $0.id == id }),
-                  library.servers.indices.contains(index) else { throw ProxyError("Список серверов изменился") }
-            try library.setPriority(library.priorityServers.map(\.id))
-            let server = library.servers.remove(at: from)
-            library.servers.insert(server, at: index)
-        }
-    }
-
     func choose(_ server: ProxyServer) {
         guard !busy, cascade.enabled || server.id != selectedServer?.id else { return }
-        operation = .switchingServer
+        busy = true
         Task {
-            defer { operation = .idle }
+            defer { busy = false }
             update(await service.choose(server))
             refreshServers()
         }
@@ -1091,11 +1065,11 @@ final class ProxyModel: ObservableObject {
         parts.fragment = nil
         guard let url = parts.url else { throw ProxyError("Некорректная ссылка подписки") }
         let sourceID = url.absoluteString
-        operation = .importingSubscription
+        busy = true
         refreshingSubscription = sourceID
         subscriptionChecksUntil[sourceID] = nil
         notice = nil
-        defer { refreshingSubscription = nil; operation = .idle }
+        defer { refreshingSubscription = nil; busy = false }
         let nodes = try await ProxyServer.downloadSubscription(url)
         let connected = state.enabled && state.selection.usesVless
         update(await service.changeServers { try $0.replaceSubscription(sourceID, nodes: nodes, connected: connected) })
@@ -1113,15 +1087,15 @@ final class ProxyModel: ObservableObject {
 
     func setAutoSwitch(_ enabled: Bool) async throws {
         guard enabled != cascade.enabled else { return }
-        try await changeServers(operation: .switchingServer) { library in
+        try await changeServers { library in
             library.cascade = ServerCascade(enabled: enabled, serverIDs: library.cascade?.serverIDs)
         }
     }
 
-    private func changeServers(operation: Operation = .working, _ mutate: @escaping @Sendable (inout ServerLibrary) throws -> Void) async throws {
+    private func changeServers(_ mutate: @escaping @Sendable (inout ServerLibrary) throws -> Void) async throws {
         guard !busy else { throw ProxyError("Дождитесь завершения переключения") }
-        self.operation = operation
-        defer { self.operation = .idle }
+        busy = true
+        defer { busy = false }
         update(await service.changeServers(mutate))
         refreshServers()
         if let message = state.error { throw ProxyError(message) }
@@ -1139,37 +1113,43 @@ final class ProxyModel: ObservableObject {
     }
 
     func saveConfiguration(_ configuration: ProfileConfiguration) async {
-        guard !busy else { return }; operation = .working
-        update(await service.saveConfiguration(configuration)); operation = .idle
+        guard !busy else { return }
+        busy = true
+        update(await service.saveConfiguration(configuration))
+        busy = false
     }
 
     func importConfiguration(_ document: EditableProfileConfiguration, replacing key: String? = nil) async throws {
         guard !busy else { throw ProxyError("Дождитесь завершения операции") }
-        operation = .working
-        defer { operation = .idle }
+        busy = true
+        defer { busy = false }
         update(await service.importConfiguration(document, replacing: key))
         if let message = state.error { throw ProxyError(message) }
     }
 
     func newConfiguration() async -> ProfileConfiguration? {
-        guard !busy else { return nil }; operation = .working
+        guard !busy else { return nil }
+        busy = true
         let (state, config) = await service.newConfiguration()
-        update(state); operation = .idle
+        update(state)
+        busy = false
         return config
     }
 
     func createConfiguration(copying key: String) async -> ProfileConfiguration? {
-        guard !busy else { return nil }; operation = .working
+        guard !busy else { return nil }
+        busy = true
         let previous = Set(state.configurations.map(\.key))
-        update(await service.createConfiguration(copying: key)); operation = .idle
+        update(await service.createConfiguration(copying: key))
+        busy = false
         return state.configurations.first { !previous.contains($0.key) }
     }
 
     func selectConfiguration(_ key: String) {
         guard !busy, key != state.selectedProfileID else { return }
-        operation = .switchingProfile
+        busy = true
         Task {
-            defer { operation = .idle }
+            defer { busy = false }
             if state.enabled { await probes.shutdown() }
             update(await service.selectConfiguration(key))
         }
@@ -1177,27 +1157,23 @@ final class ProxyModel: ObservableObject {
 
     func reorderConfigurations(_ ids: [String]) async {
         guard !busy else { return }
-        operation = .working
+        busy = true
         update(await service.reorderConfigurations(ids, catalogKeys: Set(catalog.profiles.map(\.key))))
-        operation = .idle
-    }
-
-    func moveConfiguration(_ key: String, to index: Int) async {
-        guard !busy else { return }; operation = .working
-        update(await service.moveConfiguration(key, to: index))
-        operation = .idle
+        busy = false
     }
 
     func renameConfiguration(_ key: String, to name: String) async {
         guard !busy else { return }
-        operation = .working
+        busy = true
         update(await service.renameConfiguration(key, to: name))
-        operation = .idle
+        busy = false
     }
 
     func removeConfiguration(_ key: String) async {
-        guard !busy else { return }; operation = .working
-        update(await service.removeConfiguration(key)); operation = .idle
+        guard !busy else { return }
+        busy = true
+        update(await service.removeConfiguration(key))
+        busy = false
     }
 
     private let service: ProxyService
@@ -1225,9 +1201,9 @@ final class ProxyModel: ObservableObject {
             guard let self else { return }
             self.update(await service.state())
             if self.state.enabled { self.history.record("Восстановление соединения при запуске") }
-            self.operation = .working
+            self.busy = true
             self.update(await service.resume())
-            self.operation = .idle
+            self.busy = false
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 guard !Task.isCancelled else { break }
@@ -1249,19 +1225,11 @@ final class ProxyModel: ObservableObject {
         update(try await service.youtube(action))
     }
 
-    func setFastRetry(_ enabled: Bool) {
-        guard !busy else { return }
-        operation = .working
-        Task {
-            await probes.shutdown()
-            update(await service.setFastRetry(enabled))
-            operation = .idle
-        }
-    }
-
     func setPort(_ port: UInt16) async {
-        guard !busy else { return }; operation = .working
-        update(await service.setPort(port)); operation = .idle
+        guard !busy else { return }
+        busy = true
+        update(await service.setPort(port))
+        busy = false
     }
 
     var isConnected: Bool {
@@ -1269,17 +1237,17 @@ final class ProxyModel: ObservableObject {
         set {
             guard !busy else { return }
             history.record(newValue ? "Запрошено подключение" : "Запрошено отключение")
-            operation = .working
+            busy = true
             notice = nil
             Task {
                 update(await service.setEnabled(newValue))
-                operation = .idle
+                busy = false
             }
         }
     }
 
     func shutdown(completion: @escaping @MainActor () -> Void) {
-        operation = .working
+        busy = true
         wakeObserver?.cancel()
         monitor?.cancel()
         Task { await probes.shutdown(); await service.shutdown(); completion() }

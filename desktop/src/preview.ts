@@ -48,6 +48,7 @@ export async function createPreview(): Promise<Snapshot> {
     hideOnStartup: localStorage.getItem("preview-hide-on-startup") !== "false", connectionReport: true,
     showInDock: navigator.platform.includes("Mac") ? localStorage.getItem("preview-show-in-dock") === "true" : undefined,
     servers: cities.map(([name, id, , latency], i) => ({ id, name, group: i ? "example.com" : null, groupId: i ? "feed":null, latency, address: id + ".example.com:443" })),
+    priority: cities.map(([, id]) => id),
     profiles: [
       { id: "builtin", name: "Встроенный профиль", recommended: true },
       { id: "personal", name: "Рабочий", detail: "Личный профиль" },
@@ -165,7 +166,7 @@ export function previewAction(current: Snapshot, action: Action): Snapshot {
       else s.servers = reorder(s.servers, item => (item.groupId ?? item.group ?? "") === action.groupId, action.ids)
       break
     }
-    case "setPriority": s.priority=action.ids;break
+    case "setPriority": s.priority = [...action.ids]; break
     case "checkGroup":
       s.servers.forEach((server, i) => {
         if ((server.groupId ?? server.group ?? "") === action.id) server.latency = 28 + i * 7
@@ -182,7 +183,10 @@ export function previewAction(current: Snapshot, action: Action): Snapshot {
       }
       break
     case "copyFound": case "copySubscription": throw Error("В предпросмотре нет рабочей ссылки")
-    case "saveFinderOptions": options={...action.options};s.finder.hasSources=!!options.sourceText.trim();break
+    case "saveFinderOptions":
+      options = { ...action.options }
+      s.finder.hasSources = options.sourceText.split(/\r?\n/).some(line => /^[^#\s]/.test(line.trim()))
+      break
     case "saveProfile": {
       const doc = JSON.parse(action.json)
       if(typeof doc.name!=="string" || !doc.name.trim())throw Error("Укажите название профиля")
@@ -194,11 +198,15 @@ export function previewAction(current: Snapshot, action: Action): Snapshot {
       else s.profiles.push({id:crypto.randomUUID(),name:doc.name,document:action.json})
       break
     }
-    case "removeServer":
+    case "removeServer": {
       s.servers = s.servers.filter(x => x.id !== action.id)
+      s.priority = s.priority?.filter(id => id !== action.id)
+      const result = s.finder.results?.find(row => row.id === action.id)
+      if (result) result.saved = false
       if (s.selectedServer === action.id) s.selectedServer = s.servers[0]?.id ?? null
       if (s.servers.length < 2) s.auto = false
       break
+    }
     case "editServer":
       if(!action.value) {
         const p = s.servers.find(x=>x.id===action.id)
@@ -214,7 +222,10 @@ export function previewAction(current: Snapshot, action: Action): Snapshot {
       const id = action.type==="editServer" ? action.id : crypto.randomUUID()
       const item = { id, name: action.name || decodeURIComponent(url.hash.slice(1)) || url.hostname, address: url.hostname + ":" + (url.port || 443) }
       if(action.type==="editServer")s.servers=s.servers.map(x=>x.id===id?{...x,...item}:x)
-      else s.servers.push(item)
+      else {
+        s.servers.push(item)
+        s.priority?.push(id)
+      }
       s.selectedServer ??= id
       break
     }
@@ -224,6 +235,8 @@ export function previewAction(current: Snapshot, action: Action): Snapshot {
       const row = s.finder.results?.find(r => r.id === action.id)
       if (!row || row.saved) throw Error("Сервер уже добавлен")
       s.servers.push({ id: row.id, name: row.name, address: row.id + ".example.com:443" })
+      s.priority?.push(row.id)
+      s.selectedServer ??= row.id
       row.saved = true
       break
     }
@@ -259,8 +272,9 @@ export function previewAction(current: Snapshot, action: Action): Snapshot {
       s.finder = { running: true, phase: "Проверка · Тестовый сервер 1", tested: 0, candidates: 4, found: 0 }
       break
     case "stopFinder": s.finder.running = false; s.finder.phase = "Остановлен"; break
-    case "openNative": throw Error("Системное окно доступно при запуске из меню V2DPI")
   }
+  // All simulated servers are reachable. The native bridge reports the actual active ID.
+  if (s.auto) s.selectedServer = s.enabled ? (s.priority?.[0] ?? s.servers[0]?.id ?? null) : null
   return s
 }
 

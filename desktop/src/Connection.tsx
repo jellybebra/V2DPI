@@ -1,13 +1,14 @@
 import { Plus, Power } from "lucide-react"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./components/ui/select"
 import { ProtonPicker } from "./ProtonPicker"
+import { ServerPriority } from "./ServerPriority"
 import type { Routes, ScreenProps } from "./types"
 
 import { Button } from "./components/ui/button"
 import { YouTubeCaches } from "./YouTubeCaches"
 import { Spinner } from "./components/ui/spinner"
 import { Field, FieldGroup, FieldLabel, FieldTitle } from "./components/ui/field"
-import { useId, useMemo } from "react"
+import { useId, useMemo, type ReactNode } from "react"
 import { getPreviewProfileDocument, usesVless } from "./preview"
 
 interface PickerProps {
@@ -17,15 +18,29 @@ interface PickerProps {
   disabled: boolean
   choices: { id: string; name: string }[]
   choose: (value: string) => void
+  activeServer?: string
+  children?: ReactNode
 }
-function Picker({ title, placeholder, selected, disabled, choices, choose }: PickerProps) {
+function Picker({ title, placeholder, selected, disabled, choices, choose, activeServer, children }: PickerProps) {
   const id = useId()
   return (
     <Field>
-      <FieldLabel htmlFor={id}>{title}</FieldLabel>
+      <div className="flex items-center justify-between gap-2">
+        <FieldLabel htmlFor={id}>{title}</FieldLabel>
+        {children}
+      </div>
       <Select disabled={disabled} value={selected} onValueChange={choose}>
-        <SelectTrigger id={id} className="w-full" data-has-options={choices.length > 0 || undefined}>
-          <SelectValue placeholder={placeholder} />
+        <SelectTrigger id={id} className="w-full" title={activeServer} data-has-options={choices.length > 0 || undefined}>
+          {activeServer && (
+            <span role="status" aria-label="Активный сервер" className="min-w-0 flex-1 truncate text-left">
+              <span>{activeServer}</span>
+            </span>
+          )}
+          <SelectValue placeholder={placeholder}>
+            {activeServer ? (
+              <span className="text-xs text-muted-foreground">Авто<span className="auto-suffix">переключение</span></span>
+            ) : undefined}
+          </SelectValue>
         </SelectTrigger>
         <SelectContent position="popper" align="start">
           {choices.map((x) => (
@@ -54,6 +69,7 @@ export function Connection({ state: s, locked, act, reordering, preview, pending
     return !!selected && usesVless(selected.document ?? getPreviewProfileDocument(selected.name))
   }, [selected, preview, s.needsVless])
   const waitingForServer = needsVless && s.enabled && s.auto && !s.selectedServer
+  const activeServer = s.auto && s.enabled ? s.servers.find(server => server.id === s.selectedServer) : undefined
   const routes = selected?.recommended ? s.routes : undefined
   const serverTitle = routes?.wireguardVia || (needsVless && !s.auto && !s.selectedServer) ? "Сервер VLESS" : "Сервер"
   const servers = s.servers.length >= 2 ? [{ id: "#auto", name: "Автопереключение" }, ...s.servers] : s.servers
@@ -82,12 +98,17 @@ export function Connection({ state: s, locked, act, reordering, preview, pending
             title={serverTitle}
             placeholder="Выбрать сервер"
             selected={s.auto ? "#auto" : (s.selectedServer ?? "")}
+            activeServer={activeServer?.name}
             disabled={locked}
             choices={servers}
             choose={(id) =>
               act(id === "#auto" ? { type: "setAuto", enabled: true } : { type: "selectServer", id })
             }
-          />
+          >
+            {s.auto && s.servers.length >= 2 && (
+              <ServerPriority state={s} locked={locked} act={act} error={error} clearError={clearError} />
+            )}
+          </Picker>
         ) : (
           <Field>
             <FieldTitle>{serverTitle}</FieldTitle>

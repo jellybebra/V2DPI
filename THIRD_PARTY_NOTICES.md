@@ -8,9 +8,9 @@ Upstream: https://github.com/Flowseal/zapret-mac-discord-youtube
 
 The shared management window uses Tauri, React, Radix UI, shadcn/ui components, Lucide icons and the Inter font. The package lockfiles identify the Rust and npm dependencies. Distribution notices include the [shadcn/ui license](desktop/src/components/ui/LICENSE.md) and the font’s SIL Open Font License.
 
-The macOS menu bar and platform-specific controls use SwiftUI and AppKit. The offline index and dependency licenses are in `Contents/Resources/engine/licenses.zip` in the application bundle.
+The macOS menu bar and platform-specific controls use AppKit. The offline index and dependency licenses are in `Contents/Resources/engine/licenses.zip` in the application bundle.
 
-The Windows tray menu uses Win32. The host and fallback management window use eframe and egui. The Windows ZIP includes Xray, sing-box, the DNS selector, and winws with WinDivert and the Cygwin runtime. The `licenses` folder contains component notices and upstream source references. Open `licenses/dependencies.zip` for the offline dependency index and license texts. The `sources` folder includes the patched winws source and the corresponding Cygwin source archive. The committed `Cargo.lock` identifies Rust dependencies for both platforms.
+The Windows tray menu uses Win32. The Windows ZIP includes Xray, sing-box, the DNS selector, and winws with WinDivert and the Cygwin runtime. The `licenses` folder contains component notices and upstream source references. Open `licenses/dependencies.zip` for the offline dependency index and license texts. The `sources` folder includes the patched winws source and the corresponding Cygwin source archive. The committed `Cargo.lock` identifies Rust dependencies for both platforms.
 
 ## Flowseal / zapret
 
@@ -239,32 +239,6 @@ the Software without restriction, including without limitation the rights to
 use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
 of the Software, and to permit persons to whom the Software is furnished to do
 so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-## Phosphor Icons
-
-The Windows client embeds the regular and filled [Phosphor icon fonts](https://github.com/phosphor-icons/web) from [egui-phosphor](https://github.com/amPerl/egui-phosphor). The crate's license is included in the Windows dependency notices.
-
-MIT License
-
-Copyright (c) 2020-2021 Phosphor Icons
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software.

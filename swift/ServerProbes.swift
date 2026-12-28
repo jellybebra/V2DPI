@@ -1,5 +1,4 @@
 import Foundation
-import Combine
 
 enum ServerProbeResult: Equatable {
     case checking
@@ -36,8 +35,8 @@ enum ServerProbeQueue {
 }
 
 @MainActor
-final class ServerProbes: ObservableObject {
-    @Published private(set) var results: [String: ServerProbeResult] = [:]
+final class ServerProbes {
+    private(set) var results: [String: ServerProbeResult] = [:]
     var isChecking: Bool { results.values.contains(.checking) }
 
     private var fastRetry = false

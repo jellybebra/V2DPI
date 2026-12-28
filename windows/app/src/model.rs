@@ -150,24 +150,6 @@ impl Model {
             ..self.settings.clone()
         })
     }
-    pub fn switching_server(&self) -> bool {
-        self.pending_server.is_some()
-            || self
-                .candidate
-                .as_ref()
-                .is_some_and(|next| next.cascade.enabled != self.settings.cascade.enabled)
-    }
-
-    pub fn switching_profile(&self) -> bool {
-        self.candidate
-            .as_ref()
-            .is_some_and(|next| next.profile != self.settings.profile)
-    }
-
-    pub fn show_busy(&self) -> bool {
-        self.busy && !self.switching_server() && !self.switching_profile()
-    }
-
     fn ready(&self) -> Result<(), String> {
         if self.busy || self.exiting {
             Err("Дождитесь завершения переключения".into())
@@ -211,32 +193,7 @@ impl Model {
         }
     }
 
-    pub fn move_server(&mut self, from: usize, to: usize) -> Result<(), String> {
-        if from == to {
-            return Ok(());
-        }
-        self.update_server_order(|servers| {
-            if from >= servers.len() || to >= servers.len() {
-                return Err("Список серверов изменился".into());
-            }
-            let server = servers.remove(from);
-            servers.insert(to, server);
-            Ok(())
-        })
-    }
-
     pub fn reorder_servers(&mut self, group: Option<&str>, uris: &[String]) -> Result<(), String> {
-        self.update_server_order(|servers| {
-            reorder_matching(servers, uris, |s| {
-                (s.subscription.as_deref() == group).then_some(s.uri.as_str())
-            })
-        })
-    }
-
-    fn update_server_order(
-        &mut self,
-        update: impl FnOnce(&mut Vec<Server>) -> Result<(), String>,
-    ) -> Result<(), String> {
         self.ready()?;
         let mut next = self.settings.clone();
         for (rank, i) in next.priority_indices().into_iter().enumerate() {
@@ -246,7 +203,9 @@ impl Model {
             .selected
             .and_then(|i| next.servers.get(i))
             .map(|s| s.uri.clone());
-        update(&mut next.servers)?;
+        reorder_matching(&mut next.servers, uris, |s| {
+            (s.subscription.as_deref() == group).then_some(s.uri.as_str())
+        })?;
         next.selected = selected.and_then(|uri| next.servers.iter().position(|s| s.uri == uri));
         self.save_catalog(next)
     }
@@ -272,17 +231,6 @@ impl Model {
             server.priority = Some(*ranks.get(&server.uri).ok_or("Список серверов изменился")?);
         }
         self.save_catalog(next)
-    }
-
-    pub fn move_profile(&mut self, from: usize, to: usize) -> Result<(), String> {
-        self.ready()?;
-        let mut next = self.settings.clone();
-        if from >= next.profiles.len() || to >= next.profiles.len() {
-            return Err("Список профилей изменился".into());
-        }
-        let profile = next.profiles.remove(from);
-        next.profiles.insert(to, profile);
-        self.persist(next)
     }
 
     fn accept_warp(settings: &mut Settings) -> Result<(), String> {
@@ -392,7 +340,7 @@ impl Model {
         self.busy = true;
         Ok(())
     }
-    pub fn choose_server(&mut self, index: usize, _hwnd: isize) {
+    pub fn choose_server(&mut self, index: usize) {
         if self.ready().is_err()
             || (!self.settings.cascade.enabled && self.settings.selected == Some(index))
         {
@@ -864,7 +812,7 @@ impl Model {
             .map(|p| p.json.clone())
             .ok_or("Профиль не найден".into())
     }
-    pub fn save_profile(&mut self, key: &str, json: &str, _hwnd: isize) -> Result<(), String> {
+    pub fn save_profile(&mut self, key: &str, json: &str) -> Result<(), String> {
         self.ready()?;
         network::check_profile(json, &self.app_dir)?;
         let mut next = self.settings.clone();
@@ -916,7 +864,7 @@ impl Model {
         next.remove_profile(key)?;
         self.persist(next)
     }
-    pub fn set_port(&mut self, port: u16, _hwnd: isize) -> Result<(), String> {
+    pub fn set_port(&mut self, port: u16) -> Result<(), String> {
         self.ready()?;
         if self.settings.port == port {
             return Ok(());

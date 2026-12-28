@@ -2,9 +2,21 @@ import { Button } from "./components/ui/button"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./components/ui/collapsible"
 import { ItemContent, ItemDescription, ItemMedia, ItemTitle } from "./components/ui/item"
 import { Card } from "./components/ui/card"
-import type { ComponentProps } from "react"
+import { cn } from "./lib/utils"
+import type { ComponentProps, ReactNode } from "react"
 import { ChevronRight, CircleCheck, Rss } from "lucide-react"
-import type { ReactNode } from "react"
+
+export function InlineAction({ className, ...props }: ComponentProps<typeof Button>) {
+  return (
+    <Button
+      type="button"
+      variant="link"
+      size="xs"
+      className={cn("text-muted-foreground hover:text-foreground has-[>svg]:px-0", className)}
+      {...props}
+    />
+  )
+}
 
 type ToolProps = ComponentProps<typeof Button> & {
   label: string
@@ -68,19 +80,23 @@ export function GroupBar({
           actions={
             <>
               {actions}
-              <CollapsibleTrigger asChild>
-                <Tool label={(open ? "Свернуть " : "Развернуть ") + title}>
-                  <ChevronRight className="section-chevron" />
-                </Tool>
-              </CollapsibleTrigger>
+              {children && (
+                <CollapsibleTrigger asChild>
+                  <Tool label={(open ? "Свернуть " : "Развернуть ") + title}>
+                    <ChevronRight className="section-chevron" />
+                  </Tool>
+                </CollapsibleTrigger>
+              )}
             </>
           }
         />
-        <CollapsibleContent forceMount inert={!open}>
-          <div className="section-reveal">
-            <div className="section-clip">{children}</div>
-          </div>
-        </CollapsibleContent>
+        {children && (
+          <CollapsibleContent forceMount inert={!open}>
+            <div className="section-reveal">
+              <div className="section-clip">{children}</div>
+            </div>
+          </CollapsibleContent>
+        )}
       </Card>
     </Collapsible>
   )

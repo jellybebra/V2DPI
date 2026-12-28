@@ -4,31 +4,18 @@ import Darwin
 import ServiceManagement
 import Foundation
 
-enum ManagementPage: String, CaseIterable {
-    case servers = "Серверы"
-    case profiles = "Профили"
-    case search = "Параметры поиска"
-    case settings = "Настройки"
-
-    var desktopID: String {
-        switch self {
-        case .servers: return "servers"
-        case .profiles: return "profiles"
-        case .settings: return "settings"
-        case .search: return "finder"
-        }
-    }
+enum ManagementPage: String {
+    case servers, profiles, settings, finder
 }
 
-// The tray owns the live connection. Its management window only receives display data
-// and can request the same operations as the native controls.
+// The tray owns the live connection independently of the Tauri window.
 @MainActor
 final class ManagementDesktop {
     private let executable: URL?
     private let model: ProxyModel
     private let updates: AppUpdates
     private let finder: FinderModel
-    private let openNative: (ManagementPage) -> Void
+    private(set) var failure: String?
     private var process: Process?
     private var input: FileHandle?
     private let writes = DispatchQueue(label: "V2DPI.management.replies")
@@ -36,25 +23,32 @@ final class ManagementDesktop {
     private var page = ManagementPage.servers
 
     init(model: ProxyModel, finder: FinderModel, updates: AppUpdates,
-         executable: URL? = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("v2dpi-desktop"),
-         openNative: @escaping (ManagementPage) -> Void) {
+         executable: URL? = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("v2dpi-desktop")) {
         self.executable = executable
         self.model = model
         self.updates = updates
         self.finder = finder
-        self.openNative = openNative
     }
 
-    func show(_ destination: ManagementPage? = nil) throws {
+    func show(_ destination: ManagementPage? = nil) {
+        do {
+            try openWindow(destination)
+            failure = nil
+        } catch {
+            failure = "Не удалось открыть окно V2DPI. " + error.localizedDescription
+        }
+    }
+
+    private func openWindow(_ destination: ManagementPage?) throws {
         if let destination { page = destination }
         if let child = process, child.isRunning, let input {
-            try send(["event": destination == nil ? "show" : "navigate", "page": page.desktopID], to: input)
+            try send(["event": destination == nil ? "show" : "navigate", "page": page.rawValue], to: input)
             return
         }
         guard let executable else { throw ProxyError("Не найден исполняемый файл") }
         let child = Process(), requests = Pipe(), replies = Pipe()
         child.executableURL = executable
-        child.arguments = ["--native-bridge", "--page", page.desktopID]
+        child.arguments = ["--native-bridge", "--page", page.rawValue]
         child.standardInput = replies
         child.standardOutput = requests
         let writer = replies.fileHandleForWriting
@@ -66,8 +60,7 @@ final class ManagementDesktop {
                 guard let self, self.process === finished else { return }
                 self.close()
                 if finished.terminationStatus != 0 {
-                    self.model.notice = "Окно управления неожиданно закрылось"
-                    self.openNative(self.page)
+                    self.failure = "Окно управления неожиданно закрылось. Откройте V2DPI ещё раз."
                 }
             }
         }
@@ -84,8 +77,7 @@ final class ManagementDesktop {
             } catch {
                 guard let self, self.process === child else { return }
                 self.close()
-                self.model.notice = error.localizedDescription
-                self.openNative(self.page)
+                self.failure = "Ошибка связи с окном V2DPI. " + error.localizedDescription
             }
         }
     }
@@ -289,10 +281,6 @@ final class ManagementDesktop {
         case "setShowInDock":
             guard let enabled = action["enabled"] as? Bool else { throw ProxyError("Не указан режим Dock") }
             AppearanceSettings.shared.showInDock = enabled
-        case "openNative":
-            let id = try string("page")
-            guard let destination = ManagementPage.allCases.first(where: { $0.desktopID == id }) else { throw ProxyError("Неизвестный раздел") }
-            openNative(destination)
         case "saveFinderOptions":
             guard let object = action["options"] as? [String: Any] else { throw ProxyError("Не указаны параметры поиска") }
             let options = try JSONDecoder().decode(FinderOptions.self, from: JSONSerialization.data(withJSONObject: object))

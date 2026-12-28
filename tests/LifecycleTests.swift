@@ -1113,9 +1113,13 @@ struct LifecycleTests {
         set -eu
         cd "$(dirname "$0")"
         test "$1" = "--native-bridge" && test "$3" = "settings"
+        if [ ! -f first-run ]; then
+            touch first-run
+            exit 1
+        fi
         echo '{"id":1,"command":"snapshot"}'
         IFS= read -r line && printf '%s' "$line" > snapshot
-        echo '{"id":2,"command":"action","payload":{"type":"openNative","page":"finder"}}'
+        echo '{"id":2,"command":"action","payload":{"type":"unsupported"}}'
         IFS= read -r line && printf '%s' "$line" > action
         echo '{"id":3,"command":"action","payload":{"type":"configureProfile","routes":{"myRules":[{"domain":"service.example.org","outbound":"warp","network":"tcp","port":443}],"ru":"warp","youtube":"vless","discord":"warp","telegram":"ws","telegramFallback":"direct","meta":"zapret","twitter":"warp","other":"mixedWarp","remaining":"direct"}}}'
         IFS= read -r line && printf '%s' "$line" > configured
@@ -1142,8 +1146,7 @@ struct LifecycleTests {
             precondition(ContinuousClock.now < limit, "Built-in profile did not load")
             try await Task.sleep(for: .milliseconds(5))
         }
-        var opened: ManagementPage?
-        let window = ManagementDesktop(model: model, finder: FinderModel(), updates: AppUpdates(), executable: child) { opened = $0 }
+        let window = ManagementDesktop(model: model, finder: FinderModel(), updates: AppUpdates(), executable: child)
         defer { window.close() }
         func response(_ name: String) async throws -> [String: Any] {
             let path = root.appendingPathComponent(name)
@@ -1155,12 +1158,21 @@ struct LifecycleTests {
             }
             throw ProxyError("Management bridge timed out: " + name)
         }
-        try window.show(.settings)
+        window.show(.settings)
+        let failureDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while window.failure == nil {
+            precondition(ContinuousClock.now < failureDeadline, "Missing management process failure")
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        precondition(window.failure?.contains("неожиданно закрылось") == true)
+        window.show()
+        precondition(window.failure == nil)
         let first = try await response("snapshot")
         let snapshot = first["result"] as? [String: Any]
         precondition(first["id"] as? Int == 1 && snapshot?["servers"] is [Any] && snapshot?["selectedServer"] is NSNull)
         let second = try await response("action")
-        precondition(second["id"] as? Int == 2 && opened == .search)
+        precondition(second["id"] as? Int == 2 && second["error"] as? String == "Неизвестное действие")
+        print("PASS: tray reports a desktop crash and can reopen the same page")
         precondition((snapshot?["profiles"] as? [Any])?.count == 1)
         precondition((snapshot?["routes"] as? [String: Any])?["youtube"] as? String == "zapret")
         precondition(snapshot?["needsVless"] as? Bool == true)
@@ -1239,10 +1251,10 @@ struct LifecycleTests {
         print("PASS: WireGuard import, private storage, rejected replacement, reactivation and removal")
         let copy = await service.useRecommended(reloaded.profiles[0], copying: true)
         precondition(copy.configurations.last?.routes == nil && copy.selectedProfileID == saved.key)
-        try window.show(.profiles)
+        window.show(.profiles)
         let event = try await response("navigation")
         precondition(event["event"] as? String == "navigate" && event["page"] as? String == "profiles")
-        try window.show()
+        window.show()
         let reopened = try await response("reopen")
         precondition(reopened["event"] as? String == "show")
         await withCheckedContinuation { done in model.shutdown { done.resume() } }

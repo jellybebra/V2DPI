@@ -88,18 +88,18 @@
 .management { @apply h-dvh min-w-[calc(40.5rem+1px)]; }
 .left-panel { @apply grid h-full min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] gap-0; }
 .tabs-bar { @apply border-b px-5 py-3; }
-.page-heading, .section-heading, .toolbar { @apply flex items-center gap-2; }
+.page-heading, .section-heading { @apply flex items-center gap-2; }
 .page-heading, .section-heading { @apply justify-between; }
 .section-heading { @apply mb-2; }
-.finder-title { @apply justify-start; }
 .nested { @apply ms-3 border-s ps-3; }
 .fine { @apply my-2 text-sm text-muted-foreground; }
 .fine:empty { display: none; }
 .error { @apply my-2 text-sm text-destructive; }
 body:has([role=dialog]) .page > .error { display: none; }
 .connection-panel {
-  @apply grid h-full min-w-0 bg-muted/20 p-6;
-  grid-template-rows: minmax(0, 1fr) 14rem;
+  @apply grid h-full min-w-0 grid-cols-1 bg-muted/20 py-6;
+  padding-inline: clamp(0.75rem, 50% - 6.25rem, 1.5rem);
+  grid-template-rows: minmax(0, 1fr) minmax(14rem, max-content);
 }
 .connection-panel > [data-slot=field-group] { align-self: end; }
 .connection-panel[data-reordering] .power-area button:disabled,
@@ -111,12 +111,6 @@ body:has([role=dialog]) .page > .error { display: none; }
 .power-button { grid-row: 2; }
 .power-status { grid-row: 3; @apply flex h-8 items-center self-start mt-4 text-center text-sm text-muted-foreground; }
 .loading { @apply grid h-dvh place-content-center gap-3; }
-@container (max-width: 35rem) {
-  .toolbar > :not(:last-child) .tool-label { @apply sr-only; }
-}
-@container (max-width: 24rem) {
-  .toolbar .tool-label { @apply sr-only; }
-}
 
 /* Catalog surfaces keep the heading, entries and actions on one set of gutters. */
 .left-panel { @apply bg-muted/35; container-type: inline-size; }
@@ -201,20 +195,22 @@ body:has([role=dialog]) .page > .error { display: none; }
 .catalog-row[data-drop=after]::after { bottom: 0; }
 .catalog-row .catalog-name { @apply h-auto min-w-0 flex-1 justify-start gap-3 p-0 text-left hover:bg-transparent; }
 .catalog-name:disabled { opacity:1; }
-.catalog-name [data-slot=item-media] { @apply m-0 size-8 translate-y-0 self-center rounded-lg border-0 bg-muted; }
+.catalog-name [data-slot=item-media], .finder-results [data-slot=item-media] { @apply m-0 size-8 translate-y-0 self-center rounded-lg border-0 bg-muted; }
 .catalog-name[aria-pressed=true] [data-slot=item-media] { @apply bg-primary text-primary-foreground; }
 .catalog-name [data-slot=item-content] { @apply gap-0.5; }
 .catalog-name [data-slot=item-description], .catalog-row small { @apply text-xs tabular-nums text-muted-foreground; }
 .catalog-row [data-slot=item-actions] { @apply gap-0.5 text-muted-foreground; }
-.finder-results { @apply px-4 py-3; }
+.finder-search { @apply me-2; }
+.finder-results [data-slot=item-media] { @apply me-1; }
+.finder-results [data-slot=item-actions] { @apply gap-2; }
 .finder-progress { @apply h-1 w-full appearance-none overflow-hidden rounded-full bg-muted; }
 .finder-progress::-webkit-progress-bar { @apply bg-muted; }
 .finder-progress::-webkit-progress-value { @apply rounded-full bg-primary; }
 .finder-progress::-moz-progress-bar { @apply rounded-full bg-primary; }
-.fields { @apply grid gap-5 p-4; }
-.page-finder [data-slot=field-set] { @apply gap-4; }
 @container (max-width: 25rem) {
   .catalog-heading, .catalog-update-row, .catalog-section .catalog-row { @apply px-3; }
+  .catalog-heading:has(.finder-search) { @apply gap-1; }
+  .finder-search { @apply me-0; }
 }
 
 .management-dialog { @apply flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden rounded-xl p-0; }
@@ -227,6 +223,11 @@ body:has([role=dialog]) .page > .error { display: none; }
 .management-dialog [data-slot=dialog-footer] { @apply shrink-0 border-t bg-muted/35 px-6 py-3; }
 .compact-dialog { @apply sm:max-w-md; }
 .management-dialog[data-state] { animation: none; }
+@media (max-height: 584px) {
+  .finder-dialog .dialog-body { @apply pb-3; }
+  .finder-dialog [data-slot=field-set] { @apply gap-2; }
+  .finder-dialog textarea { @apply h-16; }
+}
 .theme-picker { @apply inline-flex rounded-lg bg-muted p-0.5; }
 .theme-picker label { @apply relative cursor-pointer; }
 .theme-picker input { @apply sr-only; }
@@ -245,8 +246,11 @@ body:has([role=dialog]) .page > .error { display: none; }
 .route-options[data-count="2"] { @apply grid-cols-2; }
 .route-options[data-route="telegramFallback"] { @apply grid-cols-[0.85fr_1.35fr_0.9fr_0.95fr]; }
 .connection-panel { container-type: inline-size; }
+@container (max-width: 19rem) {
+  .connection-panel .auto-suffix { display: none; }
+}
 @container (max-width: 13rem) {
-  .connection-panel [data-slot=select-trigger], .connection-panel [data-slot=dropdown-menu-trigger] { @apply px-2 text-[13px]; }
+  .connection-panel [data-slot=select-trigger], .connection-panel [data-slot=dropdown-menu-trigger] { @apply gap-1 px-2 text-[13px]; }
 }
 @media (max-width: 700px) {
   .connection-panel { @apply px-3; }

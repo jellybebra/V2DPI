@@ -1,13 +1,12 @@
 use super::flags::{self, Flag};
 use crate::wide;
-use eframe::egui;
 use std::{
     cell::Cell,
     collections::{hash_map::Entry, HashMap},
     io,
     mem::size_of,
     os::windows::io::{FromRawHandle, OwnedHandle},
-    ptr::null,
+    ptr::{null, null_mut},
     sync::mpsc::{self, Receiver, Sender},
 };
 use windows_sys::Win32::{
@@ -219,6 +218,9 @@ impl TrayMenu {
         if app.updater.download_failed {
             menu.root.append(MF_GRAYED, 0, &app.updater.status)?;
         }
+        if let Some(message) = &app.window_error {
+            menu.root.append(MF_GRAYED, 0, message)?;
+        }
         if let Some(message) = &model.notice {
             menu.root.append(MF_GRAYED, 0, message)?;
         }
@@ -357,7 +359,8 @@ pub enum Event {
     MenuError(String),
     Exit,
 }
-const OPEN_MENU: u32 = WM_APP + 186;
+const POLL: u32 = WM_APP + 187;
+const TIMER: usize = 185;
 const MESSAGE: u32 = WM_APP + 185;
 fn reopen_message() -> u32 {
     unsafe { RegisterWindowMessageW(wide("V2DPI.Windows.OpenPanel").as_ptr()) }
@@ -388,10 +391,10 @@ pub struct Tray {
 }
 struct State {
     tx: Sender<Event>,
-    ctx: egui::Context,
     created: u32,
     reopen: u32,
     tracking_menu: Cell<bool>,
+    pending_menu: Cell<bool>,
 }
 unsafe fn icon(hwnd: HWND, command: u32) -> bool {
     let mut light = 0u32;
@@ -431,15 +434,22 @@ unsafe extern "system" fn procedure(
     let state = &*(data as *const State);
     let send = |event| {
         let _ = state.tx.send(event);
-        state.ctx.request_repaint();
+        Wake(hwnd as isize).notify();
     };
-    if msg == OPEN_MENU || (msg == MESSAGE && l as u32 == WM_RBUTTONUP) {
+    let tick = msg == WM_TIMER && w == TIMER;
+    if msg == POLL || tick {
+        super::with_ui(super::Desktop::poll);
+        if !tick || !state.pending_menu.get() {
+            return 0;
+        }
+    }
+    if tick || (msg == MESSAGE && l as u32 == WM_RBUTTONUP) {
+        state.pending_menu.set(false);
         if state.tracking_menu.replace(true) {
             EndMenu();
             return 0;
         }
-        let mut result = None;
-        super::with_ui(|app| result = Some(TrayMenu::build(app)));
+        let result = super::with_ui(|app| TrayMenu::build(app));
         // Release the model borrow before entering Win32's nested menu loop.
         match result {
             Some(Ok(menu)) => {
@@ -448,15 +458,10 @@ unsafe extern "system" fn procedure(
                 }
             }
             Some(Err(error)) => send(Event::MenuError(error.to_string())),
-            None => {
-                PostMessageW(hwnd, OPEN_MENU, 0, 0);
-            }
+            // Retry after a modal dialog releases the model without flooding its message loop.
+            None => state.pending_menu.set(true),
         }
         state.tracking_menu.set(false);
-        return 0;
-    }
-    if msg == WM_TIMER && w == 185 {
-        super::with_ui(|app| app.poll(&state.ctx));
         return 0;
     }
     if msg == state.created {
@@ -474,60 +479,115 @@ unsafe extern "system" fn procedure(
     }
     if msg == WM_QUERYENDSESSION {
         send(Event::Exit);
+        super::with_ui(super::Desktop::poll);
+    }
+    if msg == WM_CLOSE {
+        // This hidden window belongs to the tray for the entire session.
+        return 0;
     }
     DefSubclassProc(hwnd, msg, w, l)
 }
+// Only post a notification across threads. All model access stays on the tray thread.
+pub(super) struct Wake(isize);
+
+impl Wake {
+    pub(super) fn notify(&self) {
+        unsafe {
+            PostMessageW(self.0 as HWND, POLL, 0, 0);
+        }
+    }
+}
+
+pub(super) fn run() -> Result<(), String> {
+    let mut msg = MSG::default();
+    unsafe {
+        loop {
+            match GetMessageW(&mut msg, null_mut(), 0, 0) {
+                -1 => return Err(io::Error::last_os_error().to_string()),
+                0 => return Ok(()),
+                _ => {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+    }
+}
+
 impl Tray {
-    pub fn new(hwnd: HWND, ctx: egui::Context) -> Result<Self, String> {
+    pub fn new() -> Result<Self, String> {
+        let tray = Self::create_window()?;
+        if !unsafe { icon(tray.hwnd, NIM_ADD) } {
+            return Err("Не удалось добавить V2DPI в область уведомлений".into());
+        }
+        Ok(tray)
+    }
+
+    fn create_window() -> Result<Self, String> {
         let (tx, events) = mpsc::channel();
         let state = Box::new(State {
             tx,
-            ctx,
             created: unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) },
             reopen: reopen_message(),
             tracking_menu: Cell::new(false),
+            pending_menu: Cell::new(false),
         });
+        // Use a hidden top-level window, not HWND_MESSAGE: Explorer restart and
+        // second-instance activation both arrive via HWND_BROADCAST.
         unsafe {
-            if SetWindowSubclass(hwnd, Some(procedure), 1, &*state as *const _ as usize) == 0 {
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                windows_sys::w!("STATIC"),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            if hwnd.is_null() {
                 return Err(io::Error::last_os_error().to_string());
             }
-            if !icon(hwnd, NIM_ADD) {
-                RemoveWindowSubclass(hwnd, Some(procedure), 1);
-                return Err("Не удалось добавить V2DPI в область уведомлений".into());
+            let tray = Self {
+                hwnd,
+                events,
+                callback_state: state,
+            };
+            let data = &*tray.callback_state as *const State as usize;
+            if SetWindowSubclass(hwnd, Some(procedure), 1, data) == 0
+                || SetTimer(hwnd, TIMER, 250, None) == 0
+            {
+                return Err(io::Error::last_os_error().to_string());
             }
+            Ok(tray)
         }
-        unsafe {
-            SetTimer(hwnd, 185, 250, None);
-        }
-        Ok(Self {
-            hwnd,
-            events,
-            callback_state: state,
-        })
     }
-    pub fn wake_for_exit(&self) {
+
+    pub(super) fn waker(&self) -> Wake {
+        Wake(self.hwnd as isize)
+    }
+
+    pub(super) fn quit(&self) {
         unsafe {
             if self.callback_state.tracking_menu.get() {
                 EndMenu();
             }
-            if IsWindowVisible(self.hwnd) == 0 {
-                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-            }
-        }
-    }
-
-    pub fn hide(&self) {
-        unsafe {
-            ShowWindow(self.hwnd, SW_HIDE);
+            PostQuitMessage(0);
         }
     }
 }
+
 impl Drop for Tray {
     fn drop(&mut self) {
         unsafe {
-            KillTimer(self.hwnd, 185);
+            KillTimer(self.hwnd, TIMER);
             icon(self.hwnd, NIM_DELETE);
             RemoveWindowSubclass(self.hwnd, Some(procedure), 1);
+            DestroyWindow(self.hwnd);
         }
     }
 }
@@ -539,37 +599,47 @@ mod tests {
 
     #[test]
     fn left_click_opens_management_and_right_click_requests_the_menu() {
-        let (tx, events) = mpsc::channel();
-        let state = State {
-            tx,
-            ctx: egui::Context::default(),
-            created: 0,
-            reopen: 0,
-            tracking_menu: Cell::new(false),
-        };
-        let data = &state as *const State as usize;
-        // Without a UI model, the menu handler posts OPEN_MENU for a later attempt.
-        // A null HWND routes that message to this test thread's queue.
-        let hwnd = std::ptr::null_mut();
-        let mut msg = MSG::default();
+        let tray = Tray::create_window().unwrap();
         unsafe {
-            PeekMessageW(&mut msg, hwnd, OPEN_MENU, OPEN_MENU, PM_NOREMOVE);
-            procedure(hwnd, MESSAGE, 1, WM_LBUTTONUP as isize, 1, data);
+            SendMessageW(tray.hwnd, MESSAGE, 1, WM_LBUTTONUP as isize);
             assert!(matches!(
-                events.try_recv(),
+                tray.events.try_recv(),
                 Ok(Event::Select(Choice::Manage))
             ));
-            assert_eq!(
-                PeekMessageW(&mut msg, hwnd, OPEN_MENU, OPEN_MENU, PM_REMOVE),
-                0
-            );
+            assert!(!tray.callback_state.pending_menu.get());
+            // No model is installed on this thread, so opening the menu is deferred.
+            SendMessageW(tray.hwnd, MESSAGE, 1, WM_RBUTTONUP as isize);
+            assert!(tray.callback_state.pending_menu.get());
+            assert!(matches!(
+                tray.events.try_recv(),
+                Err(mpsc::TryRecvError::Empty)
+            ));
+        }
+    }
 
-            procedure(hwnd, MESSAGE, 1, WM_RBUTTONUP as isize, 1, data);
-            assert_ne!(
-                PeekMessageW(&mut msg, hwnd, OPEN_MENU, OPEN_MENU, PM_REMOVE),
-                0
-            );
-            assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    #[test]
+    fn hidden_tray_window_handles_wake_reopen_and_shutdown() {
+        let tray = Tray::create_window().unwrap();
+        let hwnd = tray.hwnd;
+        let wake = tray.waker();
+        std::thread::spawn(move || wake.notify()).join().unwrap();
+        unsafe {
+            assert_eq!(IsWindowVisible(hwnd), 0);
+            assert!(GetParent(hwnd).is_null());
+            SendMessageW(hwnd, WM_CLOSE, 0, 0);
+            assert_ne!(IsWindow(hwnd), 0);
+            let mut msg = MSG::default();
+            assert_ne!(PeekMessageW(&mut msg, hwnd, POLL, POLL, PM_REMOVE), 0);
+            assert_ne!(tray.callback_state.reopen, 0);
+            assert_ne!(PostMessageW(hwnd, tray.callback_state.reopen, 0, 0), 0);
+            tray.quit();
+            run().unwrap();
+            assert!(matches!(
+                tray.events.try_recv(),
+                Ok(Event::Select(Choice::Manage))
+            ));
+            drop(tray);
+            assert_eq!(IsWindow(hwnd), 0);
         }
     }
 

@@ -136,7 +136,6 @@ export type Action =
   | { type: "reorderProfiles"; ids:string[] }
   | { type: "setPriority"; ids:string[] }
   | { type: "saveFinderOptions"; options: FinderOptions }
-  | { type: "openNative"; page: Page }
 export type Act = (action: Action) => Promise<boolean>
 export interface ScreenProps {
   state: Snapshot

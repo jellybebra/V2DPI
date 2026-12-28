@@ -65,7 +65,7 @@ async function run(scale) {
   async function nextSave() {
     const deadline = Date.now() + 5000;
     while (!pendingSave && child.exitCode === null && Date.now() < deadline) await delay(50);
-    assert.ok(pendingSave, 'Closing must flush the current Finder draft');
+    assert.ok(pendingSave, 'The current Finder draft must be saved');
     const save = pendingSave;
     pendingSave = undefined;
     return save;
@@ -115,7 +115,21 @@ async function run(scale) {
       if (payload.proton) state.proton = { original: 'US-FREE#7', selected: payload.proton.server?.name };
       if (payload.removeProton) state.proton = null;
     }
-    if (command === 'action' && payload.type === 'selectServer') state.selectedServer = payload.id;
+    if (command === 'action' && payload.type === 'selectServer') {
+      state.selectedServer = payload.id;
+      state.auto = false;
+    }
+    if (command === 'action' && payload.type === 'setAuto') {
+      state.auto = payload.enabled;
+      state.selectedServer = null;
+    }
+    if (command === 'action' && payload.type === 'setPriority') state.priority = payload.ids;
+    if (command === 'action' && payload.type === 'startFinder') {
+      Object.assign(state.finder, { running: true, phase: 'Проверка', candidates: 2, tested: 1 });
+    }
+    if (command === 'action' && payload.type === 'stopFinder') {
+      Object.assign(state.finder, { running: false, phase: 'Поиск остановлен' });
+    }
     if (command === 'action' && payload.type === 'saveFinderOptions') {
       if (holdFinderSaves) {
         assert.equal(pendingSave, undefined);
@@ -192,7 +206,7 @@ async function run(scale) {
         'WebView2 should render the regional-indicator pair as one bundled flag glyph');
     }
     await cdp.detach();
-    const pages = { servers: 'Серверы', profiles: 'Профили', settings: 'Настройки', finder: 'Параметры поиска' };
+    const pages = { servers: 'Серверы', profiles: 'Профили', settings: 'Настройки' };
     for (const [route, title] of Object.entries(pages)) {
       // This also checks the tray-to-window navigation protocol for a running instance.
       child.stdin.write(JSON.stringify({ event: 'navigate', page: route }) + '\n');
@@ -204,6 +218,82 @@ async function run(scale) {
       const left = await nav.boundingBox();
       const right = await panel.boundingBox();
       assert.ok(left && right && right.x >= left.x + left.width - 1, 'Connection panel belongs to the right of the tabs');
+      if (route === 'servers') {
+        const manual = page.getByRole('heading', { name: 'Мои серверы' });
+        await manual.waitFor();
+        assert.equal(await page.getByRole('button', { name: 'Проверить все', exact: true }).count(), 0);
+        assert.ok(await page.getByRole('button', { name: 'Проверить мои серверы' }).isVisible());
+        const servers = state.servers;
+        state.servers = servers.map(server => ({ ...server, group: 'example.com', groupId: 'feed' }));
+        await page.getByRole('heading', { name: 'example.com' }).waitFor();
+        assert.ok(await page.getByRole('button', { name: 'Проверить серверы подписки example.com' }).isVisible());
+        assert.equal(await manual.count(), 0, 'Hide the entire empty manual group');
+        state.servers = servers;
+        await manual.waitFor();
+
+        const server = panel.getByRole('combobox', { name: 'Сервер', exact: true });
+        const order = panel.getByRole('button', { name: 'Порядок серверов' });
+        assert.equal(await order.count(), 0);
+        const manualBounds = await server.boundingBox();
+        state.enabled = true;
+        state.needsVless = true;
+        await server.click();
+        await page.getByRole('option', { name: 'Автопереключение' }).click();
+        await panel.getByText('Ожидание сервера').waitFor();
+        await order.waitFor();
+        const serverBounds = await server.boundingBox();
+        const caption = await panel.getByText('Сервер', { exact: true }).boundingBox();
+        const orderBounds = await order.boundingBox();
+        assert.ok(Math.abs(serverBounds.y - manualBounds.y) <= 1, 'Switching modes keeps the selector in place');
+        assert.ok(
+          caption.x + caption.width < orderBounds.x
+            && Math.abs(caption.y + caption.height / 2 - orderBounds.y - orderBounds.height / 2) <= 1
+            && orderBounds.y + orderBounds.height < serverBounds.y
+            && Math.abs(orderBounds.x + orderBounds.width - serverBounds.x - serverBounds.width) <= 1,
+          'Priority belongs to the right of the server label, aligned to the edge of the selector',
+        );
+        assert.equal(await page.getByText(/^(Основной|Резерв \d+)$/).count(), 0);
+        const active = server.getByRole('status', { name: 'Активный сервер' });
+        // The connected server can differ from the first one in the priority list.
+        state.selectedServer = 'two';
+        await active.getByText(servers[1].name).waitFor();
+        await server.getByText(/^Авто/).waitFor();
+        await page.screenshot({ path: join(screenshots, 'auto-' + scale + '.png') });
+        state.selectedServer = 'one';
+        await active.getByText(servers[0].name).waitFor();
+        await order.click();
+        const priority = page.getByRole('dialog', { name: 'Порядок автопереключения' });
+        await priority.getByRole('button', { name: 'Ниже' }).first().click();
+        await priority.getByRole('button', { name: 'Сохранить' }).click();
+        await priority.waitFor({ state: 'hidden' });
+        assert.deepEqual(state.priority, ['two', 'one']);
+        await order.and(page.locator(':focus')).waitFor();
+        state.enabled = false;
+        await active.waitFor({ state: 'hidden' });
+        assert.equal(await server.innerText(), 'Автопереключение');
+        assert.ok(await order.isVisible());
+        await server.click();
+        await page.getByRole('option', { name: servers[1].name }).click();
+        await order.waitFor({ state: 'hidden' });
+
+        await page.getByRole('button', { name: 'Свернуть Мои серверы' }).click();
+        const collapseSearch = page.getByRole('button', { name: 'Свернуть Бесплатные серверы' });
+        assert.equal(await collapseSearch.count(), 0, 'No disclosure control for an empty search');
+        await page.getByRole('button', { name: 'Найти серверы' }).click();
+        await collapseSearch.waitFor();
+        await page.getByRole('progressbar', { name: 'Проверено серверов' }).waitFor();
+        const stop = page.getByRole('button', { name: 'Остановить поиск' });
+        await stop.waitFor();
+        await page.getByRole('button', { name: 'Параметры поиска' }).click();
+        const finder = page.getByRole('dialog', { name: 'Параметры поиска' });
+        await finder.waitFor();
+        assert.ok(await finder.getByRole('textbox', { name: 'Страны выхода' }).isDisabled());
+        await page.keyboard.press('Escape');
+        await finder.waitFor({ state: 'hidden' });
+        await page.getByRole('button', { name: 'Развернуть Мои серверы' }).click();
+        await stop.click();
+        await page.getByRole('button', { name: 'Найти серверы' }).waitFor();
+      }
       if (route === 'profiles') {
         const update = page.getByRole('button', { name: 'Обновить правила', exact: true });
         await update.waitFor();
@@ -337,13 +427,6 @@ async function run(scale) {
         assert.equal(catalogChecks, 2, 'Each visit should check the catalog');
         assert.equal(await update.count(), 0, 'An up-to-date catalog has no update row');
       }
-      if (route === 'finder') {
-        await page.getByRole('textbox', { name: 'Страны выхода' }).fill('DE, NL');
-        const savedBy = Date.now() + 5000;
-        while (finderOptions.countries !== 'DE, NL' && Date.now() < savedBy) await delay(50);
-        assert.equal(finderOptions.countries, 'DE, NL', 'Finder settings should save while typing');
-        assert.equal(await page.getByRole('button', { name: 'Сохранить', exact: true }).count(), 0);
-      }
       if (route === 'settings') {
         await page.locator('footer').getByText('Версия 0.1.0', { exact: true }).waitFor();
         assert.equal(await page.getByRole('heading', { name: 'Обновления', exact: true }).count(), 0);
@@ -355,6 +438,35 @@ async function run(scale) {
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       await page.screenshot({ path: join(screenshots, route + '-' + scale + '.png') });
     }
+    child.stdin.write(JSON.stringify({ event: 'navigate', page: 'finder' }) + '\n');
+    const finder = page.getByRole('dialog', { name: 'Параметры поиска', exact: true });
+    await finder.waitFor();
+    assert.ok(await page.locator('.page-servers').isVisible(), 'The server list remains behind the dialog');
+    await finder.getByRole('textbox', { name: 'Страны выхода' }).fill('DE, NL');
+    const savedBy = Date.now() + 5000;
+    while (finderOptions.countries !== 'DE, NL' && Date.now() < savedBy) await delay(50);
+    assert.equal(finderOptions.countries, 'DE, NL', 'Finder settings should save while typing');
+    assert.equal(await finder.getByRole('button', { name: 'Сохранить', exact: true }).count(), 0);
+    await page.screenshot({ path: join(screenshots, 'finder-' + scale + '.png') });
+    const done = finder.getByRole('button', { name: 'Готово' });
+    const search = page.getByRole('button', { name: 'Найти серверы' });
+    holdFinderSaves = true;
+    await finder.getByRole('textbox', { name: 'Страны выхода' }).fill('DE, IT');
+    const failed = await nextSave();
+    child.stdin.write(JSON.stringify({ id: failed.id, error: 'Ошибка сохранения' }) + '\n');
+    await finder.getByText('Ошибка сохранения').waitFor();
+    assert.ok(await done.isDisabled());
+    await page.keyboard.press('Escape');
+    await finder.waitFor({ state: 'hidden' });
+    assert.ok(await search.isDisabled());
+    await page.getByRole('button', { name: 'Параметры поиска' }).click();
+    await finder.getByText('Ошибка сохранения').waitFor();
+    holdFinderSaves = false;
+    await finder.getByRole('button', { name: 'Повторить' }).click();
+    await done.click();
+    await finder.waitFor({ state: 'hidden' });
+    await search.and(page.locator(':enabled')).waitFor();
+    assert.equal(finderOptions.countries, 'DE, IT');
     const header = page.locator('.tabs-bar');
     assert.equal(await header.getByRole('button').count(), 0, 'No install or check action without a release');
     Object.assign(state.update, { available: true, nextVersion: '0.1.1' });
@@ -385,7 +497,7 @@ async function run(scale) {
       assert.equal(first.options.countries, 'DE');
       await countries.fill('DE, IT');
       requestClose();
-      await page.locator('input[aria-label="Страны выхода"]:disabled').waitFor();
+      await countries.and(page.locator(':disabled')).waitFor();
       assert.equal(pendingSave, undefined, 'Finder saves must be serialized');
       sendSnapshot(first.id);
       const latest = await nextSave();
@@ -398,7 +510,7 @@ async function run(scale) {
       requestClose();
       const last = await nextSave();
       assert.equal(last.options.countries, 'DE, IT, NL');
-      await page.locator('input[aria-label="Страны выхода"]:disabled').waitFor();
+      await countries.and(page.locator(':disabled')).waitFor();
       sendSnapshot(last.id);
     }
     const status = await Promise.race([exited, delay(10_000, null, { ref: false })]);
