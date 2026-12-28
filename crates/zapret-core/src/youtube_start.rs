@@ -522,6 +522,102 @@ impl AsyncWrite for Startup<'_> {
     }
 }
 
+// The same exact TCP exceptions are compiled into the Cudy SNI rules.
+// A SOCKS destination alone isn't sufficient: multiple names can share an IP.
+fn fragments(record: &[u8], expected: Option<&str>) -> Option<(Vec<u8>, usize)> {
+    let payload = record.get(5..)?;
+    if !(270..=4096).contains(&record.len())
+        || record[0..2] != [22, 3]
+        || usize::from(u16::from_be_bytes([record[3], record[4]])) != payload.len()
+        || payload[0] != 1
+        || payload[1] != 0
+        || usize::from(u16::from_be_bytes([payload[2], payload[3]])) + 4 != payload.len()
+    {
+        return None;
+    }
+    let mut parser = Acceptor::default();
+    parser.read_tls(&mut &record[..]).ok()?;
+    let hello = parser.accept().ok()??;
+    let hello = hello.client_hello();
+    let sni = hello.server_name()?;
+    if expected.is_some_and(|name| name != sni)
+        || !v2dpi_profile::bundled::dns_rules()["youtubeRegionalTcp"]["domain"]
+            .as_array()?
+            .iter()
+            .any(|name| name == sni)
+    {
+        return None;
+    }
+
+    // Only the TLS record boundaries change. The handshake transcript (including
+    // SNI) stays intact. The second write may start within a record.
+    let (step, cut) = if record.len() < 1350 {
+        (8, 290)
+    } else {
+        (32, 1250)
+    };
+    let mut wire = Vec::with_capacity(record.len() * 2);
+    for chunk in std::iter::once(&payload[..20]).chain(payload[20..].chunks(step)) {
+        wire.extend_from_slice(&record[..3]);
+        wire.extend_from_slice(&(chunk.len() as u16).to_be_bytes());
+        wire.extend_from_slice(chunk);
+    }
+    Some((wire, cut))
+}
+
+// Don't wait for client data on server-first connections. Bound the wait for
+// a partial record and forward the original prefix on timeout, EOF or mismatch.
+async fn first_write(client: &mut TcpStream, startup: &mut Startup<'_>) -> io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut prefix = Vec::with_capacity(4096);
+    tokio::select! {
+        result = startup.remote.readable() => return result,
+        result = client.read_buf(&mut prefix) => { result?; },
+    }
+    if prefix.first() != Some(&22) {
+        return startup.write_all(&prefix).await;
+    }
+
+    // read_buf is cancellation-safe. Never collect more than the first record
+    // after the initial read, even when the client sends early data.
+    let complete = async {
+        loop {
+            let size = if prefix.len() < 5 {
+                5
+            } else {
+                5 + usize::from(u16::from_be_bytes([prefix[3], prefix[4]]))
+            };
+            if size > 4096 || prefix.len() >= size {
+                return Ok::<_, io::Error>(size);
+            }
+            if (&mut *client)
+                .take((size - prefix.len()) as u64)
+                .read_buf(&mut prefix)
+                .await?
+                == 0
+            {
+                return Ok(0);
+            }
+        }
+    };
+    let size = tokio::select! {
+        result = startup.remote.readable() => {result?; 0},
+        result = complete => result?,
+        _ = tokio::time::sleep(Duration::from_millis(300)) => 0,
+    };
+    if let Some((wire, cut)) = prefix
+        .get(..size)
+        .and_then(|record| fragments(record, startup.name.as_deref()))
+    {
+        startup.write_all(&wire[..cut]).await?;
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        startup.write_all(&wire[cut..]).await?;
+        startup.write_all(&prefix[size..]).await
+    } else {
+        startup.write_all(&prefix).await
+    }
+}
+
 pub(super) async fn relay(
     client: &mut TcpStream,
     remote: &mut TcpStream,
@@ -545,7 +641,11 @@ pub(super) async fn relay(
         alarm: None,
         aborted: false,
     };
-    let result = tokio::io::copy_bidirectional(client, &mut startup).await;
+    let result = async {
+        first_write(client, &mut startup).await?;
+        tokio::io::copy_bidirectional(client, &mut startup).await
+    }
+    .await;
     if startup.aborted {
         SockRef::from(&*startup.remote).set_linger(Some(Duration::ZERO))?;
         SockRef::from(&*client).set_linger(Some(Duration::ZERO))?;
@@ -771,20 +871,101 @@ mod tests {
         (out.unwrap(), inc.unwrap().0)
     }
 
-    fn hello(name: &str) -> Vec<u8> {
+    fn padded_hello(name: &str, size: usize) -> Vec<u8> {
+        // Use ALPN to vary the length without relying on fixed ClientHello offsets.
         use tokio_rustls::rustls::{self, ClientConnection};
-        let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        let mut config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
             rustls::crypto::ring::default_provider(),
         ))
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_root_certificates(rustls::RootCertStore::empty())
         .with_no_client_auth();
+        config.alpn_protocols = vec![vec![b'a'; 128]; size];
         let mut client =
             ClientConnection::new(config.into(), name.to_owned().try_into().unwrap()).unwrap();
         let mut bytes = Vec::new();
         client.write_tls(&mut bytes).unwrap();
         bytes
+    }
+
+    fn hello(name: &str) -> Vec<u8> {
+        padded_hello(name, 0)
+    }
+
+    #[test]
+    fn only_complete_matching_cache_hellos_are_reframed() {
+        let wire = padded_hello(EDGE, 2);
+        for n in 0..wire.len() {
+            assert!(fragments(&wire[..n], None).is_none());
+        }
+        assert!(fragments(&wire, Some("rr1---sn-gvnuxaxjvh-3gg6.googlevideo.com")).is_none());
+        for name in [
+            "rr3---sn-gvnuxaxjvh-3gg6.googlevideo.com",
+            "rr2---sn-gvnuxaxjvh-3ggl.googlevideo.com",
+            "rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com.example.org",
+        ] {
+            assert!(fragments(&padded_hello(name, 2), None).is_none());
+        }
+        for name in v2dpi_profile::bundled::dns_rules()["youtubeRegionalTcp"]["domain"]
+            .as_array()
+            .unwrap()
+        {
+            let name = name.as_str().unwrap();
+            assert!(regional(name));
+            for (size, step, cut) in [(2, 8, 290), (14, 32, 1250)] {
+                let wire = padded_hello(name, size);
+                let (parts, first) = fragments(&wire, Some(name)).unwrap();
+                assert_eq!(first, cut);
+                let mut payload = Vec::new();
+                let mut rest = parts.as_slice();
+                while !rest.is_empty() {
+                    assert_eq!(&rest[..3], &wire[..3]);
+                    let len = u16::from_be_bytes([rest[3], rest[4]]) as usize;
+                    let want = if payload.is_empty() { 20 } else { step };
+                    assert_eq!(len, want.min(wire.len() - 5 - payload.len()));
+                    payload.extend_from_slice(&rest[5..5 + len]);
+                    rest = &rest[5 + len..];
+                }
+                assert_eq!(payload, &wire[5..]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn split_reads_keep_the_following_record_and_stream_intact() {
+        let retries = YouTubeRetries::default();
+        for host in [
+            Host::Ip(std::net::Ipv4Addr::LOCALHOST),
+            Host::Domain(EDGE.into()),
+        ] {
+            let (mut browser, mut client) = sockets().await;
+            let (mut remote, mut edge) = sockets().await;
+            let forward = relay(&mut client, &mut remote, &host, &retries);
+            let exchange = async {
+                let mut wire = padded_hello(EDGE, 14);
+                let (mut expected, _) = fragments(&wire, None).unwrap();
+                let tail = [23, 3, 3, 0, 3, 1, 2, 3];
+                expected.extend_from_slice(&tail);
+                wire.extend_from_slice(&tail);
+                browser.write_all(&wire[..2]).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                browser.write_all(&wire[2..]).await.unwrap();
+                let mut actual = vec![0; expected.len()];
+                edge.read_exact(&mut actual).await.unwrap();
+                assert_eq!(actual, expected);
+                edge.write_u8(42).await.unwrap();
+                assert_eq!(browser.read_u8().await.unwrap(), 42);
+                drop(edge);
+                drop(browser);
+            };
+            tokio::time::timeout(Duration::from_secs(2), async {
+                let (result, ()) = tokio::join!(forward, exchange);
+                result.unwrap();
+            })
+            .await
+            .unwrap();
+        }
     }
 
     #[tokio::test]
@@ -844,13 +1025,18 @@ mod tests {
             let host = Host::Ip(std::net::Ipv4Addr::LOCALHOST);
             let forward = relay(&mut client, &mut remote, &host, &retries);
             let exchange = async {
-                let wire = hello(name);
+                let wire = padded_hello(name, 14);
                 for part in wire.chunks(7) {
                     browser.write_all(part).await.unwrap();
                 }
-                let mut copy = vec![0; wire.len()];
+                let expected = if name == EDGE {
+                    fragments(&wire, None).unwrap().0
+                } else {
+                    wire
+                };
+                let mut copy = vec![0; expected.len()];
                 edge.read_exact(&mut copy).await.unwrap();
-                assert_eq!(copy, wire);
+                assert_eq!(copy, expected);
                 edge.write_u8(1).await.unwrap();
                 assert_eq!(browser.read_u8().await.unwrap(), 1);
                 let mut request = vec![0; 325];
