@@ -645,6 +645,63 @@ mod tests {
     }
 
     #[test]
+    fn youtube_backup_keeps_the_syn_window_with_or_without_a_cached_hostname() {
+        let host = "--hostlist-domains=^rr4---sn-aj5go5-53.googlevideo.com";
+        let ip = "173.194.151.68";
+        let mut matched = 0;
+        for (id, doc) in documents() {
+            let args = doc["dpiArguments"].as_array().unwrap();
+            if !doc["name"].as_str().unwrap().contains("zapret") {
+                assert!(!args.iter().any(|a| a == host), "{id}");
+                continue;
+            }
+            matched += 1;
+            let sections: Vec<_> = args.split(|arg| arg == "--new").collect();
+            let position = |flag: &str| {
+                sections
+                    .iter()
+                    .position(|s| s.iter().any(|a| a == flag))
+                    .unwrap()
+            };
+            let cached = position(host);
+            let generic = position("--hostlist=[списки]/youtube-multidisorder.txt");
+            // Before SNI is available, a cold lookup falls through to the
+            // existing IP-only ramp. A cache hit must not stop at plain MD.
+            let cold = sections
+                .iter()
+                .position(|section| {
+                    section.iter().any(|a| {
+                        a.as_str()
+                            .and_then(|v| v.strip_prefix("--ipset-ip="))
+                            .is_some_and(|ips| ips.split(',').any(|addr| addr == ip))
+                    })
+                })
+                .unwrap();
+            assert!(cached < generic && generic < cold, "{id}");
+            assert_eq!(
+                sections[cached],
+                [
+                    "--filter-tcp=443",
+                    "--ipset-ip=173.194.151.68/32",
+                    host,
+                    "--dpi-desync=multidisorder",
+                    "--dpi-desync-split-pos=1,midsld",
+                    "--wssize-ramp",
+                ],
+                "{id}"
+            );
+            assert!(sections[cold].iter().any(|a| a == "--wssize-ramp"), "{id}");
+            assert!(
+                !sections[cold]
+                    .iter()
+                    .any(|a| a.as_str().unwrap().starts_with("--hostlist")),
+                "{id}"
+            );
+        }
+        assert_eq!(matched, 5);
+    }
+
+    #[test]
     fn youtube_startup_policy_only_applies_with_zapret() {
         let names = &DNS["youtubeRegionalTcp"]["domain"];
         let named = [
