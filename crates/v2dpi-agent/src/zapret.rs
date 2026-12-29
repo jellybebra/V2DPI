@@ -11,6 +11,17 @@ use v2dpi_profile::probe::TrialRequest;
 
 use v2dpi_profile::strategies::{presets, strategy_id};
 
+fn tls_timeout(value: &str) -> Result<u8> {
+    let seconds = value
+        .parse::<u8>()
+        .context("Нужно целое число секунд TLS")?;
+    ensure!(
+        (1..=14).contains(&seconds),
+        "Ожидание TLS должно быть от 1 до 14 секунд"
+    );
+    Ok(seconds)
+}
+
 pub(super) fn run(args: &[OsString]) -> Result<(Value, bool)> {
     let mut args = args.iter();
     let url = Url::parse(
@@ -30,6 +41,7 @@ pub(super) fn run(args: &[OsString]) -> Result<(Value, bool)> {
     let mut expect = None;
     let mut ip: Option<Ipv4Addr> = None;
     let mut repeats: usize = 1;
+    let mut tls_timeout_secs = None;
     let mut profiles = Vec::new();
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -39,6 +51,7 @@ pub(super) fn run(args: &[OsString]) -> Result<(Value, bool)> {
         };
         match arg.to_str() {
             Some("--ip") => ip = Some(value()?.parse()?),
+            Some("--tls-timeout") => tls_timeout_secs = Some(tls_timeout(value()?)?),
             Some("--expect") => {
                 let text = value()?;
                 ensure!(
@@ -67,6 +80,10 @@ pub(super) fn run(args: &[OsString]) -> Result<(Value, bool)> {
         .trial
         .as_ref()
         .context("Активная сессия не предоставила фоновый подбор zapret. Нужна сборка с поддержкой zapret-test")?;
+    ensure!(
+        tls_timeout_secs.is_none() || endpoint.supports_tls_timeout,
+        "Для --tls-timeout обновите сетевой помощник V2DPI"
+    );
     // Pin one IPv4 across every candidate and control for comparable CDN results.
     let ip = match ip {
         Some(ip) => ip,
@@ -95,7 +112,7 @@ pub(super) fn run(args: &[OsString]) -> Result<(Value, bool)> {
                 url: url.as_str().to_owned(),
                 ip,
                 expect: expect.clone(),
-                tls_timeout_secs: None,
+                tls_timeout_secs,
                 profile,
             };
             let reply = endpoint
@@ -145,12 +162,13 @@ pub(super) fn run(args: &[OsString]) -> Result<(Value, bool)> {
     let passed = entries[1..]
         .iter()
         .any(|r| r["successes"].as_u64() == Some(repeats as u64));
-    Ok((
-        json!({"mode":"zapret-test","transport":"tcp","http_version":"1.1",
+    let mut result = json!({"mode":"zapret-test","transport":"tcp","http_version":"1.1",
             "strategy_source":if builtin { "bundled" } else { "profile_files" },
-            "host":host,"port":port,"ip":ip,"repeats":repeats,"results":entries}),
-        passed,
-    ))
+            "host":host,"port":port,"ip":ip,"repeats":repeats,"results":entries});
+    if let Some(seconds) = tls_timeout_secs {
+        result["tls_timeout_secs"] = seconds.into();
+    }
+    Ok((result, passed))
 }
 
 // No redirects, no browsing data and no route changes. A successful control
@@ -245,6 +263,16 @@ fn pick_strategy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tls_probe_timeout_fits_the_whole_request_budget() {
+        for value in ["", "-1", "0", "1.5", "15", "300", "3s"] {
+            assert!(tls_timeout(value).is_err());
+        }
+        for seconds in [1, 3, 5, 14] {
+            assert_eq!(tls_timeout(&seconds.to_string()).unwrap(), seconds);
+        }
+    }
 
     #[test]
     fn picker_confirms_a_match_and_rechecks_direct_with_more_time() {

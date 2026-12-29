@@ -65,7 +65,7 @@ pub struct TrialRequest {
     pub expect: Option<String>,
     /// None is the untreated control on the same physical uplink.
     pub profile: Option<Value>,
-    /// Only the interactive picker limits time spent waiting for TLS.
+    /// Optional TLS handshake budget for the picker and explicit CLI trials.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_timeout_secs: Option<u8>,
 }
