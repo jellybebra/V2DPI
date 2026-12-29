@@ -1945,7 +1945,10 @@ mod tests {
                 assert_eq!(routes[index - 1]["domain"], edge);
                 assert_eq!(routes[index - 1]["override_address"], edge);
                 assert!(routes[index + 1..].iter().any(|r| {
-                    r["action"] == "reject" && r.get("domain_regex").is_some() && youtube_rule(r)
+                    r["action"] == "reject"
+                        && r["network"] == "udp"
+                        && r["domain_regex"] == regional["domain_regex"]
+                        && youtube_rule(r)
                 }));
                 let local_dns: Vec<_> = dns_rules(local)
                     .unwrap()

@@ -277,9 +277,12 @@ impl Mode {
                     // An NXDOMAIN for AAAA would also suppress the usable A record.
                     let mut empty = dns["ipv4"].clone();
                     empty["domain"] = dns["youtubeRegionalTcp"]["domain"].clone();
+                    empty["domain_regex"] = dns["youtubeRegionalTcp"]["domain_regex"].clone();
                     queries.extend([empty, dns["youtubeRegionalTcp"].clone()]);
+                } else {
+                    queries.push(dns["youtubeGroups"].clone());
                 }
-                queries.extend([dns["youtubeGroups"].clone(), dns["ipv4"].clone()]);
+                queries.push(dns["ipv4"].clone());
                 if mixed {
                     servers.push(dns["servers"]["meta-vless"].clone());
                     if zapret {
@@ -362,9 +365,13 @@ impl Mode {
                 routes.push(json!({"network":"tcp", "port":443, "protocol":"tls",
                                    "domain":name, "override_address":name, "outbound":"dpi"}));
             }
-            // Exact TCP exceptions must precede the broader group denial.
+            // The same regional family can contain both responsive and silent
+            // caches on this network. Let TLS try every numbered host.
+            groups["network"] = "udp".into();
+            groups["domain_regex"] = DNS["youtubeRegionalTcp"]["domain_regex"].clone();
             routes.push(json!({"network":"tcp", "port":443,"outbound":"dpi",
-                               "domain":DNS["youtubeRegionalTcp"]["domain"]}));
+                               "domain":DNS["youtubeRegionalTcp"]["domain"],
+                               "domain_regex":DNS["youtubeRegionalTcp"]["domain_regex"]}));
         } else {
             groups["network"] = "tcp".into();
         }
@@ -685,13 +692,20 @@ mod tests {
             assert_eq!(rules[tcp]["outbound"], "dpi");
             assert_eq!(rules[tcp]["network"], "tcp");
             assert_eq!(rules[tcp]["port"], 443);
-            assert!(rules[tcp + 1..].iter().any(|r| r["domain_regex"]
-                == DNS["youtubeGroups"]["domain_regex"]
-                && r["action"] == "reject"));
+            let mask = &DNS["youtubeRegionalTcp"]["domain_regex"];
+            assert_eq!(rules[tcp]["domain_regex"], *mask);
+            assert_eq!(rules[tcp + 1]["domain_regex"], *mask);
+            assert_eq!(rules[tcp + 1]["network"], "udp");
+            assert_eq!(rules[tcp + 1]["action"], "reject");
+            assert_eq!(dns[resolution]["domain_regex"], *mask);
+            assert_eq!(dns[resolution - 1]["domain_regex"], *mask);
             assert!(dns[..resolution]
                 .iter()
                 .any(|r| r["domain"] == *names && r["rcode"] == "NOERROR"));
-            assert!(dns[resolution + 1..].contains(&DNS["youtubeGroups"]));
+            assert!(!dns.contains(&DNS["youtubeGroups"]), "{id}");
+            assert!(rules.iter().all(|r| r["domain_regex"] != *mask
+                || r["action"] != "reject"
+                || r["network"] == "udp"));
         }
         assert_eq!(matched, 5);
     }

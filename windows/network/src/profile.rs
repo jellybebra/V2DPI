@@ -220,6 +220,11 @@ mod tests {
         let mut base = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
         let hosts = base["dns"]["rules"][0]["domain"].clone();
         let tcp = base["dns"]["rules"][2]["domain"].clone();
+        let regional = base["dns"]["rules"][2]["domain_regex"].clone();
+        assert_eq!(
+            regional,
+            json!([r"^rr[0-9]{1,2}---sn-(gvnuxaxjvh-3gg[6lz]|hxb54vo-3gg6)\.googlevideo\.com$"])
+        );
         let edge = "rr5---sn-gvnuxaxjvh-3ggz.googlevideo.com";
         assert!(cache_hosts(&hosts, ".googlevideo.com"));
         assert!(cache_hosts(&tcp, ".googlevideo.com"));
@@ -249,12 +254,12 @@ mod tests {
             ),
             (
                 "dns",
-                json!({"domain": tcp, "action": "predefined", "rcode": "NOERROR",
+                json!({"domain": tcp, "domain_regex": regional, "action": "predefined", "rcode": "NOERROR",
                        "query_type": ["AAAA", "HTTPS", "SVCB"]}),
             ),
             (
                 "dns",
-                json!({"domain": tcp, "action": "route", "server": "direct-doh"}),
+                json!({"domain": tcp, "domain_regex": regional, "action": "route", "server": "direct-doh"}),
             ),
             (
                 "routing",
@@ -268,7 +273,7 @@ mod tests {
             ),
             (
                 "routing",
-                json!({"domain": tcp, "network": "tcp", "port": 443, "outbound": "dpi"}),
+                json!({"domain": tcp, "domain_regex": regional, "network": "tcp", "port": 443, "outbound": "dpi"}),
             ),
             (
                 "dns",
@@ -519,7 +524,10 @@ mod tests {
                         .any(|p| p.as_str().is_some_and(|s| s.contains("googlevideo")))
                 })
             {
+                assert_eq!(rule["network"], "udp");
                 rule["network"] = json!("tcp");
+                rule["domain_regex"] =
+                    v2dpi_profile::bundled::dns_rules()["youtubeGroups"]["domain_regex"].clone();
             } else if rule["outbound"] == "dpi" {
                 rule["outbound"] = json!("vless");
                 // These destinations are interpreted by the local DPI broker.
@@ -528,6 +536,11 @@ mod tests {
         }
         assert_eq!(blocked["routing"], base["routing"]);
         remove_static_dns_exception(base["dns"]["rules"].as_array_mut().unwrap());
+        // The tunnel-only template retains its independent resolver policy.
+        base["dns"]["rules"].as_array_mut().unwrap().insert(
+            0,
+            v2dpi_profile::bundled::dns_rules()["youtubeGroups"].clone(),
+        );
         assert_eq!(blocked["dns"], base["dns"]);
         assert_eq!(blocked["fastRetry"], base["fastRetry"]);
         assert!(winws_args(&blocked, 17).unwrap().is_empty());
