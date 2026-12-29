@@ -90,6 +90,10 @@
     {
       "domain": "rr5---sn-gvnuxaxjvh-3ggz.googlevideo.com",
       "alternate": "rr6---sn-gvnuxaxjvh-3ggz.googlevideo.com"
+    },
+    {
+      "domain": "rr1---sn-gvnuxaxjvh-3gg6.googlevideo.com",
+      "alternate": "rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com"
     }
   ],
   "youtubeTls": {

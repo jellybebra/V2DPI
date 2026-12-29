@@ -225,7 +225,13 @@ mod tests {
             regional,
             json!([r"^rr[0-9]{1,2}---sn-(gvnuxaxjvh-3gg[6lz]|hxb54vo-3gg6)\.googlevideo\.com$"])
         );
-        let edge = "rr5---sn-gvnuxaxjvh-3ggz.googlevideo.com";
+        let named = |host: &str| {
+            (
+                "routing",
+                json!({"domain": host, "network": "tcp", "port": 443, "protocol": "tls",
+                       "override_address": host, "outbound": "dpi"}),
+            )
+        };
         assert!(cache_hosts(&hosts, ".googlevideo.com"));
         assert!(cache_hosts(&tcp, ".googlevideo.com"));
         assert!(tcp
@@ -272,16 +278,9 @@ mod tests {
                 "dns",
                 json!({"domain": tcp, "domain_regex": regional, "action": "route", "server": "direct-doh"}),
             ),
-            (
-                "routing",
-                json!({"domain": "www.youtube.com", "network": "tcp", "port": 443, "protocol": "tls",
-                       "override_address": "www.youtube.com", "outbound": "dpi"}),
-            ),
-            (
-                "routing",
-                json!({"domain": edge, "network": "tcp", "port": 443, "protocol": "tls",
-                       "override_address": edge, "outbound": "dpi"}),
-            ),
+            named("www.youtube.com"),
+            named("rr5---sn-gvnuxaxjvh-3ggz.googlevideo.com"),
+            named("rr1---sn-gvnuxaxjvh-3gg6.googlevideo.com"),
             (
                 "routing",
                 json!({"domain": tcp, "domain_regex": regional, "network": "tcp", "port": 443, "outbound": "dpi"}),
