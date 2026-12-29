@@ -456,7 +456,8 @@ async function run(scale) {
         await choose('Трафик РФ', 'WARP');
         assert.equal(await value('Остальной трафик').innerText(), 'Напрямую');
         await choose('Instagram', 'WARP');
-        assert.deepEqual(state.routes, { youtube: 'vless', discord: 'warp', telegram: 'ws', meta: 'warp', twitter: 'zapret',
+        assert.deepEqual(state.routes, { youtube: 'vless', discord: 'warp', telegram: 'ws', telegramFallback: 'warp',
+          meta: 'warp', twitter: 'zapret',
           rkn: { withZapret: 'zapret', withoutZapret: 'warp' }, ru: 'warp', remaining: 'direct' });
         assert.equal(await page.getByRole('button', { name: 'Действия со встроенным профилем' }).count(), 1);
         await nav.getByRole('tab', { name: 'Серверы' }).click();
