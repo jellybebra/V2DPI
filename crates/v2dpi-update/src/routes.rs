@@ -1901,6 +1901,7 @@ mod tests {
     fn youtube_cache_rules_follow_the_service_without_changing_chatgpt() {
         let catalog = bundled();
         let local = &catalog.source("direct-zapret").unwrap().document;
+        let edge = "rr5---sn-gvnuxaxjvh-3ggz.googlevideo.com";
         let regional = rules(local)
             .unwrap()
             .iter()
@@ -1940,6 +1941,9 @@ mod tests {
             let dns = dns_rules(doc).unwrap();
             if youtube == Service::Zapret {
                 let index = routes.iter().position(|r| r == regional).unwrap();
+                assert_eq!(routes[index - 2]["override_address"], "www.youtube.com");
+                assert_eq!(routes[index - 1]["domain"], edge);
+                assert_eq!(routes[index - 1]["override_address"], edge);
                 assert!(routes[index + 1..].iter().any(|r| {
                     r["action"] == "reject" && r.get("domain_regex").is_some() && youtube_rule(r)
                 }));
@@ -1954,6 +1958,10 @@ mod tests {
                 );
             } else {
                 assert!(!routes.iter().any(|r| r["domain"] == regional["domain"]));
+                assert!(!routes.iter().any(|r| r["override_address"] == edge));
+                assert!(!routes
+                    .iter()
+                    .any(|r| r["override_address"] == "www.youtube.com"));
                 assert!(!dns.iter().any(youtube_rule));
             }
         }

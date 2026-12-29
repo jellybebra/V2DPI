@@ -61,8 +61,64 @@ fn home_retry(name: &str) -> bool {
 
 pub(super) fn candidate(host: &Host) -> bool {
     match host {
-        Host::Domain(name) => measured(name) || name.parse::<std::net::Ipv4Addr>().is_ok(),
+        Host::Domain(name) => {
+            measured(name) || multi_address(name) || name.parse::<std::net::Ipv4Addr>().is_ok()
+        }
         Host::Ip(_) => true,
+    }
+}
+
+fn tcp_rule(name: &str) -> Option<&'static serde_json::Value> {
+    v2dpi_profile::bundled::dns_rules()["youtubeTcpFallback"]
+        .as_array()?
+        .iter()
+        .find(|rule| rule["domain"] == name)
+}
+
+// For the site itself only use addresses from its own DNS answer.
+pub(super) fn multi_address(name: &str) -> bool {
+    tcp_rule(name).is_some_and(|rule| rule.get("alternate").is_none())
+}
+
+// Only an explicitly tested pair may share the same signed media request.
+// No inference from an IP address, a probe, or other members of the group.
+pub(super) fn tcp_fallback(host: &Host) -> Option<&'static str> {
+    let Host::Domain(name) = host else {
+        return None;
+    };
+    tcp_rule(name)?["alternate"].as_str()
+}
+
+// The site may yield eight addresses. Bound the total retry time, and
+// give a previously tested media host more time before trying another.
+pub(super) const ADDRESS_DELAY: Duration = Duration::from_millis(350);
+pub(super) const CACHE_DELAY: Duration = Duration::from_millis(1200);
+
+// A stalled SYN can outlive the player's first attempt (~5.4s). Give the
+// original address a head start, then race TCP setup only. No TLS or HTTP
+// data has been sent yet. Dropping the losing connection releases its lease.
+pub(super) async fn connect_first<T, E>(
+    delay: Duration,
+    primary: impl Future<Output = Result<T, E>>,
+    spare: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    tokio::pin!(primary);
+    match tokio::time::timeout(delay, &mut primary).await {
+        Ok(Ok(stream)) => return Ok(stream),
+        Ok(Err(error)) => return spare.await.or(Err(error)),
+        Err(_) => {}
+    }
+    tokio::pin!(spare);
+    tokio::select! {
+        biased;
+        result = &mut primary => match result {
+            Ok(stream) => Ok(stream),
+            Err(error) => spare.await.or(Err(error)),
+        },
+        result = &mut spare => match result {
+            Ok(stream) => Ok(stream),
+            Err(_) => primary.await,
+        },
     }
 }
 
@@ -594,7 +650,7 @@ fn fragments(record: &[u8], expected: Option<&str>) -> Option<(Vec<u8>, usize)> 
     let hello = parser.accept().ok()??;
     let hello = hello.client_hello();
     let sni = hello.server_name()?;
-    let compact = compact_hello(sni);
+    let compact = compact_hello(sni) || multi_address(sni);
     if expected.is_some_and(|name| name != sni)
         || !(compact
             || v2dpi_profile::bundled::dns_rules()["youtubeRegionalTcp"]["domain"]
@@ -608,7 +664,7 @@ fn fragments(record: &[u8], expected: Option<&str>) -> Option<(Vec<u8>, usize)> 
     // Only the TLS record boundaries change. The handshake transcript (including
     // SNI) stays intact. The second write may start within a record.
     // The additional pools can stall on 32-byte records even with a large
-    // ClientHello. Keep the existing split for the four regional exceptions.
+    // ClientHello. Keep the existing split for regional exceptions.
     let (step, cut) = if compact || record.len() < 1350 {
         (8, 290)
     } else {
@@ -623,20 +679,30 @@ fn fragments(record: &[u8], expected: Option<&str>) -> Option<(Vec<u8>, usize)> 
     Some((wire, cut))
 }
 
-// Don't wait for client data on server-first connections. Bound the wait for
-// a partial record and forward the original prefix on timeout, EOF or mismatch.
+// Bound the wait for a partial record. Only the original destination can
+// receive an unrecognised prefix or speak before the client.
 async fn first_write(
     client: &mut TcpStream,
     startup: &mut Startup<'_>,
     expected: Option<&str>,
+    via_spare: bool,
 ) -> io::Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // Never pass a different name, plaintext, or an incomplete ClientHello
+    // to the spare. The normal destination keeps its transparent behaviour.
+    let mismatch = || io::Error::new(io::ErrorKind::InvalidData, "Expected cache SNI");
+    if via_spare && expected.is_none() {
+        return Err(mismatch());
+    }
     let mut prefix = Vec::with_capacity(4096);
     tokio::select! {
-        result = startup.remote.readable() => return result,
+        result = startup.remote.readable() => return if via_spare { Err(mismatch()) } else { result },
         result = client.read_buf(&mut prefix) => { result?; },
     }
     if prefix.first() != Some(&22) {
+        if via_spare {
+            return Err(mismatch());
+        }
         return startup.write_all(&prefix).await;
     }
 
@@ -674,12 +740,14 @@ async fn first_write(
         // For a named compact cache, only record traffic after SNI matched.
         // With an IP destination, written() learns the name from TLS instead.
         if startup.name.is_none() {
-            startup.name = expected.map(str::to_owned);
+            startup.name = expected.filter(|name| measured(name)).map(str::to_owned);
         }
         startup.write_all(&wire[..cut]).await?;
         tokio::time::sleep(Duration::from_millis(2)).await;
         startup.write_all(&wire[cut..]).await?;
         startup.write_all(&prefix[size..]).await
+    } else if via_spare {
+        Err(mismatch())
     } else {
         startup.write_all(&prefix).await
     }
@@ -690,6 +758,7 @@ pub(super) async fn relay(
     remote: &mut TcpStream,
     host: &Host,
     retries: &YouTubeRetries,
+    via_spare: bool,
 ) -> io::Result<()> {
     let expected = match host {
         Host::Domain(n) if n.parse::<std::net::Ipv4Addr>().is_err() => Some(n.as_str()),
@@ -710,7 +779,7 @@ pub(super) async fn relay(
         aborted: false,
     };
     let result = async {
-        first_write(client, &mut startup, expected).await?;
+        first_write(client, &mut startup, expected, via_spare).await?;
         tokio::io::copy_bidirectional(client, &mut startup).await
     }
     .await;
@@ -730,6 +799,83 @@ mod tests {
     };
     const EDGE: &str = "rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com";
     const HOME: &str = "rr3---sn-8ph2xajvh-3ggl.googlevideo.com";
+    const WORK_EDGE: &str = "rr5---sn-gvnuxaxjvh-3ggz.googlevideo.com";
+
+    #[test]
+    fn site_uses_its_own_addresses_and_does_not_count_as_a_cache() {
+        let site = "www.youtube.com";
+        assert!(multi_address(site));
+        assert!(candidate(&Host::Domain(site.into())));
+        assert!(!measured(site));
+        assert_eq!(tcp_fallback(&Host::Domain(site.into())), None);
+        for name in [
+            WORK_EDGE,
+            "youtube.com",
+            "m.youtube.com",
+            "www.youtube.com.example.org",
+        ] {
+            assert!(!multi_address(name));
+        }
+        let hello = padded_hello(site, 14);
+        assert_eq!(fragments(&hello, Some(site)).unwrap().1, 290);
+        assert!(fragments(&hello, Some(WORK_EDGE)).is_none());
+    }
+
+    #[test]
+    fn only_the_verified_cache_has_a_tcp_spare() {
+        let spare = "rr6---sn-gvnuxaxjvh-3ggz.googlevideo.com";
+        assert_eq!(tcp_fallback(&Host::Domain(WORK_EDGE.into())), Some(spare));
+        assert_eq!(cache_group(WORK_EDGE), cache_group(spare));
+        for name in [
+            EDGE,
+            HOME,
+            spare,
+            "rr4---sn-gvnuxaxjvh-3ggz.googlevideo.com",
+            "rr5---sn-gvnuxaxjvh-3ggz.c.youtube.com",
+            "rr5---sn-gvnuxaxjvh-3ggz.googlevideo.com.example.org",
+        ] {
+            assert_eq!(tcp_fallback(&Host::Domain(name.into())), None);
+        }
+        assert_eq!(tcp_fallback(&Host::Ip(std::net::Ipv4Addr::LOCALHOST)), None);
+    }
+
+    #[tokio::test]
+    async fn successful_dials_do_not_query_a_spare_and_errors_preserve_the_first_cause() {
+        use std::future::ready;
+        let direct = connect_first(CACHE_DELAY, ready(Ok::<_, u8>(1)), async {
+            panic!("a working primary must not trigger a second lookup")
+        });
+        assert_eq!(direct.await, Ok(1));
+        assert_eq!(
+            connect_first(ADDRESS_DELAY, ready(Err(2)), ready(Ok(3))).await,
+            Ok(3)
+        );
+        assert_eq!(
+            connect_first(CACHE_DELAY, ready(Err(2)), ready(Err::<u8, _>(4))).await,
+            Err(2)
+        );
+    }
+
+    #[tokio::test]
+    async fn slow_tcp_setup_keeps_both_attempts_until_one_succeeds() {
+        let start = Instant::now();
+        let spare = connect_first(CACHE_DELAY, std::future::pending(), async {
+            assert!(start.elapsed() >= CACHE_DELAY);
+            Ok::<_, u8>(2)
+        });
+        let (ready, wait) = tokio::sync::oneshot::channel();
+        let original = connect_first(ADDRESS_DELAY, async { wait.await.map_err(|_| 0) }, async {
+            assert!(start.elapsed() >= ADDRESS_DELAY);
+            ready.send(1).unwrap();
+            Err(3)
+        });
+        let results = tokio::time::timeout(Duration::from_secs(4), async {
+            tokio::join!(spare, original)
+        })
+        .await
+        .unwrap();
+        assert_eq!(results, (Ok(2), Ok(1)));
+    }
 
     #[test]
     fn matches_only_tested_cache_groups() {
@@ -1026,6 +1172,8 @@ mod tests {
         assert!(fragments(&wire, Some("rr1---sn-gvnuxaxjvh-3gg6.googlevideo.com")).is_none());
         for name in [
             "rr3---sn-gvnuxaxjvh-3gg6.googlevideo.com",
+            "rr4---sn-gvnuxaxjvh-3ggz.googlevideo.com",
+            "rr6---sn-gvnuxaxjvh-3ggz.googlevideo.com",
             "rr2---sn-gvnuxaxjvh-3ggl.googlevideo.com",
             "rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com.example.org",
         ] {
@@ -1057,6 +1205,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spare_never_receives_plaintext_incomplete_or_mismatched_tls() {
+        let host = Host::Domain(WORK_EDGE.into());
+        for wire in [b"GET /".to_vec(), vec![22, 3], padded_hello(EDGE, 14)] {
+            let (mut browser, mut client) = sockets().await;
+            let (mut remote, mut edge) = sockets().await;
+            browser.write_all(&wire).await.unwrap();
+            browser.shutdown().await.unwrap();
+            let error = relay(
+                &mut client,
+                &mut remote,
+                &host,
+                &YouTubeRetries::default(),
+                true,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            drop(remote);
+            assert_eq!(edge.read(&mut [0]).await.unwrap(), 0);
+        }
+    }
+
+    #[tokio::test]
     async fn split_reads_keep_the_following_record_and_stream_intact() {
         for (host, sni) in [
             (Host::Ip(std::net::Ipv4Addr::LOCALHOST), EDGE),
@@ -1065,12 +1236,13 @@ mod tests {
             (Host::Domain("127.0.0.1".into()), HOME),
             (Host::Domain(HOME.into()), HOME),
             (Host::Domain(HOME.into()), EDGE),
+            (Host::Domain(WORK_EDGE.into()), WORK_EDGE),
         ] {
             let retries = YouTubeRetries::default();
             let mismatch = matches!(&host, Host::Domain(n) if n == HOME && sni != HOME);
             let (mut browser, mut client) = sockets().await;
             let (mut remote, mut edge) = sockets().await;
-            let forward = relay(&mut client, &mut remote, &host, &retries);
+            let forward = relay(&mut client, &mut remote, &host, &retries, sni == WORK_EDGE);
             let exchange = async {
                 let mut wire = padded_hello(sni, 14);
                 let mut expected = if mismatch {
@@ -1151,7 +1323,7 @@ mod tests {
         browser.write_all(&hello(EDGE)).await.unwrap();
         let err = tokio::time::timeout(
             Duration::from_secs(2),
-            relay(&mut client, &mut remote, &host, retries),
+            relay(&mut client, &mut remote, &host, retries, false),
         )
         .await
         .unwrap()
@@ -1182,7 +1354,7 @@ mod tests {
             let (mut browser, mut client) = sockets().await;
             let (mut remote, mut edge) = sockets().await;
             let host = Host::Domain(name.into());
-            let forward = relay(&mut client, &mut remote, &host, &retries);
+            let forward = relay(&mut client, &mut remote, &host, &retries, false);
             let exchange = async {
                 let hello = padded_hello(name, 14);
                 let wire = fragments(&hello, Some(name)).unwrap().0;
@@ -1247,7 +1419,8 @@ mod tests {
             (EDGE, false, true),
             (EDGE, false, false),
             (HOME, false, false),
-            ("rr5---sn-gvnuxaxjvh-3ggz.googlevideo.com", true, false),
+            (WORK_EDGE, true, false),
+            ("rr4---sn-gvnuxaxjvh-3ggz.googlevideo.com", true, false),
             ("rr4---sn-f5fz7n7s.googlevideo.com", false, false),
         ] {
             if streaming {
@@ -1256,13 +1429,13 @@ mod tests {
             let (mut browser, mut client) = sockets().await;
             let (mut remote, mut edge) = sockets().await;
             let host = Host::Ip(std::net::Ipv4Addr::LOCALHOST);
-            let forward = relay(&mut client, &mut remote, &host, &retries);
+            let forward = relay(&mut client, &mut remote, &host, &retries, false);
             let exchange = async {
                 let wire = padded_hello(name, 14);
                 for part in wire.chunks(7) {
                     browser.write_all(part).await.unwrap();
                 }
-                let expected = if name == EDGE || name == HOME {
+                let expected = if matches!(name, EDGE | HOME | WORK_EDGE) {
                     fragments(&wire, None).unwrap().0
                 } else {
                     wire

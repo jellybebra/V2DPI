@@ -220,6 +220,7 @@ mod tests {
         let mut base = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
         let hosts = base["dns"]["rules"][0]["domain"].clone();
         let tcp = base["dns"]["rules"][2]["domain"].clone();
+        let edge = "rr5---sn-gvnuxaxjvh-3ggz.googlevideo.com";
         assert!(cache_hosts(&hosts, ".googlevideo.com"));
         assert!(cache_hosts(&tcp, ".googlevideo.com"));
         assert!(tcp
@@ -254,6 +255,16 @@ mod tests {
             (
                 "dns",
                 json!({"domain": tcp, "action": "route", "server": "direct-doh"}),
+            ),
+            (
+                "routing",
+                json!({"domain": "www.youtube.com", "network": "tcp", "port": 443, "protocol": "tls",
+                       "override_address": "www.youtube.com", "outbound": "dpi"}),
+            ),
+            (
+                "routing",
+                json!({"domain": edge, "network": "tcp", "port": 443, "protocol": "tls",
+                       "override_address": edge, "outbound": "dpi"}),
             ),
             (
                 "routing",

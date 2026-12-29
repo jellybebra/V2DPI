@@ -75,11 +75,19 @@
       "rr1---sn-hxb54vo-3gg6.googlevideo.com",
       "rr2---sn-hxb54vo-3gg6.googlevideo.com",
       "rr1---sn-gvnuxaxjvh-3gg6.googlevideo.com",
-      "rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com"
+      "rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com",
+      "rr5---sn-gvnuxaxjvh-3ggz.googlevideo.com"
     ],
     "action": "route",
     "server": "direct-doh"
   },
+  "youtubeTcpFallback": [
+    { "domain": "www.youtube.com" },
+    {
+      "domain": "rr5---sn-gvnuxaxjvh-3ggz.googlevideo.com",
+      "alternate": "rr6---sn-gvnuxaxjvh-3ggz.googlevideo.com"
+    }
+  ],
   "youtubeTls": {
     "groups": [
       "8ph2xajvh-3ggl",

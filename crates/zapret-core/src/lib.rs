@@ -443,9 +443,77 @@ async fn http_body<R: AsyncRead + Unpin>(stream: R) -> Result<(Vec<u8>, bool)> {
     Ok((body, false))
 }
 
+struct Connection {
+    stream: TcpStream,
+    _lease: Lease,
+    via_spare: bool,
+}
+
+#[derive(Deserialize)]
+struct DnsRecord {
+    #[serde(rename = "type")]
+    kind: u32,
+    #[serde(default)]
+    name: String,
+    data: String,
+    #[serde(rename = "TTL", default)]
+    ttl: u64,
+}
+
+#[derive(Clone, Debug)]
+struct Resolved {
+    address: Ipv4Addr,
+    others: Vec<Ipv4Addr>,
+}
+
+impl From<Ipv4Addr> for Resolved {
+    fn from(address: Ipv4Addr) -> Self {
+        Self {
+            address,
+            others: Vec::new(),
+        }
+    }
+}
+
+impl Resolved {
+    fn from_dns(records: &[DnsRecord], multi: bool, test_loopback: bool) -> Result<(Self, u64)> {
+        let mut records = records.iter().filter(|r| r.kind == 1);
+        let first = records.next().context("DNS has no IPv4 answer")?;
+        let mut result = Self::from(public_ipv4(first.data.parse()?, test_loopback)?);
+        let mut ttl = first.ttl.min(60);
+        if multi && !first.name.is_empty() {
+            // Only use the same A record set, even when the answer has a CNAME.
+            for other in records.filter(|r| r.name.eq_ignore_ascii_case(&first.name)) {
+                let Some(ip) = other
+                    .data
+                    .parse()
+                    .ok()
+                    .and_then(|ip| public_ipv4(ip, false).ok())
+                else {
+                    continue;
+                };
+                if ip != result.address && !result.others.contains(&ip) {
+                    result.others.push(ip);
+                    ttl = ttl.min(other.ttl);
+                    if result.others.len() == 7 {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok((result, ttl))
+    }
+
+    fn prefer(&mut self, address: Ipv4Addr) {
+        if let Some(other) = self.others.iter_mut().find(|other| **other == address) {
+            std::mem::swap(&mut self.address, other);
+        }
+    }
+}
+
 struct Resolver {
     pool: Arc<Pool>,
-    cache: Mutex<HashMap<String, (Instant, Ipv4Addr)>>,
+    cache: Mutex<HashMap<String, (Instant, Resolved)>>,
     slots: Semaphore,
     tls: TlsConnector,
     doh: [doh::Client<tokio_rustls::client::TlsStream<TcpStream>>; 2],
@@ -501,7 +569,7 @@ impl Resolver {
     }
 
     async fn resolve(&self, host: Host) -> Result<Ipv4Addr> {
-        self.resolve_using(host, false).await
+        Ok(self.resolve_using(host, false).await?.address)
     }
 
     fn discard_failed_address(&self, host: &Host, address: Ipv4Addr) {
@@ -510,38 +578,99 @@ impl Resolver {
             // Another connection may already have found a working CDN edge.
             if cache
                 .get(name)
-                .is_some_and(|(_, cached)| *cached == address)
+                .is_some_and(|(_, cached)| cached.address == address)
             {
                 cache.remove(name);
             }
         }
     }
 
-    async fn connect(&self, host: Host, port: u16, alternate: bool) -> Result<(TcpStream, Lease)> {
-        let address = self.resolve_using(host.clone(), alternate).await?;
-        match self.pool.tcp(SocketAddrV4::new(address, port)).await {
-            Ok(connection) => Ok(connection),
-            Err(error) => {
-                // DNS success is not evidence that the returned edge is
-                // reachable. In particular, don't retain a failed fallback
-                // answer and force every subsequent request to wait on it.
-                self.discard_failed_address(&host, address);
-                Err(error)
+    async fn connect(&self, host: Host, port: u16, alternate: bool) -> Result<Connection> {
+        let Resolved { address, others } = self.resolve_using(host.clone(), alternate).await?;
+        let primary = self.dial(address, port);
+        let retry = self.pool.config.youtube_startup_retry && port == 443;
+        if retry && !others.is_empty() {
+            // Keep the set until all its attempts have failed. A refusal of
+            // the first address must not evict a usable second address.
+            return youtube_start::connect_first(
+                youtube_start::ADDRESS_DELAY,
+                primary,
+                self.try_addresses(&host, address, &others, port),
+            )
+            .await
+            .inspect_err(|_| self.discard_failed_address(&host, address));
+        }
+        let primary = async {
+            primary
+                .await
+                .inspect_err(|_| self.discard_failed_address(&host, address))
+        };
+        if retry && !alternate {
+            if let Some(spare) = youtube_start::tcp_fallback(&host) {
+                return youtube_start::connect_first(youtube_start::CACHE_DELAY, primary, async {
+                    let spare = Host::Domain(spare.into());
+                    let ip = self.resolve(spare.clone()).await?;
+                    if ip == address {
+                        bail!("Both caches resolve to the same address");
+                    }
+                    let mut connection = self
+                        .dial(ip, port)
+                        .await
+                        .inspect_err(|_| self.discard_failed_address(&spare, ip))?;
+                    connection.via_spare = true;
+                    Ok(connection)
+                })
+                .await;
             }
         }
+        primary.await
     }
 
-    async fn resolve_using(&self, host: Host, google: bool) -> Result<Ipv4Addr> {
+    // At most one extra socket at a time. Keep the original DNS expiry.
+    async fn try_addresses(
+        &self,
+        host: &Host,
+        original: Ipv4Addr,
+        others: &[Ipv4Addr],
+        port: u16,
+    ) -> Result<Connection> {
+        for &ip in others {
+            if let Ok(Ok(connection)) =
+                timeout(youtube_start::ADDRESS_DELAY, self.dial(ip, port)).await
+            {
+                if let Host::Domain(name) = host {
+                    if let Some((_, entry)) = self.cache.lock().unwrap().get_mut(name) {
+                        if entry.address == original {
+                            entry.prefer(ip);
+                        }
+                    }
+                }
+                return Ok(connection);
+            }
+        }
+        bail!("No other reachable address in DNS answer")
+    }
+
+    async fn dial(&self, address: Ipv4Addr, port: u16) -> Result<Connection> {
+        let (stream, lease) = self.pool.tcp(SocketAddrV4::new(address, port)).await?;
+        Ok(Connection {
+            stream,
+            _lease: lease,
+            via_spare: false,
+        })
+    }
+
+    async fn resolve_using(&self, host: Host, google: bool) -> Result<Resolved> {
         let name = match host {
-            Host::Ip(ip) => return public_ipv4(ip, self.pool.test_loopback),
+            Host::Ip(ip) => return public_ipv4(ip, self.pool.test_loopback).map(Resolved::from),
             Host::Domain(name) => name,
         };
         if let Ok(ip) = name.parse() {
-            return public_ipv4(ip, self.pool.test_loopback);
+            return public_ipv4(ip, self.pool.test_loopback).map(Resolved::from);
         }
         if let Some((until, ip)) = self.cache.lock().unwrap().get(&name) {
             if !google && *until > Instant::now() {
-                return Ok(*ip);
+                return Ok(ip.clone());
             }
         }
         timeout(Duration::from_secs(15), async {
@@ -564,18 +693,15 @@ impl Resolver {
                 Ok((self.tls.connect(server, stream).await?, lease))
             }).await?;
             #[derive(Deserialize)]
-            struct Answer { #[serde(rename = "Status")] status: u32, #[serde(rename = "TC", default)] truncated: bool, #[serde(rename = "Answer", default)] answers: Vec<Record> }
-            #[derive(Deserialize)]
-            struct Record { #[serde(rename = "type")] kind: u32, data: String, #[serde(rename = "TTL", default)] ttl: u64 }
+            struct Answer { #[serde(rename = "Status")] status: u32, #[serde(rename = "TC", default)] truncated: bool, #[serde(rename = "Answer", default)] answers: Vec<DnsRecord> }
             let answer: Answer = serde_json::from_slice(&body)?;
             if answer.status != 0 || answer.truncated { bail!("DNS resolution failed"); }
-            let record = answer.answers.iter().find(|r| r.kind == 1).context("DNS has no IPv4 answer")?;
-            let ip = public_ipv4(record.data.parse()?, self.pool.test_loopback)?;
-            let ttl = record.ttl.min(60);
+            let multi = self.pool.config.youtube_startup_retry && youtube_start::multi_address(&name);
+            let (result, ttl) = Resolved::from_dns(&answer.answers, multi, self.pool.test_loopback)?;
             let mut cache = self.cache.lock().unwrap();
             if cache.len() >= 1024 { if let Some(key) = cache.keys().next().cloned() { cache.remove(&key); } }
-            if ttl > 0 { cache.insert(name, (Instant::now() + Duration::from_secs(ttl), ip)); }
-            Ok(ip)
+            if ttl > 0 { cache.insert(name, (Instant::now() + Duration::from_secs(ttl), result.clone())); }
+            Ok(result)
         }).await?
     }
 }
@@ -808,7 +934,11 @@ async fn handle(mut client: TcpStream, pool: Arc<Pool>, resolver: Arc<Resolver>)
             }
             .await;
             match remote {
-                Ok((mut stream, _lease)) => {
+                Ok(Connection {
+                    mut stream,
+                    _lease,
+                    via_spare,
+                }) => {
                     let local = match stream.local_addr()? {
                         SocketAddr::V4(a) => a,
                         _ => unreachable!(),
@@ -820,6 +950,7 @@ async fn handle(mut client: TcpStream, pool: Arc<Pool>, resolver: Arc<Resolver>)
                             &mut stream,
                             &host,
                             &pool.youtube_retries,
+                            via_spare,
                         )
                         .await?;
                     } else {

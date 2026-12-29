@@ -9,7 +9,7 @@ async fn unreachable_dns_answer_is_evicted_and_releases_source_port() {
         "unreachable.example".into(),
         (
             Instant::now() + Duration::from_secs(60),
-            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::LOCALHOST.into(),
         ),
     );
     // Keep the destination port reserved but not listening while other tests allocate sockets.
@@ -35,7 +35,7 @@ async fn reachable_dns_answer_remains_cached() {
         "reachable.example".into(),
         (
             Instant::now() + Duration::from_secs(60),
-            Ipv4Addr::LOCALHOST,
+            Ipv4Addr::LOCALHOST.into(),
         ),
     );
     let connection = resolver
@@ -54,19 +54,106 @@ async fn reachable_dns_answer_remains_cached() {
     drop(connection);
 }
 
+#[tokio::test]
+async fn site_retry_prefers_the_working_address_without_extending_dns_expiry() {
+    let pool = test_pool();
+    let resolver = Resolver::new(pool.clone());
+    let site = "www.youtube.com";
+    let host = Host::Domain(site.into());
+    let first = Ipv4Addr::new(192, 0, 2, 1);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let until = Instant::now() + Duration::from_secs(30);
+    let other = Ipv4Addr::LOCALHOST;
+    resolver.cache.lock().unwrap().insert(
+        site.into(),
+        (
+            until,
+            Resolved {
+                address: first,
+                others: vec![other],
+            },
+        ),
+    );
+    let connection = resolver
+        .try_addresses(&host, first, &[other], port)
+        .await
+        .unwrap();
+    assert!(!connection.via_spare);
+    assert_eq!(
+        connection.stream.peer_addr().unwrap(),
+        listener.local_addr().unwrap()
+    );
+    drop(connection);
+    assert!(pool.ports.lock().unwrap().busy.is_empty());
+    let cache = resolver.cache.lock().unwrap();
+    let (expiry, entry) = &cache[site];
+    assert_eq!(*expiry, until);
+    assert_eq!(entry.address, other);
+    assert_eq!(entry.others, [first]);
+}
+
+#[test]
+fn address_retry_only_uses_distinct_public_answers_with_the_same_owner() {
+    let make = |name: &str, data: &str, ttl| DnsRecord {
+        kind: 1,
+        name: name.into(),
+        data: data.into(),
+        ttl,
+    };
+    let host = "www.youtube.com";
+    let mut records = vec![
+        make(host, "1.1.1.1", 300),
+        make(host, "1.1.1.1", 1),
+        make(host, "invalid", 1),
+        make(host, "127.0.0.1", 1),
+        make(host, "192.168.10.1", 1),
+        make("other.example", "8.8.8.8", 1),
+        make("WWW.YOUTUBE.COM", "1.0.0.1", 17),
+    ];
+    let (unchanged, ttl) = Resolved::from_dns(&records, false, false).unwrap();
+    assert!(unchanged.others.is_empty());
+    assert_eq!(ttl, 60);
+    let (mut pair, ttl) = Resolved::from_dns(&records, true, false).unwrap();
+    assert_eq!(ttl, 17);
+    let second = Ipv4Addr::new(1, 0, 0, 1);
+    assert_eq!(pair.others, [second]);
+    pair.prefer(Ipv4Addr::LOCALHOST);
+    assert_eq!(pair.address, unchanged.address);
+    pair.prefer(second);
+    assert_eq!(pair.address, second);
+    assert_eq!(pair.others, [unchanged.address]);
+    for i in 1..=12 {
+        records.push(make(host, &format!("8.8.8.{i}"), 60));
+    }
+    assert_eq!(
+        Resolved::from_dns(&records, true, false)
+            .unwrap()
+            .0
+            .others
+            .len(),
+        7
+    );
+    records[0].data = "127.0.0.1".into();
+    assert!(Resolved::from_dns(&records, true, false).is_err());
+}
+
 #[test]
 fn failed_connection_does_not_evict_a_newer_dns_address() {
     let resolver = Resolver::new(test_pool());
     let newer = Ipv4Addr::new(104, 21, 77, 110);
     resolver.cache.lock().unwrap().insert(
         "cdn.example".into(),
-        (Instant::now() + Duration::from_secs(60), newer),
+        (Instant::now() + Duration::from_secs(60), newer.into()),
     );
     resolver.discard_failed_address(
         &Host::Domain("cdn.example".into()),
         Ipv4Addr::new(188, 114, 96, 3),
     );
-    assert_eq!(resolver.cache.lock().unwrap()["cdn.example"].1, newer);
+    assert_eq!(
+        resolver.cache.lock().unwrap()["cdn.example"].1.address,
+        newer
+    );
 }
 
 #[test]
