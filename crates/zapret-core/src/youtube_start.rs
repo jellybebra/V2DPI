@@ -22,10 +22,12 @@ use tokio_rustls::rustls::server::Acceptor;
 const STARTUP: Duration = Duration::from_secs(8);
 const SILENCE: Duration = Duration::from_millis(1200);
 const HOME_SILENCE: Duration = Duration::from_millis(1900);
+const REGIONAL_REPLY: Duration = Duration::from_millis(4200);
 // The observed browser sent a 911 byte preflight, then ~3.5 KiB in two
-// application records. Keep short probes out of the home retry policy.
-const HOME_REQUEST: usize = 2560;
+// application records. Keep probes out of the retry-only policy.
+const MEDIA_REQUEST: usize = 2560;
 const STREAMING: usize = 16 * 1024;
+const SLOW_EDGE: &str = "rr1---sn-hxb54vo-3gg6.googlevideo.com";
 
 fn cache_group(name: &str) -> Option<&str> {
     let (number, group) = name
@@ -44,6 +46,9 @@ fn regional(name: &str) -> bool {
 
 // These caches are already allowed by DNS. They never accumulate exclusions.
 fn compact_hello(name: &str) -> bool {
+    if matches!(name, SLOW_EDGE | "rr1---sn-aj5goc-5x.googlevideo.com") {
+        return true;
+    }
     cache_group(name).is_some_and(|group| {
         v2dpi_profile::bundled::dns_rules()["youtubeTls"]["groups"]
             .as_array()
@@ -55,8 +60,21 @@ fn measured(name: &str) -> bool {
     regional(name) || compact_hello(name)
 }
 
-fn home_retry(name: &str) -> bool {
-    matches!(cache_group(name), Some("8ph2xajvh-3ggl" | "8ph2xajvh-3ggs"))
+// These caches can be the only server still delivering media. A slow
+// response must not suppress the next three connections to that server.
+fn retry_only_delay(name: &str) -> Option<Duration> {
+    match cache_group(name)? {
+        "8ph2xajvh-3ggl" | "8ph2xajvh-3ggs" => Some(HOME_SILENCE),
+        _ if name == SLOW_EDGE => Some(REGIONAL_REPLY),
+        _ => None,
+    }
+}
+
+fn request_timeout(name: &str, unanswered: usize) -> Option<Duration> {
+    if let Some(wait) = retry_only_delay(name) {
+        return (unanswered >= MEDIA_REQUEST).then_some(wait);
+    }
+    regional(name).then_some(SILENCE)
 }
 
 pub(super) fn candidate(host: &Host) -> bool {
@@ -188,7 +206,7 @@ struct Sample {
 struct State {
     session: Option<u64>,
     stats: BTreeMap<String, Sample>,
-    home_retries: BTreeMap<String, Instant>,
+    individual_retries: BTreeMap<String, Instant>,
     caches: BTreeMap<String, Cache>,
     events: std::collections::VecDeque<Event>,
 }
@@ -204,7 +222,7 @@ impl State {
     // Check both clocks: on some platforms the monotonic clock pauses during sleep.
     // Consuming a skip never extends the original deadline.
     fn expire(&mut self, now: Instant, wall: u64) {
-        self.home_retries
+        self.individual_retries
             .retain(|_, last| now.saturating_duration_since(*last) < STARTUP);
         let mut expired = Vec::new();
         self.caches.retain(|name, cache| {
@@ -273,13 +291,15 @@ impl YouTubeRetries {
         let mut state = self.0.lock().unwrap();
         let at = timestamp();
         state.expire(now, at);
-        if home_retry(name) {
+        if retry_only_delay(name).is_some() {
             // A silent request can be followed by a fast one on this cache.
             // Let the player choose again, without ever skipping a future start.
-            if state.home_retries.contains_key(name) || state.home_retries.len() >= MAX_CACHES {
+            if state.individual_retries.contains_key(name)
+                || state.individual_retries.len() >= MAX_CACHES
+            {
                 return false;
             }
-            state.home_retries.insert(name.into(), now);
+            state.individual_retries.insert(name.into(), now);
             let sample = state.sample(name, now);
             sample.values.retries = sample.values.retries.saturating_add(1);
             state.record(name, Decision::Retry, 0);
@@ -540,11 +560,7 @@ impl Startup<'_> {
                 return;
             };
             self.response_bytes.get_or_insert(0);
-            let silence = if regional(name) {
-                SILENCE
-            } else if home_retry(name) && self.records.unanswered >= HOME_REQUEST {
-                HOME_SILENCE
-            } else {
+            let Some(silence) = request_timeout(name, self.records.unanswered) else {
                 return;
             };
             let deadline = Instant::now() + silence;
@@ -659,7 +675,7 @@ fn fragments(record: &[u8], expected: Option<&str>) -> Option<(Vec<u8>, usize)> 
     // Only the TLS record boundaries change. The handshake transcript (including
     // SNI) stays intact. The second write may start within a record.
     // The additional pools can stall on 32-byte records even with a large
-    // ClientHello. Keep the existing split for regional exceptions.
+    // ClientHello. Keep the existing split for other regional exceptions.
     let (step, cut) = if compact || record.len() < 1350 {
         (8, 290)
     } else {
@@ -888,6 +904,52 @@ mod tests {
         assert!(!records.written(&[3, 1, 44]));
         assert!(!records.written(&[0; 299]));
         assert!(records.written(&[0]));
+    }
+
+    #[test]
+    fn slow_regional_streams_never_block_a_followup_connection() {
+        let name = SLOW_EDGE;
+        assert!(regional(name));
+        assert!(compact_hello(name));
+        let neighbor = "rr2---sn-hxb54vo-3gg6.googlevideo.com";
+        assert_eq!(request_timeout(neighbor, MEDIA_REQUEST), Some(SILENCE));
+        assert!(!compact_hello(neighbor));
+        assert_eq!(request_timeout(name, MEDIA_REQUEST - 1), None);
+        assert_eq!(request_timeout(name, MEDIA_REQUEST), Some(REGIONAL_REPLY));
+        assert_eq!(request_timeout(EDGE, MEDIA_REQUEST), Some(SILENCE));
+        assert_eq!(request_timeout(HOME, MEDIA_REQUEST), Some(HOME_SILENCE));
+        let history = YouTubeRetries::default();
+        let now = Instant::now();
+        for start in [now, now + STARTUP, now + STARTUP * 2] {
+            assert!(history.allow(name, start));
+            assert!(!history.allow(name, start + REGIONAL_REPLY));
+            assert!(!history.skip_at(name, start + REGIONAL_REPLY));
+        }
+        let status = history.snapshot();
+        assert!(status.exclusions.is_empty() && status.recorded.is_empty());
+        assert_eq!(status.stats[name].retries, 3);
+        assert_eq!(status.stats[name].skips, 0);
+    }
+
+    #[test]
+    fn backup_uses_compact_records_for_its_exact_server_name_only() {
+        let name = "rr1---sn-aj5goc-5x.googlevideo.com";
+        assert!(candidate(&Host::Domain(name.into())));
+        assert!(compact_hello(name));
+        assert_eq!(request_timeout(name, MEDIA_REQUEST), None);
+        let wire = padded_hello(name, 14);
+        let (parts, cut) = fragments(&wire, Some(name)).unwrap();
+        assert_eq!(cut, 290);
+        assert_eq!(&parts[28..30], &[0, 8]);
+        for other in [
+            "rr2---sn-aj5goc-5x.googlevideo.com",
+            "rr1---sn-aj5goc-5x.c.youtube.com",
+            "rr1---sn-aj5goc-5x.googlevideo.com.example.org",
+        ] {
+            assert!(!compact_hello(other));
+            assert!(fragments(&wire, Some(other)).is_none());
+            assert!(fragments(&padded_hello(other, 14), None).is_none());
+        }
     }
 
     #[test]
@@ -1185,7 +1247,12 @@ mod tests {
         {
             let name = name.as_str();
             assert!(regional(name));
-            for (size, step, cut) in [(2, 8, 290), (14, 32, 1250)] {
+            let full = if name == SLOW_EDGE {
+                (14, 8, 290)
+            } else {
+                (14, 32, 1250)
+            };
+            for (size, step, cut) in [(2, 8, 290), full] {
                 let wire = padded_hello(name, size);
                 let (parts, first) = fragments(&wire, Some(name)).unwrap();
                 assert_eq!(
@@ -1339,7 +1406,7 @@ mod tests {
     // A small successful exchange may precede the request that actually stalls.
     // Record boundaries and TCP writes need not line up.
     #[tokio::test]
-    async fn home_retry_requires_unanswered_application_records_and_stops_after_data() {
+    async fn retry_only_edges_wait_for_complete_requests_and_stop_after_data() {
         let backup = "rr6---sn-ug5onuxaxjvh-n8v6.googlevideo.com";
         for (name, sizes, reply_bytes, retry) in [
             (HOME, [1921u16, 1674], 0, true),
@@ -1352,6 +1419,10 @@ mod tests {
             (HOME, [1100, 1000], 0, false),
             (HOME, [1921, 1674], 1, false),
             (HOME, [1921, 1674], STREAMING, false),
+            // Same request and no initial reply. A regional edge can still
+            // send data after the home deadline but must not wait forever.
+            (SLOW_EDGE, [1921, 1674], 0, false),
+            (SLOW_EDGE, [1921, 1674], 0, true),
             (backup, [1921, 1674], 0, false),
         ] {
             let retries = YouTubeRetries::default();
@@ -1385,13 +1456,18 @@ mod tests {
                     browser.read_exact(&mut vec![0; reply_bytes]).await.unwrap();
                 }
                 if reply_bytes == STREAMING {
-                    let mut more = vec![0; HOME_REQUEST + 5];
-                    let [hi, lo] = (HOME_REQUEST as u16).to_be_bytes();
+                    let mut more = vec![0; MEDIA_REQUEST + 5];
+                    let [hi, lo] = (MEDIA_REQUEST as u16).to_be_bytes();
                     more[..5].copy_from_slice(&[23, 3, 3, hi, lo]);
                     browser.write_all(&more).await.unwrap();
                     edge.read_exact(&mut vec![0; more.len()]).await.unwrap();
                 }
-                tokio::time::sleep(HOME_SILENCE + Duration::from_millis(150)).await;
+                let delay = if retry && name == SLOW_EDGE {
+                    REGIONAL_REPLY
+                } else {
+                    HOME_SILENCE
+                };
+                tokio::time::sleep(delay + Duration::from_millis(150)).await;
                 if !retry {
                     edge.write_u8(3).await.unwrap();
                     assert_eq!(browser.read_u8().await.unwrap(), 3);
@@ -1399,7 +1475,7 @@ mod tests {
                 drop(edge);
                 drop(browser);
             };
-            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(6), async {
                 tokio::join!(forward, exchange)
             })
             .await
