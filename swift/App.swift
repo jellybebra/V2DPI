@@ -68,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Start the saved proxy session on launch, even before opening the menu.
         let model = ProxyModel()
         self.model = model
+        model.listenForLiveRequests()
         installApplicationMenu()
         updates.start()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)

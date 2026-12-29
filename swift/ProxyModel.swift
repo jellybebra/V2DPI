@@ -143,6 +143,8 @@ actor ProxyService {
     private var settings = ProxySettings()
     private var client: HelperClient?
     private var activeConfiguration: ProfileConfiguration?
+    private(set) var liveTrial: LiveTrial?
+    private var trialTimer: Task<Void, Never>?
     private var priorityIndex: Int?
     private var youtubeStatus: YouTubeStatus?
     private var youtubeExclusions: [String:Int] = [:]
@@ -289,10 +291,11 @@ actor ProxyService {
     }
 
     private func start(allowInstall: Bool, upgradeOutdated: Bool = false, nodeOverride: Data? = nil,
-                       automatic: Bool = false) throws {
+                       automatic: Bool = false, preview: ProfileConfiguration? = nil) throws {
         if running { return }
         try connect(allowInstall: allowInstall, upgradeOutdated: upgradeOutdated)
-        let configuration = selectedConfiguration
+        let configuration = preview ?? selectedConfiguration
+        let selection = configuration?.selection ?? self.selection
         if let config = configuration {
             let policy = try inspectPolicy(selection: config.selection, networkKey: nil)
             if config.needsInitialValidation {
@@ -359,6 +362,7 @@ actor ProxyService {
             guard reply.ok, !reply.running else { throw ProxyError(reply.error ?? "Не удалось остановить прокси") }
         }
         running = false
+        finishTrial()
     }
 
     private var selectedConfiguration: ProfileConfiguration? {
@@ -367,6 +371,87 @@ actor ProxyService {
 
     private var selection: StrategySelection {
         selectedConfiguration?.selection ?? settings.selection ?? StrategySelection()
+    }
+
+    private func liveNetwork() throws -> String {
+        guard running, settings.lastEnabled, !recoveryPending, let client,
+              let reply = try? client.request("network", timeout: 3), reply.ok, reply.running,
+              let key = reply.networkKey else { throw ProxyError("Нет активного подключения V2DPI") }
+        return key
+    }
+
+    func liveExport() throws -> LiveDraft {
+        guard liveTrial == nil, let saved = selectedConfiguration, saved.selection == activeConfiguration?.selection else {
+            throw ProxyError("Для экспорта нужен активный сохранённый профиль")
+        }
+        return try LiveDraft(saved, networkKey: liveNetwork())
+    }
+
+    func beginTrial(_ draft: LiveDraft, seconds: Int) throws {
+        guard (5...300).contains(seconds), liveTrial == nil, let saved = selectedConfiguration,
+              saved.selection == activeConfiguration?.selection, let client else {
+            throw ProxyError("Нужен активный профиль без пробы и срок от 5 до 300 секунд")
+        }
+        let network = try liveNetwork()
+        var candidate = try draft.candidate(for: saved, networkKey: network)
+        candidate.policy = try inspectPolicy(selection: candidate.selection, networkKey: nil)
+        let validation = try client.request("validate", port: settings.port, selection: candidate.selection)
+        guard validation.ok else { throw ProxyError(validation.error ?? "Ошибка проверки правил") }
+        guard try liveNetwork() == network else { throw ProxyError("Сеть изменилась во время проверки") }
+        // Keep settings and the saved policy untouched, including on a failed start.
+        try stop()
+        do {
+            try start(allowInstall: false, automatic: true, preview: candidate)
+            guard try liveNetwork() == network else { throw ProxyError("Сеть изменилась при запуске") }
+        } catch {
+            let failure = error.localizedDescription
+            do {
+                try stop()
+                try start(allowInstall: false, automatic: true)
+            } catch {
+                let message = failure + ". Восстановление: " + error.localizedDescription
+                self.error = message
+                throw ProxyError(message)
+            }
+            throw ProxyError("Проба не запустилась. Восстановлен прежний профиль. " + failure)
+        }
+        error = nil
+        let trial = LiveTrial(deadline: .now.advanced(by: .seconds(seconds)), networkKey: network)
+        liveTrial = trial
+        trialTimer = Task { [weak self] in
+            do { try await Task.sleep(until: trial.deadline, tolerance: .milliseconds(50), clock: .continuous) }
+            catch { return }
+            await self?.expireTrial(trial.id)
+        }
+    }
+
+    private func finishTrial() {
+        trialTimer?.cancel()
+        trialTimer = nil
+        liveTrial = nil
+    }
+
+    private func expireTrial(_ id: UUID) {
+        guard liveTrial?.id == id else { return }
+        do { try rollbackTrial(id) }
+        catch { self.error = error.localizedDescription }
+    }
+
+    func rollbackTrial(_ id: UUID) throws {
+        guard liveTrial?.id == id else { throw ProxyError("Эта проба уже завершена") }
+        try stop()
+        if settings.lastEnabled { try start(allowInstall: false, automatic: true) }
+        error = nil
+    }
+
+    func liveCaches() throws -> LiveCaches {
+        guard running, let client else { throw ProxyError("Нет подключения V2DPI") }
+        let reply = try client.request("status", timeout: 3)
+        guard reply.ok, reply.running, let status = reply.youtubeStatus else {
+            throw ProxyError("Статистика YouTube недоступна для текущего подключения")
+        }
+        return LiveCaches(session: status.session, exclusions: reply.youtubeExclusions ?? [:],
+                          stats: status.stats ?? [:], events: status.events)
     }
 
     func youtube(_ action: YouTubeAction) throws -> ProxyState {
@@ -467,6 +552,7 @@ actor ProxyService {
     }
 
     func setFastRetry(_ enabled: Bool) -> ProxyState {
+        if liveTrial != nil, var saved = selectedConfiguration { saved.fastRetry = enabled; return saveConfiguration(saved) }
         if var config = activeConfiguration { config.fastRetry = enabled; return saveConfiguration(config) }
         guard enabled != (settings.fastRetry ?? false) else { return state() }
         let previous = settings.fastRetry
@@ -834,6 +920,13 @@ actor ProxyService {
                 logger.error("Helper status failed: \(error.localizedDescription, privacy: .public)")
             }
         }
+        if let trial = liveTrial, !recoveryPending {
+            if !running {
+                finishTrial()
+            } else if trial.deadline <= .now || (try? liveNetwork()) != trial.networkKey {
+                expireTrial(trial.id)
+            }
+        }
         guard settings.lastEnabled, recoveryPending || (!running && Date() >= reconnectAfter) else {
             return state()
         }
@@ -1185,6 +1278,73 @@ final class ProxyModel {
     private let service: ProxyService
     private var monitor: Task<Void, Never>?
     private var wakeObserver: AnyCancellable?
+    private var liveServer: LiveProfileServer?
+
+    func listenForLiveRequests() {
+        do {
+            liveServer = try LiveProfileServer(directory: service.settingsURL.deletingLastPathComponent()) { [weak self] request in
+                guard let self else { throw ProxyError("V2DPI завершает работу") }
+                return try await self.liveRequest(request)
+            }
+        } catch {
+            Logger(subsystem: "com.jellybebra.zapret-cudy", category: "live")
+                .error("Live profile commands unavailable: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func liveRequest(_ request: LiveRequest) async throws -> Data {
+        guard !busy else { throw ProxyError("V2DPI занят. Повторите команду") }
+        busy = true
+        defer { busy = false }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        do {
+            switch request.command {
+            case .status: break
+            case .caches:
+                return try encoder.encode(await service.liveCaches())
+            case .export:
+                return try encoder.encode(await service.liveExport())
+            case .trial:
+                guard let draft = request.draft, let seconds = request.seconds else { throw ProxyError("Нужен профиль и срок пробы") }
+                await probes.shutdown()
+                try await service.beginTrial(draft, seconds: seconds)
+            case .rollback:
+                guard let id = request.id else { throw ProxyError("Нужен ID пробы") }
+                try await service.rollbackTrial(id)
+            case .apply:
+                guard !catalogChecking, await service.liveTrial == nil,
+                      state.selectedProfileID?.hasPrefix("recommended:") == true else {
+                    throw ProxyError("Завершите пробу и выберите встроенный профиль")
+                }
+                catalogChecking = true
+                defer { catalogChecking = false }
+                let directory = service.settingsURL.deletingLastPathComponent()
+                let pending = try await Task.detached(priority: .utility) {
+                    try RecommendedCatalog.checkForUpdate(directory: directory)
+                }.value
+                catalog = try await loadCatalog(applyingUpdate: pending)
+                pendingCatalog = false
+                catalogError = nil
+                if selectedRecommendationUpdate != nil {
+                    if state.enabled { await probes.shutdown() }
+                    update(await service.applySelectedRecommendation(from: catalog))
+                    if let error = state.error { throw ProxyError(error) }
+                }
+            }
+        } catch {
+            update(await service.state())
+            throw error
+        }
+        update(await service.state())
+        let trial = await service.liveTrial
+        let active = state.running ? state.activeConfiguration : nil
+        let status = LiveStatus(running: state.running, builtIn: active?.key.hasPrefix("recommended:") == true,
+            youtube: active?.routes?.youtube, catalogRevision: catalog.revision,
+            matchesCatalog: catalog.profiles.contains { $0.matches(active) }, trialId: trial?.id,
+            remainingSeconds: trial.map { max(0, ContinuousClock.now.duration(to: $0.deadline).components.seconds) })
+        return try encoder.encode(status)
+    }
 
     init(service: ProxyService = ProxyService()) {
         self.service = service
@@ -1254,6 +1414,7 @@ final class ProxyModel {
 
     func shutdown(completion: @escaping @MainActor () -> Void) {
         busy = true
+        liveServer = nil
         wakeObserver?.cancel()
         monitor?.cancel()
         Task { await probes.shutdown(); await service.shutdown(); completion() }

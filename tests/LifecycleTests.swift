@@ -682,6 +682,128 @@ struct LifecycleTests {
         print("PASS: network profile IPC and rollback after failed activation")
     }
 
+    static func checkLiveSocket() async throws {
+        let files = FileManager.default
+        let home = URL(fileURLWithPath: "/tmp/v2-\(UUID().uuidString.prefix(16))")
+        try files.createDirectory(at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: home) }
+        let directory = home.appendingPathComponent("Library/Application Support/com.jellybebra.zapret-cudy")
+        let socket = directory.appendingPathComponent("live.sock")
+        try files.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try Data("keep".utf8).write(to: socket)
+        do {
+            _ = try LiveProfileServer(directory: directory) { _ in Data() }
+            fatalError("Replaced a regular file")
+        } catch {}
+        let original = try Data(contentsOf: socket)
+        precondition(original == Data("keep".utf8))
+        try files.removeItem(at: socket)
+        let server = try LiveProfileServer(directory: directory) { request in
+            guard request.command == .status else { throw ProxyError("test rejection") }
+            return Data(#"{"running":true}"#.utf8)
+        }
+        defer { withExtendedLifetime(server) {} }
+        let attrs = try files.attributesOfItem(atPath: socket.path)
+        precondition((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        let tool = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("v2dpi-agent")
+        try await Task.detached {
+            for command in ["status", "caches"] {
+                let client = Process(), pipe = Pipe()
+                client.executableURL = tool
+                client.environment = ["HOME": home.path]
+                client.arguments = ["live", command]
+                client.standardOutput = pipe
+                try client.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                client.waitUntilExit()
+                let value = try JSONSerialization.jsonObject(with: data) as! [String:Any]
+                if command == "status" {
+                    precondition(client.terminationStatus == 0 && value["running"] as? Bool == true)
+                } else {
+                    precondition(client.terminationStatus == 1 && value["error"] as? String == "test rejection")
+                }
+            }
+        }.value
+        print("PASS: live socket permissions and CLI success and failure replies")
+    }
+
+    static func checkLiveProfile() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var selection = StrategySelection()
+        selection.custom = CustomPolicyConfiguration(routing: .object(["rules": .array([]), "final": .string("direct")]),
+            dns: .object(["servers": .array([]), "rules": .array([])]), dpiArguments: [], lists: ["test.txt": "example.com"])
+        let selected = ProfileConfiguration(key: "recommended:configured", name: "Original", fastRetry: false,
+            selection: selection, policy: PolicySnapshot(strategy: "general-exp", entries: []))
+        let port = freePort()
+        var settings = ProxySettings(port: port, selectedProfileID: selected.key, configurations: [selected], lastEnabled: true)
+        settings.wireguard = "private-fixture"
+        let initial = try JSONEncoder().encode(settings)
+        try initial.write(to: url)
+        var running = false, reject = "", key = "network-A"
+        let fake = try FakeHelper { command, request, fd in
+            let failure = command == reject
+            if failure { reject = "" }
+            if command == "start" { running = !failure }
+            if command == "stop" { running = false }
+            FakeHelper.send(fd, running: running, ok: !failure, port: Int(port),
+                policy: command == "policy" ? ["strategy": "general-exp", "entries": []] : nil,
+                networkKey: command == "network" ? key : nil)
+            return true
+        }
+        let service = ProxyService(settingsURL: url, checkTunnel: {},
+            clientFactory: { try HelperClient(path: fake.path, expectedUID: getuid()) })
+        let first = await service.resume()
+        precondition(first.running)
+        var draft = try await service.liveExport()
+        let text = String(decoding: try JSONEncoder().encode(draft), as: UTF8.self)
+        precondition(!text.contains("private-fixture") && !text.contains(key))
+        draft.document.lists["test.txt"] = "trial.example.com"
+        for issue in ["validate", "stale", "timeout", "exit", "start"] {
+            reject = issue
+            var sample = draft
+            if issue == "stale" { key = "network-B" }
+            if issue == "exit" { sample.document.routing = .object(["rules": .array([]), "final": .string("vless")]) }
+            let stops = fake.commands.filter { $0 == "stop" }.count
+            do { try await service.beginTrial(sample, seconds: issue == "timeout" ? 301 : 15); fatalError("Trial should fail") }
+            catch {}
+            key = "network-A"
+            let state = await service.state()
+            precondition(state.running && state.activeConfiguration?.selection == selection)
+            if issue != "start" { precondition(stops == fake.commands.filter { $0 == "stop" }.count) }
+        }
+        reject = ""
+        try await service.beginTrial(draft, seconds: 10)
+        let firstTrial = await service.liveTrial!
+        let preview = await service.state()
+        precondition(preview.running && preview.activeConfiguration?.selection.custom?.lists == draft.document.lists)
+        precondition(preview.configurations.first?.selection == selection)
+        do { try await service.beginTrial(draft, seconds: 10); fatalError("Concurrent trial") } catch {}
+        do { try await service.rollbackTrial(UUID()); fatalError("Stale rollback") } catch {}
+        try await service.rollbackTrial(firstTrial.id)
+        try await service.beginTrial(draft, seconds: 10)
+        key = "network-B"
+        let restored = await service.refresh()
+        precondition(restored.running && restored.activeConfiguration?.selection == selection)
+        key = "network-A"
+        try await service.beginTrial(draft, seconds: 5)
+        let timeout = ContinuousClock.now.advanced(by: .seconds(8))
+        while await service.liveTrial != nil && ContinuousClock.now < timeout {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let expired = await service.state()
+        precondition(expired.running && expired.activeConfiguration?.selection == selection, expired.error ?? "Trial did not expire")
+        let onDisk = try Data(contentsOf: url)
+        precondition(onDisk == initial, "Trial changed settings")
+        try await service.beginTrial(draft, seconds: 5)
+        let stopped = await service.setEnabled(false)
+        let cleared = await service.liveTrial
+        precondition(!stopped.running && cleared == nil)
+        await service.shutdown()
+        fake.finish()
+        print("PASS: live validation, rollback on failure, network change, manual rollback, timeout and disable")
+    }
+
     static func checkCompleteConfigurationSwitching() async throws {
         let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -1406,6 +1528,8 @@ struct LifecycleTests {
         try await checkSleepRecovery()
         try checkEditableConfiguration()
         try checkLegacyCaptureSnapshot()
+        try await checkLiveSocket()
+        try await checkLiveProfile()
         try await checkCompleteConfigurationSwitching()
         // Policy lists exceed ordinary status replies. Reading them must retain
         // the selected profile, preserve Unicode, and leave the session usable.
@@ -1536,6 +1660,10 @@ struct LifecycleTests {
                 precondition(listed.youtubeStatus?.events.first?.kind == "skip")
                 precondition(listed.youtubeStatus?.stats?[edge]?.millis == 321)
                 precondition(listed.youtubeStatus?.recorded[edge] == 1234567890999)
+                let live = try await service.liveCaches()
+                let report = String(decoding: try JSONEncoder().encode(live), as: UTF8.self)
+                precondition(live.exclusions[edge] == 2 && live.stats[edge]?.millis == 321)
+                precondition(!report.contains("0123456789abcdef01234567") && !report.contains("network"))
                 let cleared = try await service.youtube(.clearHistory)
                 precondition(cleared.youtubeStatus?.events.isEmpty == true && cleared.youtubeExclusions == [edge:2])
                 precondition(cleared.youtubeStatus?.stats?[edge]?.millis == 321)

@@ -26,7 +26,7 @@ if (readFileSync(helper + '.revision', 'utf8') !== helperRevision) {
 const compiled = join(root, '.build/swift', target);
 mkdirSync(compiled, { recursive: true });
 const sdk = output('xcrun', ['--show-sdk-path']);
-const sources = ['App.swift','ManagementDesktop.swift','Appearance.swift','Finder.swift','ConnectionReport.swift','AppUpdates.swift','Authorization.swift','HelperClient.swift','ProxyModel.swift','NetworkPolicy.swift','ProfileConfiguration.swift','VLESSProfile.swift','ProxyServer.swift','ServerLibrary.swift','ServerProbes.swift','ProcessShutdown.swift'].map(name => join(root, 'swift', name));
+const sources = ['App.swift','ManagementDesktop.swift','Appearance.swift','Finder.swift','ConnectionReport.swift','AppUpdates.swift','Authorization.swift','HelperClient.swift','ProxyModel.swift','LiveProfile.swift','NetworkPolicy.swift','ProfileConfiguration.swift','VLESSProfile.swift','ProxyServer.swift','ServerLibrary.swift','ServerProbes.swift','ProcessShutdown.swift'].map(name => join(root, 'swift', name));
 run('npm', ['--prefix', 'desktop', 'run', 'build']);
 const desktopBinaries = [];
 const binaries = [];

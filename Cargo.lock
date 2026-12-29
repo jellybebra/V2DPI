@@ -4053,6 +4053,7 @@ dependencies = [
  "h3",
  "h3-quinn",
  "http",
+ "libc",
  "quinn",
  "rustls",
  "serde",

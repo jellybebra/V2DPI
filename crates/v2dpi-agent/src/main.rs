@@ -1,4 +1,6 @@
 mod http3;
+#[cfg(target_os = "macos")]
+mod live;
 mod proton;
 mod zapret;
 use anyhow::{ensure, Context, Result};
@@ -450,6 +452,10 @@ fn run() -> Result<(Value, bool)> {
     }
     if command == "zapret-test" {
         return zapret::run(&args[1..]);
+    }
+    #[cfg(target_os = "macos")]
+    if command == "live" {
+        return live::run(&args[1..]);
     }
     if command == "__proton" {
         return proton::run();
