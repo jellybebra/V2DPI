@@ -225,6 +225,7 @@ static LISTS: LazyLock<Value> = LazyLock::new(|| {
         "list-general-user.txt",
         "list-general.txt",
         "list-google.txt",
+        "youtube-multidisorder.txt",
         "youtube-regional-cache.txt"
     );
     lists
@@ -578,6 +579,45 @@ mod tests {
                 Blocked | ExceptRu | All => assert!(position(exact).is_none(), "{id}"),
             }
         }
+    }
+
+    #[test]
+    fn youtube_gv8s_uses_its_own_https_strategy_before_the_general_cache_rule() {
+        let file = "youtube-multidisorder.txt";
+        let selector = format!("--hostlist=[списки]/{file}");
+        let mut matched = 0;
+        for (id, doc) in documents() {
+            let args = doc["dpiArguments"].as_array().unwrap();
+            if !doc["name"].as_str().unwrap().contains("zapret") {
+                assert!(doc["lists"].get(file).is_none());
+                assert!(!args.iter().any(|a| a == &selector));
+                continue;
+            }
+            matched += 1;
+            let sections: Vec<_> = args.split(|arg| arg == "--new").collect();
+            let pos = |flag: &str| {
+                sections
+                    .iter()
+                    .position(|section| section.iter().any(|arg| arg == flag))
+                    .unwrap()
+            };
+            let i = pos(&selector);
+            assert!(i < pos("--hostlist-domains=googlevideo.com"), "{id}");
+            assert_eq!(
+                sections[i],
+                [
+                    "--filter-tcp=443",
+                    selector.as_str(),
+                    "--dpi-desync=multidisorder",
+                    "--dpi-desync-split-pos=1,midsld",
+                ]
+            );
+            let names = doc["lists"][file].as_str().unwrap();
+            assert!(names
+                .lines()
+                .eq((1..=99).map(|n| format!("^rr{n}---sn-hxb54vo-gv8s.googlevideo.com"))));
+        }
+        assert_eq!(matched, 5);
     }
 
     #[test]
