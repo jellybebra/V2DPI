@@ -86,7 +86,7 @@
 }
 
 .management { @apply h-dvh min-w-[calc(40.5rem+1px)]; }
-.left-panel { @apply grid h-full min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] gap-0; }
+.left-panel { @apply grid h-full min-h-0 min-w-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] gap-0; }
 .tabs-bar { @apply border-b px-5 py-3; }
 .page-heading, .section-heading { @apply flex items-center gap-2; }
 .page-heading, .section-heading { @apply justify-between; }
@@ -116,7 +116,7 @@ body:has([role=dialog]) .page > .error { display: none; }
 .left-panel { @apply bg-muted/35; container-type: inline-size; }
 .tabs-bar { @apply flex items-center justify-between gap-2 bg-background px-6 py-2; }
 .tabs-bar [role=tablist] { @apply gap-2; }
-.tabs-bar [role=tab] { @apply gap-2 px-3; }
+.tabs-bar [role=tab] { @apply gap-2 px-3 transition-colors; }
 .tabs-bar [role=tab]:focus-visible { outline: none; box-shadow: none; border-color: transparent; }
 .tabs-bar [role=tab]:focus-visible::after { height: 4px; opacity: 1; background: currentColor; }
 .app-update-button { @apply relative cursor-pointer; }
@@ -127,10 +127,14 @@ body:has([role=dialog]) .page > .error { display: none; }
 }
 .app-update-progress { @apply flex h-8 shrink-0 items-center gap-1.5 px-1 text-xs font-medium whitespace-nowrap tabular-nums; }
 .app-update-progress svg { @apply size-4; color: var(--update-accent); }
-@container (max-width: 29rem) {
+@container (max-width: 33rem) {
   .tabs-bar { @apply gap-1 px-3; }
   .tabs-bar [role=tablist] { @apply gap-1; }
   .tabs-bar [role=tab] { @apply gap-1.5 px-2; }
+}
+@container (max-width: 29rem) {
+  .tabs-bar { @apply px-2; }
+  .tabs-bar [role=tab] { @apply gap-1 px-1; }
 }
 @media (forced-colors: active) {
   .tabs-bar [role=tab]:focus-visible::after { background: Highlight; forced-color-adjust: none; }
