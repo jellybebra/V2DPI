@@ -632,7 +632,6 @@ impl AsyncWrite for Startup<'_> {
     }
 }
 
-// Cudy uses the same TCP exceptions and allowed groups in its SNI rules.
 // A SOCKS destination alone isn't sufficient: multiple names can share an IP.
 fn fragments(record: &[u8], expected: Option<&str>) -> Option<(Vec<u8>, usize)> {
     let payload = record.get(5..)?;
@@ -651,13 +650,9 @@ fn fragments(record: &[u8], expected: Option<&str>) -> Option<(Vec<u8>, usize)> 
     let hello = hello.client_hello();
     let sni = hello.server_name()?;
     let compact = compact_hello(sni) || multi_address(sni);
-    if expected.is_some_and(|name| name != sni)
-        || !(compact
-            || v2dpi_profile::bundled::dns_rules()["youtubeRegionalTcp"]["domain"]
-                .as_array()?
-                .iter()
-                .any(|name| name == sni))
-    {
+    // The catalog sends all four regional groups to TCP. The legacy list of
+    // individual names is still used by clients without group support.
+    if expected.is_some_and(|name| name != sni) || !(compact || regional(sni)) {
         return None;
     }
 
@@ -1171,23 +1166,32 @@ mod tests {
         }
         assert!(fragments(&wire, Some("rr1---sn-gvnuxaxjvh-3gg6.googlevideo.com")).is_none());
         for name in [
-            "rr3---sn-gvnuxaxjvh-3gg6.googlevideo.com",
-            "rr4---sn-gvnuxaxjvh-3ggz.googlevideo.com",
-            "rr6---sn-gvnuxaxjvh-3ggz.googlevideo.com",
-            "rr2---sn-gvnuxaxjvh-3ggl.googlevideo.com",
+            "rr3---sn-gvnuxaxjvh-3gg7.googlevideo.com",
+            "rr123---sn-gvnuxaxjvh-3ggz.googlevideo.com",
+            "r6---sn-gvnuxaxjvh-3ggz.googlevideo.com",
+            "rr2---sn-gvnuxaxjvh-3ggl.c.youtube.com",
             "rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com.example.org",
         ] {
             assert!(fragments(&padded_hello(name, 2), None).is_none());
         }
-        for name in v2dpi_profile::bundled::dns_rules()["youtubeRegionalTcp"]["domain"]
-            .as_array()
-            .unwrap()
+        for name in [
+            "gvnuxaxjvh-3gg6",
+            "gvnuxaxjvh-3ggl",
+            "gvnuxaxjvh-3ggz",
+            "hxb54vo-3gg6",
+        ]
+        .into_iter()
+        .flat_map(|group| (1..=99).map(move |n| format!("rr{n}---sn-{group}.googlevideo.com")))
         {
-            let name = name.as_str().unwrap();
+            let name = name.as_str();
             assert!(regional(name));
             for (size, step, cut) in [(2, 8, 290), (14, 32, 1250)] {
                 let wire = padded_hello(name, size);
                 let (parts, first) = fragments(&wire, Some(name)).unwrap();
+                assert_eq!(
+                    fragments(&wire, None).as_ref().map(|(_, cut)| *cut),
+                    Some(cut)
+                );
                 assert_eq!(first, cut);
                 let mut payload = Vec::new();
                 let mut rest = parts.as_slice();
@@ -1415,13 +1419,18 @@ mod tests {
     #[tokio::test]
     async fn startup_only_resets_the_first_silent_edge_request() {
         let retries = YouTubeRetries::default();
-        for (name, streaming, expect_reset) in [
-            (EDGE, false, true),
-            (EDGE, false, false),
-            (HOME, false, false),
-            (WORK_EDGE, true, false),
-            ("rr4---sn-gvnuxaxjvh-3ggz.googlevideo.com", true, false),
-            ("rr4---sn-f5fz7n7s.googlevideo.com", false, false),
+        for (name, reframe, streaming, expect_reset) in [
+            (EDGE, true, false, true),
+            (EDGE, true, false, false),
+            (HOME, true, false, false),
+            (WORK_EDGE, true, true, false),
+            (
+                "rr4---sn-gvnuxaxjvh-3ggz.googlevideo.com",
+                true,
+                true,
+                false,
+            ),
+            ("rr4---sn-f5fz7n7s.googlevideo.com", false, false, false),
         ] {
             if streaming {
                 assert!(retries.allow(name, Instant::now() - STARTUP));
@@ -1435,7 +1444,7 @@ mod tests {
                 for part in wire.chunks(7) {
                     browser.write_all(part).await.unwrap();
                 }
-                let expected = if matches!(name, EDGE | HOME | WORK_EDGE) {
+                let expected = if reframe {
                     fragments(&wire, None).unwrap().0
                 } else {
                     wire
