@@ -189,7 +189,7 @@ mod tests {
     fn base_without_direct_cache_rules() -> Value {
         let mut base = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
         let hosts = base["dns"]["rules"][0]["domain"].clone();
-        let tcp = base["dns"]["rules"][1]["domain"].clone();
+        let tcp = base["dns"]["rules"][2]["domain"].clone();
         assert!(cache_hosts(&hosts, ".googlevideo.com"));
         assert!(cache_hosts(&tcp, ".googlevideo.com"));
         assert!(tcp
@@ -207,6 +207,10 @@ mod tests {
                     .replace(".googlevideo.com", ".c.youtube.com")
             })
             .collect();
+        assert_eq!(
+            base["dns"]["rules"].as_array_mut().unwrap().remove(1),
+            json!({"domain": probes, "action": "predefined", "rcode": "NXDOMAIN"})
+        );
         for (section, expected) in [
             (
                 "routing",
@@ -399,7 +403,7 @@ mod tests {
         let mut base = base_without_direct_cache_rules();
         let blocked = builtin(Path::new("blocked.json")).unwrap();
         // The VLESS-only profile keeps its TCP fallback for YouTube and uses
-        // the general YouTube route for cache probes instead of a DPI relay.
+        // the general YouTube route for cache probes.
         let rules = base["routing"]["rules"].as_array_mut().unwrap();
         // Steam's explicit direct route is shared by the zapret family.
         let steam = rules
@@ -444,16 +448,9 @@ mod tests {
                 .unwrap()
                 .push(json!("account.protonvpn.com"));
         }
-        let relay = rules
-            .iter()
-            .position(|r| {
-                cache_hosts(&r["domain"], ".c.youtube.com") && *r == json!({
-                    "domain": r["domain"], "port": 443,
-                    "override_address": "rr3---sn-q4fl6nd7.googlevideo.com", "outbound": "dpi"
-                })
-            })
-            .expect("YouTube cache probe route");
-        rules.remove(relay);
+        assert!(!rules.iter().any(|rule| rule["override_address"]
+            .as_str()
+            .is_some_and(|host| host.ends_with(".googlevideo.com"))));
         rules.retain(|rule| rule["domain"] != "video.twimg.com");
         for rule in rules {
             if *rule
