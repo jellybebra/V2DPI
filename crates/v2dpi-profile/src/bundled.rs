@@ -564,7 +564,10 @@ mod tests {
             }
             let blocked = rules[probes]["domain"].as_array().unwrap();
             let media = rules[probes + 1]["domain"].as_array().unwrap();
-            assert_eq!(media.len(), 26);
+            let unique: std::collections::BTreeSet<_> =
+                media.iter().map(|name| name.as_str().unwrap()).collect();
+            assert_eq!(media.len(), 37);
+            assert_eq!(unique.len(), media.len(), "{id}: duplicate YouTube cache");
             assert_eq!(media, DNS["youtubeCaches"]["domain"].as_array().unwrap());
             assert_eq!(blocked.len(), media.len());
             for name in media {
@@ -581,9 +584,15 @@ mod tests {
                 "rr4---sn-5go7yner",
                 "rr4---sn-aj5goc-5j",
                 "rr3---sn-aj5go5-5p",
+                "r1---sn-5goeen7y",
+                "rr1---sn-5goeen7y",
+                "r2---sn-aj5goc-5j",
+                "r3---sn-5go7yner",
+                "rr5---sn-aj5go5-5p",
             ] {
                 assert!(media.contains(&json!(format!("{prefix}.googlevideo.com"))));
             }
+            assert!(!unique.contains("rr5---sn-5goeen7y.googlevideo.com"));
             assert!(!rules.iter().any(|rule| rule["override_address"]
                 .as_str()
                 .is_some_and(|host| host.ends_with(".googlevideo.com"))));
