@@ -7,19 +7,23 @@ const summarize = rules => youtubeRules(JSON.stringify({routing:{rules}, youtube
 
 test("Blocked YouTube probes must not also appear as reachable via the relay", () => {
   const probes = dns.youtubeCaches.domain.map(host => host.replace(".googlevideo.com", ".c.youtube.com"))
+  const backup = dns.youtubeBackupTcp.domain
+  const blocked = dns.youtubeCaches.domain.filter(host => !backup.includes(host))
   const {groups,retry} = summarize([
     {domain:probes,action:"reject",port:443},
-    {domain:dns.youtubeCaches.domain,action:"reject",port:443},
-    {domain:dns.youtubeRegionalTcp.domain,network:"tcp",port:443,outbound:"dpi"},
+    {domain:blocked,action:"reject",port:443},
+    {domain:[...dns.youtubeRegionalTcp.domain,...backup],network:"tcp",port:443,outbound:"dpi"},
+    {domain:backup,network:"udp",action:"reject",port:443},
     {domain_regex:["^rr[^.]*---sn-(" + dns.youtubeGroups.groups.join("|") + ")\\.googlevideo\\.com$"],action:"reject",port:443},
   ])
   assert.equal(retry,true)
   const counts = groups.map(([,names]) => names.length)
-  assert.deepEqual(counts,[probes.length,dns.youtubeCaches.domain.length,5,1])
+  assert.deepEqual(counts,[37,36,6,1])
   assert.ok(groups[2][1].includes("rr5---sn-gvnuxaxjvh-3ggz.googlevideo.com"))
   assert.ok(!groups[2][1].includes("rr4---sn-gvnuxaxjvh-3ggz.googlevideo.com"))
   assert.ok(groups[0][1].includes("rr4---sn-aj5go5-53.c.youtube.com"))
-  assert.ok(groups[1][1].includes("rr4---sn-aj5go5-53.googlevideo.com"))
+  assert.ok(!groups[1][1].includes("rr4---sn-aj5go5-53.googlevideo.com"))
+  assert.ok(groups[2][1].includes("rr4---sn-aj5go5-53.googlevideo.com"))
   assert.ok(groups[0][1].includes("rr4---sn-aj5goc-5j.c.youtube.com"))
   assert.ok(groups[1][1].includes("rr3---sn-5go7yner.googlevideo.com"))
 })
