@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { revision } from '../scripts/common.mjs';
-import { verifyPackages } from '../scripts/local-packages.mjs';
+import { verifyPackages, windowsArtifact } from '../scripts/local-packages.mjs';
 
 const hash = 'a'.repeat(64);
 function fixture(t, names, platform) {
@@ -35,4 +35,19 @@ test('macOS requires the exact DMG, both updates and pinned source', t => {
   assert.equal(check().length, 4);
   file('V2DPI_1.2.2_aarch64.dmg');
   assert.throws(check, /Unexpected/);
+});
+
+test('Hosted Windows builds are bound to the workflow, main commit, version and artifact digest', () => {
+  const repo = 'example/app';
+  const build = { path: '.github/workflows/windows-packages.yml', event: 'workflow_dispatch',
+    head_branch: 'main', head_sha: 'abc', head_repository: { full_name: repo }, status: 'completed', conclusion: 'success' };
+  const asset = { name: 'windows-1.2.3', digest: 'sha256:' + hash };
+  const check = (overrides = {}, artifacts = [asset]) => windowsArtifact(repo, 'abc', '1.2.3', '42',
+    path => path.endsWith('/42') ? { ...build, ...overrides } : { artifacts });
+  assert.equal(check(), asset);
+  for (const change of [{ path: 'other' }, { event: 'pull_request' }, { head_branch: 'other' },
+    { head_sha: 'def' }, { head_repository: null }, { status: 'in_progress' }, { conclusion: 'failure' }])
+    assert.throws(() => check(change), /Unverified/);
+  for (const invalid of [[asset, asset], [{ ...asset, expired: true }], [{ ...asset, name: 'windows-1.2.2' }],
+    [{ ...asset, digest: null }]]) assert.throws(() => check({}, invalid), /Missing/);
 });

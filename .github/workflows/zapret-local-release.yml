@@ -16,6 +16,11 @@ on:
         type: string
         required: true
 
+      windows_run:
+        type: string
+      windows_digest:
+        type: string
+
 permissions:
   contents: read
 
@@ -33,14 +38,23 @@ jobs:
   prepare:
     if: github.ref == 'refs/heads/main' && inputs.commit == github.sha
     runs-on: ubuntu-latest
+    outputs:
+      archive: ${{ steps.verify.outputs.archive }}
+      previous: ${{ steps.verify.outputs.previous }}
+      baseline: ${{ steps.verify.outputs.baseline }}
+      installer: ${{ steps.verify.outputs.installer }}
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Verify the local package archive and source commit
+        id: verify
         env:
+          WINDOWS_RUN: ${{ inputs.windows_run }}
+          WINDOWS_DIGEST: ${{ inputs.windows_digest }}
           GH_TOKEN: ${{ github.token }}
         run: |
           node scripts/receive-packages.mjs
@@ -48,6 +62,7 @@ jobs:
         with:
           name: windows-test
           path: packages/windows/
+          compression-level: 0
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@v4
@@ -108,8 +123,54 @@ jobs:
           name: v2dpi-windows-management
           path: dist/windows/screenshots/*.png
           if-no-files-found: ignore
+
+  delta:
+    needs: prepare
+    if: inputs.windows_run != ''
+    runs-on: windows-2022
+    timeout-minutes: 20
+    outputs:
+      digest: ${{ steps.patch.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-test
+          path: packages
+      - name: Build and verify the compact MSI update
+        id: patch
+        env:
+          PREVIOUS: ${{ needs.prepare.outputs.previous }}
+          BASELINE: ${{ needs.prepare.outputs.baseline }}
+          INSTALLER: ${{ needs.prepare.outputs.installer }}
+        run: |
+          $msi = 'V2DPI-windows-x64.msi'
+          curl.exe -fsSL --retry 2 --max-time 300 -o previous.msi "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:PREVIOUS/$msi"
+          if ($LASTEXITCODE -or (Get-FileHash previous.msi).Hash -ne $env:BASELINE -or
+              (Get-FileHash "packages/$msi").Hash -ne $env:INSTALLER) { throw 'MSI digest mismatch' }
+          python windows/build-msi-delta.py previous.msi "packages/$msi" .
+          if ($LASTEXITCODE) { throw 'MSI delta verification failed' }
+          $file = "V2DPI-windows-from-$env:BASELINE.delta"
+          if (Test-Path $file) { "digest=$((Get-FileHash $file).Hash)" >> $env:GITHUB_OUTPUT }
+      - uses: actions/upload-artifact@v4
+        if: steps.patch.outputs.digest != ''
+        with:
+          name: verified-delta
+          path: V2DPI-windows-from-*.delta
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
   release:
-    needs: windows
+    needs: [prepare, windows, delta]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.windows.result == 'success' &&
+      (needs.delta.result == 'success' || (inputs.windows_run == '' && needs.delta.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -124,12 +185,28 @@ jobs:
         with:
           name: verified-archive
       - name: Collect verified packages
+        env:
+          ARCHIVE: ${{ needs.prepare.outputs.archive }}
         run: |
-          echo "$PACKAGE_SHA256  packages.tar" | sha256sum --check
+          echo "$ARCHIVE  packages.tar" | sha256sum --check
           mkdir packages publish
           tar -xf packages.tar -C packages
           rm packages/windows/installed-files.json
           cp packages/{windows,macos}/* publish/
+      - uses: actions/download-artifact@v4
+        if: needs.delta.outputs.digest != ''
+        with:
+          name: verified-delta
+          path: compact
+      - name: Check compact update digest
+        if: needs.delta.outputs.digest != ''
+        env:
+          BASELINE: ${{ needs.prepare.outputs.baseline }}
+          DIGEST: ${{ needs.delta.outputs.digest }}
+        run: |
+          file="compact/V2DPI-windows-from-$BASELINE.delta"
+          echo "$DIGEST  $file" | sha256sum --check
+          cp "$file" publish/
       - name: Sign updater manifest
         env:
           V2DPI_UPDATE_SIGNING_KEY: ${{ secrets.V2DPI_UPDATE_SIGNING_KEY }}

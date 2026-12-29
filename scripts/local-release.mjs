@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { sha256, verifyPackages } from './local-packages.mjs';
+import { sha256, verifyPackages, windowsArtifact } from './local-packages.mjs';
 import { join } from 'node:path';
 import { root, run, output, revision } from './common.mjs';
 
@@ -15,8 +15,10 @@ const versionParts = /^v(\d+)\.(\d+)\.(\d+)$/.exec(previous.tagName);
 if (!versionParts || !/^sha256:[a-f0-9]{64}$/.test(msi?.digest) ||
     !/^[\w.-]+\/[\w.-]+$/.test(repo) || !/^[\w][\w.-]*$/.test(host)) throw Error('Invalid release inputs');
 const version = versionParts[1] + '.' + versionParts[2] + '.' + (Number(versionParts[3]) + 1);
-const [mode = 'build'] = process.argv.slice(2);
-if (!['build', 'windows', 'macos', 'publish'].includes(mode) || process.argv.length > 3) throw Error('Expected build, windows, macos or publish');
+const [mode = 'build', windowsRun] = process.argv.slice(2);
+if (!['build', 'windows', 'macos', 'hosted', 'publish'].includes(mode) ||
+    process.argv.length > (mode === 'publish' ? 4 : 3) || windowsRun === '')
+  throw Error('Expected build, windows, macos, hosted or publish [windows-run-id]');
 const destination = join(root, '.build', 'local-release', version, commit);
 const env = { ...process.env, V2DPI_VERSION: version, V2DPI_RELEASE_REPOSITORY: repo };
 delete env.V2DPI_UPDATE_SIGNING_KEY;
@@ -82,15 +84,22 @@ async function build(platform) {
   writeFileSync(receipt, inventory(platform));
 }
 
-function publish() {
+function requireMain() {
   const head = output('gh', ['api', 'repos/' + repo + '/commits/main', '--jq', '.sha']);
-  if (head !== commit) throw Error('Publish only the current main commit');
-  for (const platform of ['macos', 'windows']) {
+  if (head !== commit) throw Error('Use the current main commit');
+}
+
+function publish() {
+  requireMain();
+  const platforms = windowsRun ? ['macos'] : ['macos', 'windows'];
+  const artifact = windowsRun && windowsArtifact(repo, commit, version, windowsRun,
+    path => JSON.parse(output('gh', ['api', path])));
+  for (const platform of platforms) {
     if (inventory(platform) !== readFileSync(join(destination, platform + '.json'), 'utf8'))
       throw Error('Rebuild changed ' + platform + ' packages');
   }
   const archive = join(destination, 'packages.tar');
-  run('tar', ['-cf', archive, '-C', destination, 'windows', 'macos'], { env: { ...env, COPYFILE_DISABLE: '1' } });
+  run('tar', ['-cf', archive, '-C', destination, ...platforms], { env: { ...env, COPYFILE_DISABLE: '1' } });
   const digest = sha256(archive);
   const tag = 'staging-' + version + '-' + randomBytes(6).toString('hex');
   const draft = output('gh', ['api', 'repos/' + repo + '/releases', '-f', 'tag_name=' + tag, '-f',
@@ -98,7 +107,8 @@ function publish() {
   console.log('Staging draft', draft, tag);
   run('gh', ['release', 'upload', tag, archive, '--repo', repo]);
   run('gh', ['workflow', 'run', 'zapret-local-release.yml', '--repo', repo, '--ref', 'main',
-    '-f', 'version=' + version, '-f', 'commit=' + commit, '-f', 'draft=' + draft, '-f', 'digest=' + digest]);
+    '-f', 'version=' + version, '-f', 'commit=' + commit, '-f', 'draft=' + draft, '-f', 'digest=' + digest,
+    ...(artifact ? ['-f', 'windows_run=' + windowsRun, '-f', 'windows_digest=' + artifact.digest] : [])]);
 }
 
 clean();
@@ -107,7 +117,12 @@ if (mode === 'publish') {
 } else {
   mkdirSync(destination, { recursive: true });
   console.log('Building', repo, version, commit, 'in', destination);
-  const results = await Promise.allSettled((mode === 'build' ? ['macos', 'windows'] : [mode]).map(build));
+  if (mode === 'hosted') {
+    requireMain();
+    run('gh', ['workflow', 'run', 'windows-packages.yml', '--repo', repo, '--ref', 'main',
+      '-f', 'version=' + version, '-f', 'commit=' + commit]);
+  }
+  const results = await Promise.allSettled((mode === 'build' ? ['macos', 'windows'] : [mode === 'hosted' ? 'macos' : mode]).map(build));
   for (const result of results) if (result.status === 'rejected') throw result.reason;
   console.log('Built locally:', destination);
 }

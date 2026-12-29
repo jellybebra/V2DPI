@@ -1,0 +1,63 @@
+name: V2DPI Windows packages
+run-name: Windows ${{ inputs.version }} at ${{ github.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        type: string
+        required: true
+      commit:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/main' && inputs.commit == github.sha
+    uses: ./.github/workflows/windows.yml
+
+  package:
+    if: github.ref == 'refs/heads/main' && inputs.commit == github.sha
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      V2DPI_VERSION: ${{ inputs.version }}
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: dns/go.mod
+          cache-dependency-path: dns/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: rustup update stable --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+      - name: Build Windows packages
+        run: |
+          if ($env:V2DPI_VERSION -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version' }
+          ./scripts/build-windows-release.ps1 -Version $env:V2DPI_VERSION -Repository $env:GITHUB_REPOSITORY -Hosted
+          if (git status --porcelain) { throw 'Source changes during build' }
+          New-Item -ItemType Directory -Path output | Out-Null
+          Copy-Item 'dist/windows/V2DPI-windows-*' -Destination output
+          Copy-Item '.build/windows/installed-files.json' -Destination output
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ inputs.version }}
+          path: output/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

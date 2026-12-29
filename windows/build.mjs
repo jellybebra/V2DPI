@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -47,6 +48,7 @@ const runtimeSource = 'cygwin-3.6.12-1-src.tar.xz';
 const runtimeArchive = download(runtimeSource, 'https://mirrors.dotsrc.org/cygwin/src/release/cygwin/' + runtimeSource,
   '9d70312a931f06d1158e7e913a23fb4aec4bb5fce6c5b55caf274a6d63905248625beaf1391f2d4518fbf5099523fdab2aa26834651856f4693fbf8862027889', 'sha512');
 const stage = mkdtempSync(join(build, 'package-'));
+let priorityTest;
 try {
   for (const archive of [singArchive, flowsealArchive]) {
     execFileSync('tar.exe', ['-xf', archive, '-C', stage], { stdio: 'inherit' });
@@ -58,6 +60,13 @@ try {
   const profiles = join(bundle, 'profiles');
   for (const dir of [lists, licenses]) mkdirSync(dir, { recursive: true });
   bundleXray(download, stage, network, licenses);
+  // The failover test spends most of its time waiting for health checks. Its
+  // Rust fixture must not contend with the release build for Cargo's lock.
+  const test = spawn('go', ['test', '-count=1', '-run', '^TestXrayPriorityPool$', '-timeout', '4m', '.'], {
+    cwd: join(root, 'dns'), stdio: 'inherit',
+    env: { ...process.env, V2DPI_TEST_XRAY: join(network, 'xray.exe'), CARGO_TARGET_DIR: join(build, 'priority-test') },
+  });
+  priorityTest = once(test, 'close');
   execFileSync('go', ['build', '-trimpath', '-o', join(network, 'cudy-dns.exe'), '.'], {
     cwd: join(root, 'dns'), stdio: 'inherit', env: { ...process.env, GOOS: 'windows', GOARCH: 'amd64', CGO_ENABLED: '0' },
   });
@@ -113,9 +122,8 @@ try {
   copyFileSync(join(target_directory, target, 'release', 'V2DPI.exe'), join(bundle, 'V2DPI.exe'));
   copyFileSync(join(target_directory, target, 'release', 'v2dpi-update.exe'), join(bundle, 'v2dpi-update.exe'));
   execFileSync(join(bundle, 'v2dpi-update.exe'), ['catalog-export', profiles], { stdio: 'inherit' });
-  execFileSync('go', ['test', '-run', '^TestXrayPriorityPool$', '-timeout', '4m', '.'], {
-    cwd: join(root, 'dns'), env: { ...process.env, V2DPI_TEST_XRAY: join(network, 'xray.exe') }, stdio: 'inherit',
-  });
+  const [code] = await priorityTest;
+  if (code !== 0) throw new Error('Xray priority test failed');
   execFileSync('cargo', ['test', '--locked', '--target', target, '-p', 'v2dpi-windows-network', 'packaged_',
     '--', '--ignored'], { cwd: root, env: { ...process.env, V2DPI_PACKAGE_DIR: bundle }, stdio: 'inherit' });
   writeFileSync(join(bundle, 'version.txt'), version);
@@ -168,5 +176,6 @@ try {
   copyFileSync(installer, join(dist, msiName));
   console.log(join(dist, filename));
 } finally {
+  await priorityTest?.catch(() => {});
   rmSync(stage, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
 }

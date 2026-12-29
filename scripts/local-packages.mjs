@@ -22,3 +22,18 @@ export function verifyPackages(folder, version, previousHash, platform) {
   }
   return files;
 }
+
+// A successful build on another ref (including a pull request) cannot supply a release.
+export function windowsArtifact(repo, commit, version, runId, api) {
+  if (!/^\d+$/.test(runId)) throw Error('Invalid Windows run ID');
+  const endpoint = 'repos/' + repo + '/actions/runs/' + runId;
+  const build = api(endpoint);
+  if (build.path !== '.github/workflows/windows-packages.yml' || build.event !== 'workflow_dispatch' ||
+      build.head_branch !== 'main' || build.head_sha !== commit || build.head_repository?.full_name !== repo ||
+      build.status !== 'completed' || build.conclusion !== 'success') throw Error('Unverified Windows build');
+  const name = 'windows-' + version;
+  const matches = api(endpoint + '/artifacts?name=' + name).artifacts.filter(a => a.name === name && !a.expired);
+  if (matches.length !== 1 || !/^sha256:[a-f0-9]{64}$/.test(matches[0].digest))
+    throw Error('Missing or ambiguous Windows package');
+  return matches[0];
+}
