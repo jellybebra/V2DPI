@@ -647,6 +647,15 @@ mod tests {
     #[test]
     fn youtube_startup_policy_only_applies_with_zapret() {
         let names = &DNS["youtubeRegionalTcp"]["domain"];
+        let named = [
+            "www.youtube.com",
+            "rr5---sn-gvnuxaxjvh-3ggz.googlevideo.com",
+            "rr1---sn-gvnuxaxjvh-3gg6.googlevideo.com",
+        ]
+        .map(|host| {
+            json!({"network":"tcp", "port":443, "protocol":"tls",
+                   "domain":host, "override_address":host, "outbound":"dpi"})
+        });
         assert_eq!(
             names,
             &json!([
@@ -678,8 +687,18 @@ mod tests {
                         .as_array()
                         .is_some_and(|v| v.iter().any(|h| h == "rr5---sn-aj5go5-5i.c.youtube.com"))
             });
+            let overrides: Vec<_> = rules
+                .iter()
+                .filter(|rule| {
+                    rule["override_address"].as_str().is_some_and(|host| {
+                        host == "www.youtube.com" || host.ends_with(".googlevideo.com")
+                    })
+                })
+                .cloned()
+                .collect();
             if doc["youtubeStartupRetry"] != true {
                 assert!(tcp.is_none() && resolution.is_none(), "{id}");
+                assert!(overrides.is_empty(), "{id}");
                 assert!(probes.is_none(), "{id}");
                 assert!(!dns.contains(&DNS["youtubeProbes"]), "{id}");
                 continue;
@@ -736,29 +755,8 @@ mod tests {
                 assert!(media.contains(&json!(format!("{prefix}.googlevideo.com"))));
             }
             assert!(!unique.contains("rr5---sn-5goeen7y.googlevideo.com"));
-            let named: Vec<_> = rules
-                .iter()
-                .filter(|rule| {
-                    rule["override_address"]
-                        .as_str()
-                        .is_some_and(|host| host.ends_with(".googlevideo.com"))
-                })
-                .collect();
-            let edge = "rr5---sn-gvnuxaxjvh-3ggz.googlevideo.com";
-            assert_eq!(
-                named,
-                [&json!({"network":"tcp", "port":443, "protocol":"tls",
-                                        "domain":edge, "override_address":edge, "outbound":"dpi"})]
-            );
-            assert_eq!(rules[tcp - 1], *named[0], "{id}");
-            assert_eq!(
-                rules[tcp - 2],
-                json!({
-                    "network":"tcp", "port":443, "protocol":"tls", "domain":"www.youtube.com",
-                    "override_address":"www.youtube.com", "outbound":"dpi"
-                }),
-                "{id}"
-            );
+            assert_eq!(overrides, named, "{id}");
+            assert_eq!(rules[tcp - named.len()..tcp], named, "{id}");
             assert!(dns.contains(&DNS["youtubeCaches"]));
             assert!(dns.contains(&DNS["youtubeProbes"]));
             assert_eq!(DNS["youtubeProbes"]["rcode"], "NXDOMAIN");

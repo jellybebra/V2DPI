@@ -792,9 +792,14 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
+    const EDGE_PRIMARY: &str = "rr1---sn-gvnuxaxjvh-3gg6.googlevideo.com";
     const EDGE: &str = "rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com";
     const HOME: &str = "rr3---sn-8ph2xajvh-3ggl.googlevideo.com";
     const WORK_EDGE: &str = "rr5---sn-gvnuxaxjvh-3ggz.googlevideo.com";
+    const TCP_PAIRS: [(&str, &str); 2] = [
+        (WORK_EDGE, "rr6---sn-gvnuxaxjvh-3ggz.googlevideo.com"),
+        (EDGE_PRIMARY, EDGE),
+    ];
 
     #[test]
     fn site_uses_its_own_addresses_and_does_not_count_as_a_cache() {
@@ -817,14 +822,20 @@ mod tests {
     }
 
     #[test]
-    fn only_the_verified_cache_has_a_tcp_spare() {
-        let spare = "rr6---sn-gvnuxaxjvh-3ggz.googlevideo.com";
-        assert_eq!(tcp_fallback(&Host::Domain(WORK_EDGE.into())), Some(spare));
-        assert_eq!(cache_group(WORK_EDGE), cache_group(spare));
+    fn only_verified_cache_pairs_have_a_one_way_tcp_spare() {
+        for (primary, spare) in TCP_PAIRS {
+            assert_eq!(tcp_fallback(&Host::Domain(primary.into())), Some(spare));
+            assert_eq!(tcp_fallback(&Host::Domain(spare.into())), None);
+            assert!(!multi_address(primary));
+            assert!(regional(primary));
+            assert_eq!(cache_group(primary), cache_group(spare));
+        }
         for name in [
-            EDGE,
             HOME,
-            spare,
+            "rr1---sn-hxb54vo-3gg6.googlevideo.com",
+            "rr3---sn-gvnuxaxjvh-3gg6.googlevideo.com",
+            "rr1---sn-gvnuxaxjvh-3gg6.c.youtube.com",
+            "rr1---sn-gvnuxaxjvh-3gg6.googlevideo.com.example.org",
             "rr4---sn-gvnuxaxjvh-3ggz.googlevideo.com",
             "rr5---sn-gvnuxaxjvh-3ggz.c.youtube.com",
             "rr5---sn-gvnuxaxjvh-3ggz.googlevideo.com.example.org",
@@ -1210,24 +1221,26 @@ mod tests {
 
     #[tokio::test]
     async fn spare_never_receives_plaintext_incomplete_or_mismatched_tls() {
-        let host = Host::Domain(WORK_EDGE.into());
-        for wire in [b"GET /".to_vec(), vec![22, 3], padded_hello(EDGE, 14)] {
-            let (mut browser, mut client) = sockets().await;
-            let (mut remote, mut edge) = sockets().await;
-            browser.write_all(&wire).await.unwrap();
-            browser.shutdown().await.unwrap();
-            let error = relay(
-                &mut client,
-                &mut remote,
-                &host,
-                &YouTubeRetries::default(),
-                true,
-            )
-            .await
-            .unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-            drop(remote);
-            assert_eq!(edge.read(&mut [0]).await.unwrap(), 0);
+        for (primary, spare) in TCP_PAIRS {
+            let host = Host::Domain(primary.into());
+            for wire in [b"GET /".to_vec(), vec![22, 3], padded_hello(spare, 14)] {
+                let (mut browser, mut client) = sockets().await;
+                let (mut remote, mut edge) = sockets().await;
+                browser.write_all(&wire).await.unwrap();
+                browser.shutdown().await.unwrap();
+                let error = relay(
+                    &mut client,
+                    &mut remote,
+                    &host,
+                    &YouTubeRetries::default(),
+                    true,
+                )
+                .await
+                .unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                drop(remote);
+                assert_eq!(edge.read(&mut [0]).await.unwrap(), 0);
+            }
         }
     }
 
@@ -1241,12 +1254,14 @@ mod tests {
             (Host::Domain(HOME.into()), HOME),
             (Host::Domain(HOME.into()), EDGE),
             (Host::Domain(WORK_EDGE.into()), WORK_EDGE),
+            (Host::Domain(EDGE_PRIMARY.into()), EDGE_PRIMARY),
         ] {
             let retries = YouTubeRetries::default();
             let mismatch = matches!(&host, Host::Domain(n) if n == HOME && sni != HOME);
             let (mut browser, mut client) = sockets().await;
             let (mut remote, mut edge) = sockets().await;
-            let forward = relay(&mut client, &mut remote, &host, &retries, sni == WORK_EDGE);
+            let via_spare = matches!(sni, WORK_EDGE | EDGE_PRIMARY);
+            let forward = relay(&mut client, &mut remote, &host, &retries, via_spare);
             let exchange = async {
                 let mut wire = padded_hello(sni, 14);
                 let mut expected = if mismatch {
