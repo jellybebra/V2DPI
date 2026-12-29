@@ -118,6 +118,23 @@ static DNS_SOURCE: LazyLock<Value> =
     LazyLock::new(|| rules(include_str!("../../../profiles/dns.json")));
 static DNS: LazyLock<Value> = LazyLock::new(|| {
     let mut dns = DNS_SOURCE.clone();
+    // Keep availability checks and playback consistent, including clients
+    // that resolve the probe before opening a connection on port 443.
+    let probes: Vec<_> = dns["youtubeCaches"]["domain"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|host| {
+            let prefix = host
+                .as_str()
+                .unwrap()
+                .strip_suffix(".googlevideo.com")
+                .unwrap();
+            format!("{prefix}.c.youtube.com")
+        })
+        .collect();
+    dns["youtubeProbes"] = dns["youtubeCaches"].clone();
+    dns["youtubeProbes"]["domain"] = json!(probes);
     let groups = dns["youtubeGroups"]
         .as_object_mut()
         .unwrap()
@@ -256,7 +273,7 @@ impl Mode {
                 let mixed = !matches!(self, Direct | Warp);
                 self.services(&mut routes, mixed);
                 if zapret {
-                    queries.push(dns["youtubeCaches"].clone());
+                    queries.extend([dns["youtubeCaches"].clone(), dns["youtubeProbes"].clone()]);
                     // An NXDOMAIN for AAAA would also suppress the usable A record.
                     let mut empty = dns["ipv4"].clone();
                     empty["domain"] = dns["youtubeRegionalTcp"]["domain"].clone();
@@ -337,21 +354,8 @@ impl Mode {
         let mut groups = json!({"action":"reject", "no_drop":true, "port":443,
                                 "domain_regex":DNS["youtubeGroups"]["domain_regex"]});
         if zapret {
-            // Never report a successful relay probe for a blocked playback host.
-            let probes: Vec<_> = DNS["youtubeCaches"]["domain"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|host| {
-                    let prefix = host
-                        .as_str()
-                        .unwrap()
-                        .strip_suffix(".googlevideo.com")
-                        .unwrap();
-                    format!("{prefix}.c.youtube.com")
-                })
-                .collect();
-            routes.push(json!({"action":"reject", "no_drop":true, "port":443, "domain":probes}));
+            routes.push(json!({"action":"reject", "no_drop":true, "port":443,
+                                "domain":DNS["youtubeProbes"]["domain"]}));
             routes.push(json!({"action":"reject", "no_drop":true, "port":443,
                                "domain":DNS["youtubeCaches"]["domain"]}));
             // Exact TCP exceptions must precede the broader group denial.
@@ -397,9 +401,6 @@ impl Mode {
             add(routes, &["discordVoice"]);
         }
         add(routes, &["voicePorts", "youtubeKids"]);
-        if zapret {
-            add(routes, &["youtubeRelay"]);
-        }
         add(routes, &["socialAndVideo"]);
         if zapret {
             add(routes, &["soundcloud"]);
@@ -547,17 +548,14 @@ mod tests {
             if doc["youtubeStartupRetry"] != true {
                 assert!(tcp.is_none() && resolution.is_none(), "{id}");
                 assert!(probes.is_none(), "{id}");
+                assert!(!dns.contains(&DNS["youtubeProbes"]), "{id}");
                 continue;
             }
             matched += 1;
             let tcp = tcp.unwrap();
             let resolution = resolution.unwrap();
             let probes = probes.unwrap();
-            let relay = rules
-                .iter()
-                .position(|r| r == &SERVICES["youtubeRelay"])
-                .unwrap();
-            assert!(probes < tcp && tcp < relay);
+            assert!(probes < tcp);
             for i in [probes, probes + 1] {
                 assert_eq!(rules[i]["action"], "reject");
                 assert_eq!(rules[i]["port"], 443);
@@ -565,11 +563,35 @@ mod tests {
                 assert!(rules[i].get("network").is_none());
             }
             let blocked = rules[probes]["domain"].as_array().unwrap();
-            let checks = rules[relay]["domain"].as_array().unwrap();
-            assert_eq!(blocked.len(), 20);
+            let media = rules[probes + 1]["domain"].as_array().unwrap();
+            assert_eq!(media.len(), 26);
+            assert_eq!(media, DNS["youtubeCaches"]["domain"].as_array().unwrap());
+            assert_eq!(blocked.len(), media.len());
+            for name in media {
+                let probe = name
+                    .as_str()
+                    .unwrap()
+                    .replace(".googlevideo.com", ".c.youtube.com");
+                assert!(blocked.contains(&json!(probe)));
+            }
+            for prefix in [
+                "rr4---sn-aj5go5-53",
+                "rr3---sn-5goeen7y",
+                "rr3---sn-5go7yner",
+                "rr4---sn-5go7yner",
+                "rr4---sn-aj5goc-5j",
+                "rr3---sn-aj5go5-5p",
+            ] {
+                assert!(media.contains(&json!(format!("{prefix}.googlevideo.com"))));
+            }
+            assert!(!rules.iter().any(|rule| rule["override_address"]
+                .as_str()
+                .is_some_and(|host| host.ends_with(".googlevideo.com"))));
+            assert!(dns.contains(&DNS["youtubeCaches"]));
+            assert!(dns.contains(&DNS["youtubeProbes"]));
+            assert_eq!(DNS["youtubeProbes"]["rcode"], "NXDOMAIN");
+            assert_eq!(DNS["youtubeProbes"]["domain"], rules[probes]["domain"]);
             assert!(blocked.contains(&json!("r1---sn-aj5go5-5i.c.youtube.com")));
-            assert_eq!(blocked.iter().filter(|h| checks.contains(h)).count(), 19);
-            assert_eq!(checks.iter().filter(|h| !blocked.contains(h)).count(), 2);
             assert_eq!(rules[tcp]["outbound"], "dpi");
             assert_eq!(rules[tcp]["network"], "tcp");
             assert_eq!(rules[tcp]["port"], 443);

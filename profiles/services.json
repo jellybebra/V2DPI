@@ -307,34 +307,6 @@
     "outbound": "dpi",
     "port": 443
   },
-  "youtubeRelay": {
-    "domain": [
-      "rr3---sn-5goeen7y.c.youtube.com",
-      "rr5---sn-aj5go5-5i.c.youtube.com",
-      "rr1---sn-5go7yner.c.youtube.com",
-      "rr3---sn-aj5goc-5j.c.youtube.com",
-      "rr4---sn-aj5goc-5j.c.youtube.com",
-      "rr5---sn-aj5goc-5x.c.youtube.com",
-      "rr1---sn-aj5go5-5i.c.youtube.com",
-      "rr3---sn-aj5go5-5i.c.youtube.com",
-      "rr3---sn-aj5goc-5x.c.youtube.com",
-      "rr2---sn-5goeen7y.c.youtube.com",
-      "rr2---sn-aj5goc-5j.c.youtube.com",
-      "rr5---sn-aj5go5-53.c.youtube.com",
-      "rr2---sn-aj5goc-5x.c.youtube.com",
-      "rr3---sn-aj5go5-53.c.youtube.com",
-      "rr2---sn-5go7yner.c.youtube.com",
-      "rr4---sn-5goeen7y.c.youtube.com",
-      "rr5---sn-u14g55-5m.c.youtube.com",
-      "rr4---sn-aj5goc-5x.c.youtube.com",
-      "rr2---sn-aj5go5-5p.c.youtube.com",
-      "rr2---sn-aj5go5-53.c.youtube.com",
-      "rr5---sn-aj5goc-5j.c.youtube.com"
-    ],
-    "outbound": "dpi",
-    "override_address": "rr3---sn-q4fl6nd7.googlevideo.com",
-    "port": 443
-  },
   "socialAndVideo": {
     "domain_suffix": [
       "@youtube",

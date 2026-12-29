@@ -2,7 +2,6 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { youtubeRules } from "../src/youtubeRules.ts"
 import dns from "../../profiles/dns.json" with { type: "json" }
-import services from "../../profiles/services.json" with { type: "json" }
 
 const summarize = rules => youtubeRules(JSON.stringify({routing:{rules}, youtubeStartupRetry:true}))
 
@@ -13,12 +12,24 @@ test("Blocked YouTube probes must not also appear as reachable via the relay", (
     {domain:dns.youtubeCaches.domain,action:"reject",port:443},
     {domain:dns.youtubeRegionalTcp.domain,network:"tcp",port:443,outbound:"dpi"},
     {domain_regex:["^rr[^.]*---sn-(" + dns.youtubeGroups.groups.join("|") + ")\\.googlevideo\\.com$"],action:"reject",port:443},
-    services.youtubeRelay,
   ])
   assert.equal(retry,true)
   const counts = groups.map(([,names]) => names.length)
-  assert.deepEqual(counts,[20,20,4,1,2])
-  assert.ok(groups.at(-1)[1].every(host => !probes.includes(host)))
+  assert.deepEqual(counts,[probes.length,dns.youtubeCaches.domain.length,4,1])
+  assert.ok(groups[0][1].includes("rr4---sn-aj5go5-53.c.youtube.com"))
+  assert.ok(groups[1][1].includes("rr4---sn-aj5go5-53.googlevideo.com"))
+  assert.ok(groups[0][1].includes("rr4---sn-aj5goc-5j.c.youtube.com"))
+  assert.ok(groups[1][1].includes("rr3---sn-5go7yner.googlevideo.com"))
+})
+
+test("Older profiles show a relay only for probes without an earlier rejection", () => {
+  const blocked = "rr4---sn-aj5goc-5j.c.youtube.com"
+  const other = "rr1---sn-aj5goc-5j.c.youtube.com"
+  const {groups} = summarize([
+    {domain:[blocked],action:"reject",port:443},
+    {domain:[blocked,other],outbound:"dpi",port:443,override_address:"edge.googlevideo.com"},
+  ])
+  assert.deepEqual(groups.map(([,names]) => names),[[blocked],[other]])
 })
 
 test("Only explicit TCP video rules count, including single hosts", () => {

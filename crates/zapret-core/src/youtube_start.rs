@@ -1,4 +1,5 @@
-//! Shorten the player's first silent request to a regional YouTube cache.
+//! Handle TLS and measure delivery for selected YouTube caches.
+//! Only regional caches can accumulate exclusions after a silent start.
 //! The browser owns the fallback URL. Never replay a request or terminate TLS.
 use super::Host;
 use socket2::SockRef;
@@ -20,26 +21,47 @@ use tokio_rustls::rustls::server::Acceptor;
 
 const STARTUP: Duration = Duration::from_secs(8);
 const SILENCE: Duration = Duration::from_millis(1200);
+const HOME_SILENCE: Duration = Duration::from_millis(1900);
+// The observed browser sent a 911 byte preflight, then ~3.5 KiB in two
+// application records. Keep short probes out of the home retry policy.
+const HOME_REQUEST: usize = 2560;
 const STREAMING: usize = 16 * 1024;
 
+fn cache_group(name: &str) -> Option<&str> {
+    let (number, group) = name
+        .strip_prefix("rr")?
+        .strip_suffix(".googlevideo.com")?
+        .split_once("---sn-")?;
+    ((1..=2).contains(&number.len()) && number.bytes().all(|c| c.is_ascii_digit())).then_some(group)
+}
+
 fn regional(name: &str) -> bool {
-    let Some((rr, group)) = name.split_once("---sn-") else {
-        return false;
-    };
-    rr.strip_prefix("rr")
-        .is_some_and(|n| !n.is_empty() && n.len() <= 2 && n.bytes().all(|c| c.is_ascii_digit()))
-        && matches!(
-            group,
-            "gvnuxaxjvh-3gg6.googlevideo.com"
-                | "gvnuxaxjvh-3ggl.googlevideo.com"
-                | "gvnuxaxjvh-3ggz.googlevideo.com"
-                | "hxb54vo-3gg6.googlevideo.com"
-        )
+    matches!(
+        cache_group(name),
+        Some("gvnuxaxjvh-3gg6" | "gvnuxaxjvh-3ggl" | "gvnuxaxjvh-3ggz" | "hxb54vo-3gg6")
+    )
+}
+
+// These caches are already allowed by DNS. They never accumulate exclusions.
+fn compact_hello(name: &str) -> bool {
+    cache_group(name).is_some_and(|group| {
+        v2dpi_profile::bundled::dns_rules()["youtubeTls"]["groups"]
+            .as_array()
+            .is_some_and(|groups| groups.iter().any(|g| g == group))
+    })
+}
+
+fn measured(name: &str) -> bool {
+    regional(name) || compact_hello(name)
+}
+
+fn home_retry(name: &str) -> bool {
+    matches!(cache_group(name), Some("8ph2xajvh-3ggl" | "8ph2xajvh-3ggs"))
 }
 
 pub(super) fn candidate(host: &Host) -> bool {
     match host {
-        Host::Domain(name) => regional(name) || name.parse::<std::net::Ipv4Addr>().is_ok(),
+        Host::Domain(name) => measured(name) || name.parse::<std::net::Ipv4Addr>().is_ok(),
         Host::Ip(_) => true,
     }
 }
@@ -110,6 +132,7 @@ struct Sample {
 struct State {
     session: Option<u64>,
     stats: BTreeMap<String, Sample>,
+    home_retries: BTreeMap<String, Instant>,
     caches: BTreeMap<String, Cache>,
     events: std::collections::VecDeque<Event>,
 }
@@ -125,6 +148,8 @@ impl State {
     // Check both clocks: on some platforms the monotonic clock pauses during sleep.
     // Consuming a skip never extends the original deadline.
     fn expire(&mut self, now: Instant, wall: u64) {
+        self.home_retries
+            .retain(|_, last| now.saturating_duration_since(*last) < STARTUP);
         let mut expired = Vec::new();
         self.caches.retain(|name, cache| {
             let ttl = if cache.remaining == 0 {
@@ -192,6 +217,21 @@ impl YouTubeRetries {
         let mut state = self.0.lock().unwrap();
         let at = timestamp();
         state.expire(now, at);
+        if home_retry(name) {
+            // A silent request can be followed by a fast one on this cache.
+            // Let the player choose again, without ever skipping a future start.
+            if state.home_retries.contains_key(name) || state.home_retries.len() >= MAX_CACHES {
+                return false;
+            }
+            state.home_retries.insert(name.into(), now);
+            let sample = state.sample(name, now);
+            sample.values.retries = sample.values.retries.saturating_add(1);
+            state.record(name, Decision::Retry, 0);
+            return true;
+        }
+        if !regional(name) {
+            return false;
+        }
         if let Some(cache) = state.caches.get_mut(name) {
             if now.saturating_duration_since(cache.since) < STARTUP || cache.remaining > 0 {
                 return false;
@@ -343,6 +383,7 @@ struct Records {
     header: [u8; 5],
     used: usize,
     remaining: usize,
+    unanswered: usize,
 }
 impl Records {
     fn written(&mut self, mut data: &[u8]) -> bool {
@@ -362,9 +403,11 @@ impl Records {
             data = &data[n..];
             self.remaining -= n;
             if self.remaining == 0 {
-                request |= self.header[0] == 23
-                    && self.header[1] == 3
-                    && u16::from_be_bytes([self.header[3], self.header[4]]) >= 300;
+                let size = usize::from(u16::from_be_bytes([self.header[3], self.header[4]]));
+                if self.header[0] == 23 && self.header[1] == 3 && size >= 300 {
+                    request = true;
+                    self.unanswered = self.unanswered.saturating_add(size);
+                }
                 self.used = 0;
             }
         }
@@ -417,7 +460,7 @@ impl Startup<'_> {
                         self.name = hello
                             .client_hello()
                             .server_name()
-                            .filter(|s| regional(s))
+                            .filter(|s| measured(s))
                             .map(str::to_owned);
                         self.hello = None;
                         if self.name.as_deref().is_some_and(|n| self.retries.skip(n)) {
@@ -436,13 +479,23 @@ impl Startup<'_> {
             }
         }
         let request = self.records.written(data);
-        if request && self.name.is_some() && self.heard_server && self.alarm.is_none() {
-            let deadline = Instant::now() + SILENCE;
+        if request && self.heard_server && self.alarm.is_none() {
+            let Some(name) = self.name.as_deref() else {
+                return;
+            };
+            self.response_bytes.get_or_insert(0);
+            let silence = if regional(name) {
+                SILENCE
+            } else if home_retry(name) && self.records.unanswered >= HOME_REQUEST {
+                HOME_SILENCE
+            } else {
+                return;
+            };
+            let deadline = Instant::now() + silence;
             if deadline >= self.until {
                 self.done();
                 return;
             }
-            self.response_bytes.get_or_insert(0);
             self.alarm = Some(Box::pin(tokio::time::sleep_until(deadline)));
             cx.waker().wake_by_ref();
         }
@@ -460,6 +513,7 @@ impl AsyncRead for Startup<'_> {
         if let Poll::Ready(Ok(())) = result {
             self.heard_server = true;
             self.alarm = None;
+            self.records.unanswered = 0;
             if let Some(bytes) = self.response_bytes.as_mut() {
                 *bytes = bytes.saturating_add(buf.filled().len() - before);
                 if *bytes >= STREAMING {
@@ -522,7 +576,7 @@ impl AsyncWrite for Startup<'_> {
     }
 }
 
-// The same exact TCP exceptions are compiled into the Cudy SNI rules.
+// Cudy uses the same TCP exceptions and allowed groups in its SNI rules.
 // A SOCKS destination alone isn't sufficient: multiple names can share an IP.
 fn fragments(record: &[u8], expected: Option<&str>) -> Option<(Vec<u8>, usize)> {
     let payload = record.get(5..)?;
@@ -540,18 +594,22 @@ fn fragments(record: &[u8], expected: Option<&str>) -> Option<(Vec<u8>, usize)> 
     let hello = parser.accept().ok()??;
     let hello = hello.client_hello();
     let sni = hello.server_name()?;
+    let compact = compact_hello(sni);
     if expected.is_some_and(|name| name != sni)
-        || !v2dpi_profile::bundled::dns_rules()["youtubeRegionalTcp"]["domain"]
-            .as_array()?
-            .iter()
-            .any(|name| name == sni)
+        || !(compact
+            || v2dpi_profile::bundled::dns_rules()["youtubeRegionalTcp"]["domain"]
+                .as_array()?
+                .iter()
+                .any(|name| name == sni))
     {
         return None;
     }
 
     // Only the TLS record boundaries change. The handshake transcript (including
     // SNI) stays intact. The second write may start within a record.
-    let (step, cut) = if record.len() < 1350 {
+    // The additional pools can stall on 32-byte records even with a large
+    // ClientHello. Keep the existing split for the four regional exceptions.
+    let (step, cut) = if compact || record.len() < 1350 {
         (8, 290)
     } else {
         (32, 1250)
@@ -567,7 +625,11 @@ fn fragments(record: &[u8], expected: Option<&str>) -> Option<(Vec<u8>, usize)> 
 
 // Don't wait for client data on server-first connections. Bound the wait for
 // a partial record and forward the original prefix on timeout, EOF or mismatch.
-async fn first_write(client: &mut TcpStream, startup: &mut Startup<'_>) -> io::Result<()> {
+async fn first_write(
+    client: &mut TcpStream,
+    startup: &mut Startup<'_>,
+    expected: Option<&str>,
+) -> io::Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut prefix = Vec::with_capacity(4096);
     tokio::select! {
@@ -607,8 +669,13 @@ async fn first_write(client: &mut TcpStream, startup: &mut Startup<'_>) -> io::R
     };
     if let Some((wire, cut)) = prefix
         .get(..size)
-        .and_then(|record| fragments(record, startup.name.as_deref()))
+        .and_then(|record| fragments(record, expected))
     {
+        // For a named compact cache, only record traffic after SNI matched.
+        // With an IP destination, written() learns the name from TLS instead.
+        if startup.name.is_none() {
+            startup.name = expected.map(str::to_owned);
+        }
         startup.write_all(&wire[..cut]).await?;
         tokio::time::sleep(Duration::from_millis(2)).await;
         startup.write_all(&wire[cut..]).await?;
@@ -624,15 +691,16 @@ pub(super) async fn relay(
     host: &Host,
     retries: &YouTubeRetries,
 ) -> io::Result<()> {
-    let name = match host {
-        Host::Domain(n) if regional(n) => Some(n.clone()),
+    let expected = match host {
+        Host::Domain(n) if n.parse::<std::net::Ipv4Addr>().is_err() => Some(n.as_str()),
         _ => None,
     };
+    let name = expected.filter(|n| regional(n)).map(str::to_owned);
     let mut startup = Startup {
         remote,
         retries,
         until: Instant::now() + STARTUP,
-        hello: name.is_none().then(Acceptor::default),
+        hello: expected.is_none().then(Acceptor::default),
         name,
         inspected: 0,
         records: Default::default(),
@@ -642,7 +710,7 @@ pub(super) async fn relay(
         aborted: false,
     };
     let result = async {
-        first_write(client, &mut startup).await?;
+        first_write(client, &mut startup, expected).await?;
         tokio::io::copy_bidirectional(client, &mut startup).await
     }
     .await;
@@ -661,6 +729,7 @@ mod tests {
         net::TcpListener,
     };
     const EDGE: &str = "rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com";
+    const HOME: &str = "rr3---sn-8ph2xajvh-3ggl.googlevideo.com";
 
     #[test]
     fn matches_only_tested_cache_groups() {
@@ -678,6 +747,26 @@ mod tests {
         assert!(!records.written(&[3, 1, 44]));
         assert!(!records.written(&[0; 299]));
         assert!(records.written(&[0]));
+    }
+
+    #[test]
+    fn a_home_retry_never_excludes_the_host_or_its_backup() {
+        let retries = YouTubeRetries::default();
+        let now = Instant::now();
+        let backup = "rr6---sn-ug5onuxaxjvh-n8v6.googlevideo.com";
+        assert!(retries.allow(HOME, now));
+        assert!(!retries.allow(HOME, now + HOME_SILENCE));
+        assert!(retries.allow(HOME, now + STARTUP));
+        assert!(!retries.allow(backup, now + STARTUP));
+        assert!(!retries.skip_at(HOME, now + STARTUP));
+        let status = retries.snapshot();
+        assert!(status.exclusions.is_empty() && status.recorded.is_empty());
+        assert_eq!(status.stats[HOME].retries, 2);
+        assert_eq!(status.stats[HOME].exclusions, 0);
+        assert!(!status.stats.contains_key(backup));
+        retries.clear_statistics();
+        retries.clear_history();
+        assert!(!retries.allow(HOME, now + STARTUP + HOME_SILENCE));
     }
 
     #[test]
@@ -894,6 +983,41 @@ mod tests {
     }
 
     #[test]
+    fn home_caches_reframe_only_their_own_sni_and_do_not_join_regional_retries() {
+        for name in [
+            HOME,
+            "rr12---sn-8ph2xajvh-3ggl.googlevideo.com",
+            "rr1---sn-ug5onuxaxjvh-n8v6.googlevideo.com",
+            "rr2---sn-8ph2xajvh-3ggs.googlevideo.com",
+            "rr4---sn-8ph2xajvh-8vbl.googlevideo.com",
+        ] {
+            assert!(candidate(&Host::Domain(name.into())));
+            assert!(!regional(name));
+            for size in [2, 14] {
+                let wire = padded_hello(name, size);
+                let (parts, cut) = fragments(&wire, Some(name)).unwrap();
+                assert_eq!(cut, 290);
+                assert_eq!(&parts[3..5], &[0, 20]);
+                assert_eq!(&parts[28..30], &[0, 8]);
+                assert_eq!(fragments(&wire, None), Some((parts, cut)));
+                assert!(fragments(&wire, Some(EDGE)).is_none());
+            }
+        }
+        for name in [
+            "r3---sn-8ph2xajvh-3ggl.googlevideo.com",
+            "rr---sn-8ph2xajvh-3ggl.googlevideo.com",
+            "rr123---sn-8ph2xajvh-3ggl.googlevideo.com",
+            "rrx---sn-8ph2xajvh-3ggl.googlevideo.com",
+            "rr3---sn-8ph2xajvh-3ggl.c.youtube.com",
+            "rr3---sn-8ph2xajvh-3ggl.googlevideo.com.example.org",
+            "rr4---sn-aj5go5-53.googlevideo.com",
+        ] {
+            assert!(!candidate(&Host::Domain(name.into())));
+            assert!(fragments(&padded_hello(name, 14), None).is_none());
+        }
+    }
+
+    #[test]
     fn only_complete_matching_cache_hellos_are_reframed() {
         let wire = padded_hello(EDGE, 2);
         for n in 0..wire.len() {
@@ -934,17 +1058,26 @@ mod tests {
 
     #[tokio::test]
     async fn split_reads_keep_the_following_record_and_stream_intact() {
-        let retries = YouTubeRetries::default();
-        for host in [
-            Host::Ip(std::net::Ipv4Addr::LOCALHOST),
-            Host::Domain(EDGE.into()),
+        for (host, sni) in [
+            (Host::Ip(std::net::Ipv4Addr::LOCALHOST), EDGE),
+            (Host::Domain(EDGE.into()), EDGE),
+            (Host::Ip(std::net::Ipv4Addr::LOCALHOST), HOME),
+            (Host::Domain("127.0.0.1".into()), HOME),
+            (Host::Domain(HOME.into()), HOME),
+            (Host::Domain(HOME.into()), EDGE),
         ] {
+            let retries = YouTubeRetries::default();
+            let mismatch = matches!(&host, Host::Domain(n) if n == HOME && sni != HOME);
             let (mut browser, mut client) = sockets().await;
             let (mut remote, mut edge) = sockets().await;
             let forward = relay(&mut client, &mut remote, &host, &retries);
             let exchange = async {
-                let mut wire = padded_hello(EDGE, 14);
-                let (mut expected, _) = fragments(&wire, None).unwrap();
+                let mut wire = padded_hello(sni, 14);
+                let mut expected = if mismatch {
+                    wire.clone()
+                } else {
+                    fragments(&wire, None).unwrap().0
+                };
                 let tail = [23, 3, 3, 0, 3, 1, 2, 3];
                 expected.extend_from_slice(&tail);
                 wire.extend_from_slice(&tail);
@@ -956,6 +1089,27 @@ mod tests {
                 assert_eq!(actual, expected);
                 edge.write_u8(42).await.unwrap();
                 assert_eq!(browser.read_u8().await.unwrap(), 42);
+                let mut request = [0; 325];
+                request[..5].copy_from_slice(&[23, 3, 3, 1, 64]);
+                browser.write_all(&request).await.unwrap();
+                edge.read_exact(&mut [0; 325]).await.unwrap();
+                edge.write_all(&[1; 171]).await.unwrap();
+                browser.read_exact(&mut [0; 171]).await.unwrap();
+                assert!(retries.snapshot().stats.is_empty());
+                edge.write_all(&vec![1; STREAMING - 171]).await.unwrap();
+                browser
+                    .read_exact(&mut vec![0; STREAMING - 171])
+                    .await
+                    .unwrap();
+                let snapshot = retries.snapshot();
+                if mismatch {
+                    assert!(snapshot.stats.is_empty() && snapshot.events.is_empty());
+                } else {
+                    assert_eq!(snapshot.stats[sni].starts, 1);
+                    assert_eq!(snapshot.events[0].host, sni);
+                    assert_eq!(snapshot.events[0].kind, Decision::Traffic);
+                    assert!(snapshot.exclusions.is_empty());
+                }
                 drop(edge);
                 drop(browser);
             };
@@ -1006,6 +1160,84 @@ mod tests {
         assert_eq!(retries.exclusions()[EDGE], 1);
     }
 
+    // A small successful exchange may precede the request that actually stalls.
+    // Record boundaries and TCP writes need not line up.
+    #[tokio::test]
+    async fn home_retry_requires_unanswered_application_records_and_stops_after_data() {
+        let backup = "rr6---sn-ug5onuxaxjvh-n8v6.googlevideo.com";
+        for (name, sizes, reply_bytes, retry) in [
+            (HOME, [1921u16, 1674], 0, true),
+            (
+                "rr1---sn-8ph2xajvh-3ggs.googlevideo.com",
+                [1916, 1794],
+                0,
+                true,
+            ),
+            (HOME, [1100, 1000], 0, false),
+            (HOME, [1921, 1674], 1, false),
+            (HOME, [1921, 1674], STREAMING, false),
+            (backup, [1921, 1674], 0, false),
+        ] {
+            let retries = YouTubeRetries::default();
+            let (mut browser, mut client) = sockets().await;
+            let (mut remote, mut edge) = sockets().await;
+            let host = Host::Domain(name.into());
+            let forward = relay(&mut client, &mut remote, &host, &retries);
+            let exchange = async {
+                let hello = padded_hello(name, 14);
+                let wire = fragments(&hello, Some(name)).unwrap().0;
+                browser.write_all(&hello).await.unwrap();
+                let mut buf = vec![0; wire.len()];
+                edge.read_exact(&mut buf).await.unwrap();
+                assert_eq!(buf, wire);
+                edge.write_u8(1).await.unwrap();
+                assert_eq!(browser.read_u8().await.unwrap(), 1);
+                for (i, size) in [911, sizes[0], sizes[1]].into_iter().enumerate() {
+                    let mut record = vec![0; usize::from(size) + 5];
+                    let [hi, lo] = size.to_be_bytes();
+                    record[..5].copy_from_slice(&[23, 3, 3, hi, lo]);
+                    browser.write_all(&record[..4]).await.unwrap();
+                    browser.write_all(&record[4..]).await.unwrap();
+                    edge.read_exact(&mut vec![0; record.len()]).await.unwrap();
+                    if i == 0 {
+                        edge.write_u8(2).await.unwrap();
+                        assert_eq!(browser.read_u8().await.unwrap(), 2);
+                    }
+                }
+                if reply_bytes > 0 {
+                    edge.write_all(&vec![1; reply_bytes]).await.unwrap();
+                    browser.read_exact(&mut vec![0; reply_bytes]).await.unwrap();
+                }
+                if reply_bytes == STREAMING {
+                    let mut more = vec![0; HOME_REQUEST + 5];
+                    let [hi, lo] = (HOME_REQUEST as u16).to_be_bytes();
+                    more[..5].copy_from_slice(&[23, 3, 3, hi, lo]);
+                    browser.write_all(&more).await.unwrap();
+                    edge.read_exact(&mut vec![0; more.len()]).await.unwrap();
+                }
+                tokio::time::sleep(HOME_SILENCE + Duration::from_millis(150)).await;
+                if !retry {
+                    edge.write_u8(3).await.unwrap();
+                    assert_eq!(browser.read_u8().await.unwrap(), 3);
+                }
+                drop(edge);
+                drop(browser);
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(forward, exchange)
+            })
+            .await
+            .unwrap();
+            if retry {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+                assert_eq!(retries.snapshot().stats[name].retries, 1);
+            } else {
+                result.unwrap();
+            }
+            assert!(retries.snapshot().recorded.is_empty());
+        }
+    }
+
     // Exercise the actual TCP relay on random loopback ports, including IP-only
     // SOCKS requests, a fragmented ClientHello, the retry and a streaming flow.
     #[tokio::test]
@@ -1014,6 +1246,7 @@ mod tests {
         for (name, streaming, expect_reset) in [
             (EDGE, false, true),
             (EDGE, false, false),
+            (HOME, false, false),
             ("rr5---sn-gvnuxaxjvh-3ggz.googlevideo.com", true, false),
             ("rr4---sn-f5fz7n7s.googlevideo.com", false, false),
         ] {
@@ -1029,7 +1262,7 @@ mod tests {
                 for part in wire.chunks(7) {
                     browser.write_all(part).await.unwrap();
                 }
-                let expected = if name == EDGE {
+                let expected = if name == EDGE || name == HOME {
                     fragments(&wire, None).unwrap().0
                 } else {
                     wire
@@ -1062,7 +1295,7 @@ mod tests {
             })
             .await
             .unwrap();
-            if streaming {
+            if streaming || name == HOME {
                 assert!(!retries.0.lock().unwrap().caches.contains_key(name));
             }
             if expect_reset {
