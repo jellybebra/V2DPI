@@ -390,8 +390,27 @@ mod tests {
             })
             .unwrap();
         assert!(media.contains(&json!("--filter-tcp=443")));
-        assert!(media.contains(&json!("--hostlist-domains=^pbs.twimg.com,^video.twimg.com")));
+        assert!(media.contains(&json!(
+            "--hostlist-domains=^pbs.twimg.com,^video.twimg.com,soundcloud.com,sndcdn.com,soundcloud.cloud"
+        )));
         assert!(media.contains(&json!("--dpi-desync=multisplit")));
+        let soundcloud: Vec<_> = args
+            .split(|arg| arg == "--new")
+            .filter(|section| {
+                section.iter().any(|arg| {
+                    arg.as_str().is_some_and(|s| {
+                        s.starts_with("--hostlist-domains=")
+                            && s.ends_with(",soundcloud.com,sndcdn.com,soundcloud.cloud")
+                    })
+                })
+            })
+            .collect();
+        assert_eq!(soundcloud.len(), 2);
+        assert_eq!(soundcloud[0], media);
+        assert!(soundcloud[1].contains(&json!("--filter-udp=443")));
+        assert!(soundcloud[1].contains(&json!("--filter-l7=quic")));
+        assert!(soundcloud[1].contains(&json!("--dpi-desync=fake")));
+        assert!(args.contains(&json!("--hostlist-domains=trycloudflare.com")));
         let routes = base["routing"]["rules"].as_array().unwrap();
         let general = routes
             .iter()

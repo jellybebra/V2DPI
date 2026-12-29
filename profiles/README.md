@@ -87,7 +87,7 @@ cargo run --locked -p v2dpi-update -- catalog-export target/exported-profiles
 
 В этом же режиме для [Amazon CloudFront](../resources/cloudfront-ipv4.txt) zapret применяется по TCP на портах 80 и 443 и по QUIC на порту 443. Отдельные правила сайтов и приложений имеют приоритет.
 
-Для SoundCloud действует также правило по имени. Сайт и API (`soundcloud.com`), обложки и скрипты (`sndcdn.com`), аудио (`soundcloud.cloud`) используют zapret на порту 443 даже за пределами подсетей CloudFront.
+Для SoundCloud действует также правило по имени. Сайт и API (`soundcloud.com`), обложки, скрипты и аудио (`sndcdn.com` и `soundcloud.cloud`) используют zapret на порту 443 даже за пределами подсетей CloudFront. По TCP применяется `multisplit`, по QUIC сохранён `fake`.
 
 ## Публикация изменений
 
