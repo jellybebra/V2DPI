@@ -70,6 +70,9 @@
     ],
     "rcode": "NXDOMAIN"
   },
+  "youtubeBackupTcp": {
+    "domain": ["rr4---sn-aj5go5-53.googlevideo.com"]
+  },
   "youtubeRegionalTcp": {
     "domain_regex": ["^rr[0-9]{1,2}---sn-(gvnuxaxjvh-3gg[6lz]|hxb54vo-3gg6)\\.googlevideo\\.com$"],
     "domain": [

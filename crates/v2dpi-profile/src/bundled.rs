@@ -118,8 +118,7 @@ static DNS_SOURCE: LazyLock<Value> =
     LazyLock::new(|| rules(include_str!("../../../profiles/dns.json")));
 static DNS: LazyLock<Value> = LazyLock::new(|| {
     let mut dns = DNS_SOURCE.clone();
-    // Keep availability checks and playback consistent, including clients
-    // that resolve the probe before opening a connection on port 443.
+    // Build the probe list before allowing TCP on desktop backup caches.
     let probes: Vec<_> = dns["youtubeCaches"]["domain"]
         .as_array()
         .unwrap()
@@ -135,6 +134,17 @@ static DNS: LazyLock<Value> = LazyLock::new(|| {
         .collect();
     dns["youtubeProbes"] = dns["youtubeCaches"].clone();
     dns["youtubeProbes"]["domain"] = json!(probes);
+    // The player can request a backup directly even when its c.youtube.com
+    // probe failed. Keep those probes and UDP closed. shared() uses DNS_SOURCE.
+    let backups = DNS_SOURCE["youtubeBackupTcp"]["domain"].as_array().unwrap();
+    dns["youtubeCaches"]["domain"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|host| !backups.contains(host));
+    dns["youtubeRegionalTcp"]["domain"]
+        .as_array_mut()
+        .unwrap()
+        .extend(backups.iter().cloned());
     let groups = dns["youtubeGroups"]
         .as_object_mut()
         .unwrap()
@@ -369,6 +379,7 @@ impl Mode {
             // The same regional family can contain both responsive and silent
             // caches on this network. Let TLS try every numbered host.
             groups["network"] = "udp".into();
+            groups["domain"] = DNS["youtubeBackupTcp"]["domain"].clone();
             groups["domain_regex"] = DNS["youtubeRegionalTcp"]["domain_regex"].clone();
             routes.push(json!({"network":"tcp", "port":443,"outbound":"dpi",
                                "domain":DNS["youtubeRegionalTcp"]["domain"],
@@ -463,7 +474,19 @@ mod tests {
         );
         assert_eq!(data["telegramNetworks"], SERVICES["telegram"]["ip_cidr"]);
         assert_eq!(data["metaDirect"], DNS["metaDirect"]["domain"]);
-        assert_eq!(data["youtube"]["blocked"], DNS["youtubeCaches"]["domain"]);
+        assert_eq!(
+            data["youtube"]["blocked"],
+            DNS_SOURCE["youtubeCaches"]["domain"]
+        );
+        let backup = json!("rr4---sn-aj5go5-53.googlevideo.com");
+        assert!(data["youtube"]["blocked"]
+            .as_array()
+            .unwrap()
+            .contains(&backup));
+        assert!(!data["youtube"]["regionalTcp"]
+            .as_array()
+            .unwrap()
+            .contains(&backup));
         let mut ids = std::collections::BTreeSet::new();
         for rule in data["android"].as_array().unwrap() {
             let id = rule["id"].as_str().unwrap();
@@ -582,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn youtube_gv8s_uses_its_own_https_strategy_before_the_general_cache_rule() {
+    fn youtube_gv8s_and_backup_use_the_measured_strategy_before_the_general_cache_rule() {
         let file = "youtube-multidisorder.txt";
         let selector = format!("--hostlist=[списки]/{file}");
         let mut matched = 0;
@@ -613,9 +636,10 @@ mod tests {
                 ]
             );
             let names = doc["lists"][file].as_str().unwrap();
-            assert!(names
-                .lines()
-                .eq((1..=99).map(|n| format!("^rr{n}---sn-hxb54vo-gv8s.googlevideo.com"))));
+            let expected = (1..=99)
+                .map(|n| format!("^rr{n}---sn-hxb54vo-gv8s.googlevideo.com"))
+                .chain(["^rr4---sn-aj5go5-53.googlevideo.com".to_owned()]);
+            assert!(names.lines().eq(expected), "{id}");
         }
         assert_eq!(matched, 5);
     }
@@ -631,6 +655,7 @@ mod tests {
                 "rr1---sn-gvnuxaxjvh-3gg6.googlevideo.com",
                 "rr2---sn-gvnuxaxjvh-3gg6.googlevideo.com",
                 "rr5---sn-gvnuxaxjvh-3ggz.googlevideo.com",
+                "rr4---sn-aj5go5-53.googlevideo.com",
             ])
         );
         let mut matched = 0;
@@ -674,10 +699,19 @@ mod tests {
             let media = rules[probes + 1]["domain"].as_array().unwrap();
             let unique: std::collections::BTreeSet<_> =
                 media.iter().map(|name| name.as_str().unwrap()).collect();
-            assert_eq!(media.len(), 37);
+            assert_eq!(media.len(), 36);
             assert_eq!(unique.len(), media.len(), "{id}: duplicate YouTube cache");
             assert_eq!(media, DNS["youtubeCaches"]["domain"].as_array().unwrap());
-            assert_eq!(blocked.len(), media.len());
+            assert_eq!(blocked.len(), 37);
+            let backup = "rr4---sn-aj5go5-53.googlevideo.com";
+            assert!(!unique.contains(backup), "{id}");
+            assert!(blocked.contains(&json!("rr4---sn-aj5go5-53.c.youtube.com")));
+            assert_eq!(rules[tcp + 1]["domain"], json!([backup]), "{id}");
+            assert_eq!(rules[tcp + 1]["port"], 443);
+            assert_eq!(
+                dns[resolution - 1]["query_type"],
+                json!(["AAAA", "HTTPS", "SVCB"])
+            );
             for name in media {
                 let probe = name
                     .as_str()
@@ -686,7 +720,8 @@ mod tests {
                 assert!(blocked.contains(&json!(probe)));
             }
             for prefix in [
-                "rr4---sn-aj5go5-53",
+                "rr3---sn-aj5go5-53",
+                "rr5---sn-aj5go5-53",
                 "rr3---sn-5goeen7y",
                 "rr3---sn-5go7yner",
                 "rr4---sn-5go7yner",

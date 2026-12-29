@@ -233,7 +233,7 @@ mod tests {
             .unwrap()
             .iter()
             .all(|h| !hosts.as_array().unwrap().contains(h)));
-        let probes: Vec<_> = hosts
+        let mut probes: Vec<_> = hosts
             .as_array()
             .unwrap()
             .iter()
@@ -243,6 +243,17 @@ mod tests {
                     .replace(".googlevideo.com", ".c.youtube.com")
             })
             .collect();
+        // The extra TCP backup must keep its discovery probe disabled.
+        let backup = "rr4---sn-aj5go5-53.googlevideo.com";
+        assert!(tcp.as_array().unwrap().contains(&json!(backup)));
+        let probe = backup.replace(".googlevideo.com", ".c.youtube.com");
+        let index = base["dns"]["rules"][1]["domain"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|host| host == &probe)
+            .unwrap();
+        probes.insert(index, probe);
         assert_eq!(
             base["dns"]["rules"].as_array_mut().unwrap().remove(1),
             json!({"domain": probes, "action": "predefined", "rcode": "NXDOMAIN"})
@@ -525,6 +536,10 @@ mod tests {
                 })
             {
                 assert_eq!(rule["network"], "udp");
+                assert_eq!(
+                    rule.as_object_mut().unwrap().remove("domain"),
+                    Some(json!(["rr4---sn-aj5go5-53.googlevideo.com"]))
+                );
                 rule["network"] = json!("tcp");
                 rule["domain_regex"] =
                     v2dpi_profile::bundled::dns_rules()["youtubeGroups"]["domain_regex"].clone();
