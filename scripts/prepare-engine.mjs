@@ -35,8 +35,13 @@ try {
   run('git', ['-C', checkout, 'archive', '--format=tar', '--prefix=' + prefix + '/', '--output=' + archive, revision]);
   run('tar', ['-xf', archive, '-C', stage]);
   run('/usr/bin/patch', ['-p1', '-i', join(root, 'native/utunws-wssize-ramp.patch')], { cwd: source });
+  run('/usr/bin/patch', ['-p1', '-i', join(root, 'crates/zapret-helper/native/gateway.patch')], { cwd: source });
   copyFileSync(join(root, 'native/wssize_ramp.h'), join(source, 'nfq/wssize_ramp.h'));
   run('tar', ['-czf', join(dist, `flowseal-source-${revision.slice(0, 12)}.tar.gz`), '-C', stage, prefix]);
+  const test = join(stage, 'gateway-test');
+  run('cc', ['-std=gnu99', '-isysroot', sdk, '-I', join(source, 'nfq'),
+    join(root, 'crates/zapret-helper/native/gateway-test.c'), join(source, 'nfq/checksum.c'), '-o', test]);
+  run(test, []);
   run('make', ['-C', join(source, 'nfq'), 'mac', `SDKROOT=${sdk}`]);
   copyFileSync(join(source, 'nfq/utunws'), join(destination, 'utunws'));
   chmodSync(join(destination, 'utunws'), 0o755);

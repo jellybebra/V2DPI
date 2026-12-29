@@ -1,0 +1,58 @@
+--- a/nfq/macsend.h
++++ b/nfq/macsend.h
+@@ -7,0 +8 @@
++bool macsend_wait(int tunnel);
+--- a/nfq/macsend.c
++++ b/nfq/macsend.c
+@@ -14,0 +15 @@
++#include <poll.h>
+@@ -25,0 +27 @@
++static bool gateway6_follows_v4;
+@@ -80 +82,2 @@
+-	if (!parse_mac(gateway6, gateway6_mac))
++	gateway6_follows_v4 = !parse_mac(gateway6, gateway6_mac);
++	if (gateway6_follows_v4)
+@@ -107,0 +111,30 @@
++}
++
++// Only the parent has the other end of this datagram socket. Apply updates
++// on the packet thread, before processing another frame, even when idle.
++bool macsend_wait(int tunnel)
++{
++	struct pollfd fds[] = {{STDIN_FILENO, POLLIN, 0}, {tunnel, POLLIN, 0}};
++	for (;;)
++	{
++		if (poll(fds, 2, -1) < 0)
++		{
++			if (errno == EINTR) continue;
++			return false;
++		}
++		if ((fds[0].revents | fds[1].revents) & (POLLERR | POLLHUP | POLLNVAL))
++			return false;
++		if (fds[0].revents & POLLIN)
++		{
++			uint8_t mac[ETHER_ADDR_LEN + 1];
++			if (recv(STDIN_FILENO, mac, sizeof(mac), 0) != ETHER_ADDR_LEN ||
++				(mac[0] & 1) || !memcmp(mac, (uint8_t[ETHER_ADDR_LEN]){0}, ETHER_ADDR_LEN))
++				return false;
++			memcpy(gateway4_mac, mac, ETHER_ADDR_LEN);
++			if (gateway6_follows_v4)
++				memcpy(gateway6_mac, mac, ETHER_ADDR_LEN);
++			if (send(STDIN_FILENO, mac, ETHER_ADDR_LEN, 0) != ETHER_ADDR_LEN)
++				return false;
++		}
++		if (fds[1].revents & POLLIN) return true;
++	}
+--- a/nfq/nfqws.c
++++ b/nfq/nfqws.c
+@@ -15,0 +16 @@
++#include "macsend.h"
+@@ -390,0 +392 @@
++	const bool gateway_control = getenv("ZAPRET_GATEWAY_CONTROL") != NULL;
+@@ -445,0 +448,6 @@
++		if (gateway_control && !macsend_wait(fd))
++		{
++			DLOG_ERR("gateway control socket failed\n");
++			close(fd);
++			return 1;
++		}

@@ -52,7 +52,10 @@ pub(super) fn start(net: Network) -> Result<Service> {
                 engine: None,
             });
         };
-        start_engine(&net, profile, dst, &Path::new(INSTALL).join("engine"))
+        // Each disposable test engine needs the current next hop.
+        let current = super::choose_network()?;
+        ensure!(net.same_path(&current), "Network changed before probe");
+        start_engine(&current, profile, dst, &Path::new(INSTALL).join("engine"))
     })
 }
 

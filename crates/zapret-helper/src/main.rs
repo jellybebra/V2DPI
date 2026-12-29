@@ -1,6 +1,7 @@
 //! Root helper with a deliberately small local API. Never modifies
 //! other PF anchors or unrelated processes. The owned TUN handles system routing.
 mod custom;
+mod gateway;
 mod network;
 mod policy;
 mod strategies;
@@ -1025,7 +1026,7 @@ fn worker(
     if capture {
         network::check_tun()?;
     }
-    let network = preflight(port, &directory, true, &selection)?;
+    let mut network = preflight(port, &directory, true, &selection)?;
     ensure!(
         expected_network
             .as_ref()
@@ -1049,6 +1050,7 @@ fn worker(
         .write(true)
         .mode(0o600)
         .open(stage.path().join("engine.log"))?;
+    let (control, engine_control) = gateway::channel()?;
     let mut command = Command::new(directory.join("utunws"));
     command
         .args(effective_selection.args(&directory, true)?)
@@ -1057,7 +1059,8 @@ fn worker(
         .env("ZAPRET_IFACE", &network.interface)
         .env("ZAPRET_GATEWAY_MAC", &network.mac)
         .env("ZAPRET_UTUN_UNIT", unit.to_string())
-        .stdin(Stdio::null())
+        .env("ZAPRET_GATEWAY_CONTROL", "1")
+        .stdin(Stdio::from(OwnedFd::from(engine_control)))
         .stdout(log.try_clone()?)
         .stderr(log);
     // Keep children in the launchd job's process group. If macOS eventually
@@ -1181,10 +1184,7 @@ fn worker(
     while !STOP.load(Ordering::SeqCst) && parent_alive() {
         runtime.children_alive()?;
         if network_check.elapsed() >= Duration::from_secs(2) {
-            ensure!(
-                choose_network()? == network,
-                "Physical network changed; proxy stopped"
-            );
+            network.refresh_gateway(choose_network()?, &selection, &control)?;
             network_check = Instant::now();
         }
         thread::sleep(Duration::from_millis(100));
