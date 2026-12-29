@@ -638,16 +638,24 @@ mod tests {
             let names = doc["lists"][file].as_str().unwrap();
             let expected = (1..=99)
                 .map(|n| format!("^rr{n}---sn-hxb54vo-gv8s.googlevideo.com"))
-                .chain(["^rr4---sn-aj5go5-53.googlevideo.com".to_owned()]);
+                .chain([
+                    "^rr4---sn-aj5go5-53.googlevideo.com".to_owned(),
+                    "^rr8---sn-gvnuxaxjvh-3ggl.googlevideo.com".to_owned(),
+                ]);
             assert!(names.lines().eq(expected), "{id}");
         }
         assert_eq!(matched, 5);
     }
 
     #[test]
-    fn youtube_backup_keeps_the_syn_window_with_or_without_a_cached_hostname() {
-        let host = "--hostlist-domains=^rr4---sn-aj5go5-53.googlevideo.com";
-        let ip = "173.194.151.68";
+    fn youtube_caches_keep_the_syn_window_with_or_without_a_cached_hostname() {
+        check_youtube_window("rr4---sn-aj5go5-53.googlevideo.com", "173.194.151.68");
+        check_youtube_window("rr1---sn-aj5goc-5j.googlevideo.com", "173.194.164.209");
+    }
+
+    fn check_youtube_window(name: &str, ip: &str) {
+        let host = format!("--hostlist-domains=^{name}");
+        let host = host.as_str();
         let mut matched = 0;
         for (id, doc) in documents() {
             let args = doc["dpiArguments"].as_array().unwrap();
@@ -682,7 +690,7 @@ mod tests {
                 sections[cached],
                 [
                     "--filter-tcp=443",
-                    "--ipset-ip=173.194.151.68/32",
+                    &format!("--ipset-ip={ip}/32"),
                     host,
                     "--dpi-desync=multidisorder",
                     "--dpi-desync-split-pos=1,midsld",
