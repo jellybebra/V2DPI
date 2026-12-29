@@ -135,14 +135,24 @@ pub enum Telegram {
     Proton,
 }
 
-// Only exits supported by the Telegram bridge. A missing choice follows the
-// catalog, including profiles saved before the separate selector existed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+// Older built-in profiles used "direct" or omitted the field for Auto.
+// Personal JSON profiles keep their own telegramWsFallback semantics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TelegramFallback {
-    Direct,
+    #[default]
+    #[serde(alias = "direct")]
     Warp,
     Vless,
+}
+
+impl TelegramFallback {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Warp => "warp",
+            Self::Vless => "vless",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -178,8 +188,8 @@ pub struct Routes {
     #[serde(skip_serializing)]
     pub ai: Option<TrafficRoute>,
     pub telegram: Telegram,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub telegram_fallback: Option<TelegramFallback>,
+    #[serde(default)]
+    pub telegram_fallback: TelegramFallback,
     #[serde(alias = "other", deserialize_with = "RknRoutes::read")]
     pub rkn: RknRoutes,
     pub remaining: TrafficRoute,
@@ -190,9 +200,6 @@ pub struct BuiltIn {
     pub revision: u64,
     pub entry: Entry,
     pub routes: Routes,
-    // Read-only label for Auto, computed from the actual composed policy.
-    #[serde(rename = "telegramAuto", skip_serializing_if = "Option::is_none")]
-    pub telegram_auto: Option<String>,
 }
 
 impl Routes {
@@ -221,7 +228,7 @@ impl Routes {
             twitter: Service::Vless,
             ai: None,
             telegram: Telegram::Vless,
-            telegram_fallback: None,
+            telegram_fallback: TelegramFallback::default(),
             rkn: RknRoutes::new(Service::Vless, RknExit::Vless),
             remaining: TrafficRoute::Vless,
         }
@@ -242,7 +249,10 @@ impl Routes {
                 if id == "discord-vless" {
                     routes.discord = Service::Vless;
                 }
-                if id != "telegram-ws" {
+                if id == "telegram-ws" {
+                    // This specific v3 template explicitly selected VLESS.
+                    routes.telegram_fallback = TelegramFallback::Vless;
+                } else {
                     routes.telegram = Telegram::Vless;
                 }
             }
@@ -292,7 +302,9 @@ impl Catalog {
             .map(|r| std::mem::take(&mut r.my_rules))
             .unwrap_or_default();
         // A dormant preference must not defeat full-tunnel template matching.
-        let fallback = routes.as_mut().and_then(|r| r.telegram_fallback.take());
+        let fallback = routes
+            .as_mut()
+            .map(|r| std::mem::take(&mut r.telegram_fallback));
         let (chatgpt, foreign) = if let Some(r) = &mut routes {
             let hop = r.wireguard_via.take();
             let legacy = if hop.is_some() && !r.uses_proton() {
@@ -322,7 +334,7 @@ impl Catalog {
             } else if routes == Routes::full_vless(TrafficRoute::Direct) {
                 self.source("all-except-ru-vless")?.document.clone()
             } else {
-                self.services(routes.clone())?
+                self.services(&routes, fallback.unwrap_or_default())?
             };
             (
                 Entry {
@@ -354,28 +366,27 @@ impl Catalog {
                 .iter()
                 .position(|r| r["action"] == "sniff")
                 .context("Нет правила распознавания доменов")?;
-            let [mut sites, mut gemini] = foreign_rules(self, mixed)?;
-            let mut overrides = Vec::new();
-            if chatgpt != foreign {
-                let mut openai = sites.clone();
-                array(&mut openai["domain_suffix"])?.retain(|d| self.in_group("openai", d));
-                ensure!(
-                    contains(&openai["domain_suffix"], "chatgpt.com")
-                        && contains(&openai["domain_suffix"], "openai.com"),
-                    "В каталоге нет доменов ChatGPT"
-                );
-                array(&mut sites["domain_suffix"])?.retain(|name| !self.in_group("openai", name));
-                if chatgpt == ForeignExit::Proton {
-                    openai["outbound"] = json!("proton");
-                }
-                overrides.push(openai);
-            }
-            if foreign == ForeignExit::Proton {
-                sites["outbound"] = json!("proton");
-                gemini["outbound"] = json!("proton");
-            }
-            overrides.extend([sites, gemini]);
+            let overrides = self.foreign_rules(mixed, chatgpt, foreign)?;
             rules.splice(sniff + 1..sniff + 1, overrides);
+        }
+        if let Some(fallback) = fallback {
+            routes.telegram_fallback = fallback;
+        }
+        if routes.telegram == Telegram::Ws {
+            let reserve = routes.telegram_fallback.tag();
+            entry.document["telegramWsFallback"] = json!(reserve);
+            // This v3 snapshot only had the TCP bridge. Add the same coverage
+            // for domains and other ports as in a newly configured profile.
+            if entry.id == "direct-zapret" {
+                let ws = find_rule(&entry.document, |r| r["outbound"] == "telegram-ws")?;
+                let rules = array(&mut entry.document["routing"]["rules"])?;
+                let index = rules
+                    .iter()
+                    .position(|r| r["action"] == "sniff")
+                    .context("Нет правила распознавания доменов")?
+                    + 1;
+                rules.splice(index..index, self.telegram_rules(&ws, reserve)?);
+            }
         }
         routes.foreign = foreign;
         routes.chatgpt = Some(chatgpt);
@@ -389,25 +400,52 @@ impl Catalog {
             self.apply_overrides(&mut entry.document, &overrides)?;
             routes.my_rules = overrides;
         }
-        routes.telegram_fallback = fallback;
-        let mut telegram_auto = None;
-        if routes.telegram == Telegram::Ws {
-            let doc = &mut entry.document;
-            telegram_auto = v2dpi_profile::transport::telegram_fallback(
-                &doc["routing"],
-                doc["telegramWsFallback"].as_str(),
-            )
-            .map(str::to_owned);
-            if let Some(exit) = fallback {
-                doc["telegramWsFallback"] = json!(exit);
-            }
-        }
         Ok(BuiltIn {
             revision: self.revision,
             entry,
             routes,
-            telegram_auto,
         })
+    }
+
+    fn foreign_rules(
+        &self,
+        mixed: &Value,
+        chatgpt: ForeignExit,
+        foreign: ForeignExit,
+    ) -> Result<Vec<Value>> {
+        let mut sites = find_rule(mixed, |r| contains(&r["domain_suffix"], "openai.com"))?;
+        array(&mut sites["domain_suffix"])?.retain(|d| self.foreign_site(d));
+        let mut selected = Vec::new();
+        if chatgpt != foreign {
+            let mut openai = sites.clone();
+            array(&mut openai["domain_suffix"])?.retain(|d| self.in_group("openai", d));
+            ensure!(
+                contains(&openai["domain_suffix"], "chatgpt.com")
+                    && contains(&openai["domain_suffix"], "openai.com"),
+                "В каталоге нет доменов ChatGPT"
+            );
+            array(&mut sites["domain_suffix"])?.retain(|name| !self.in_group("openai", name));
+            openai["outbound"] = json!(chatgpt);
+            selected.push(openai);
+        }
+        sites["outbound"] = json!(foreign);
+        selected.push(sites);
+        // Keep each signed rule intact, including any port or protocol limits.
+        for mut rule in rules(mixed)?
+            .iter()
+            .filter(|r| foreign_service_rule(r))
+            .cloned()
+        {
+            rule["outbound"] = json!(foreign);
+            selected.push(rule);
+        }
+        for host in FOREIGN_SERVICES {
+            ensure!(
+                selected.iter().any(|r| contains(&r["domain"], host)),
+                "В каталоге нет правила для {host}"
+            );
+        }
+        Ok(selected)
     }
 
     // Resolve the shared exit once, after service and region precedence has
@@ -502,7 +540,19 @@ impl Catalog {
         Ok(all)
     }
 
-    fn services(&self, options: Routes) -> Result<Value> {
+    fn telegram_rules(&self, ws: &Value, tag: &str) -> Result<[Value; 2]> {
+        let domains = &self.shared["domains"]["telegram"];
+        ensure!(
+            contains(domains, "telegram.org") && ws["ip_cidr"].is_array(),
+            "В каталоге нет доменов или сетей Telegram"
+        );
+        Ok([
+            json!({"domain_suffix": domains, "outbound": tag}),
+            json!({"ip_cidr": ws["ip_cidr"], "outbound": tag}),
+        ])
+    }
+
+    fn services(&self, options: &Routes, fallback: TelegramFallback) -> Result<Value> {
         let local = &self.source("direct-zapret")?.document;
         let mixed = &self.source("youtube-3ggl-direct")?.document;
         let warp = &self.source("warp-zapret")?.document;
@@ -548,31 +598,15 @@ impl Catalog {
         let mut service_rules = vec![discord_domains];
 
         let ws = find_rule(local, |r| r["outbound"] == "telegram-ws")?;
-        let telegram_ips = find_rule(mixed, |r| r["ip_cidr"] == ws["ip_cidr"])?;
-        let mut telegram_domains =
-            find_rule(mixed, |r| contains(&r["domain_suffix"], "telegram.org"))?;
-        array(&mut telegram_domains["domain_suffix"])?.retain(|d| self.in_group("telegram", d));
-        match options.telegram {
-            Telegram::Ws => match without_zapret {
-                RknExit::Auto | RknExit::Proton => (),
-                RknExit::Warp => doc["telegramWsFallback"] = json!("warp"),
-                RknExit::Vless => {
-                    doc["telegramWsFallback"] =
-                        self.source("telegram-ws")?.document["telegramWsFallback"].clone()
-                }
-            },
-            Telegram::Vless | Telegram::Warp | Telegram::Proton => {
-                let mut ips = telegram_ips.clone();
-                let tag = match options.telegram {
-                    Telegram::Warp => "warp",
-                    Telegram::Proton => "proton",
-                    _ => "vless",
-                };
-                telegram_domains["outbound"] = json!(tag);
-                ips["outbound"] = json!(tag);
-                service_rules.extend([telegram_domains, ips]);
-            }
-        }
+        // The narrow TCP bridge goes before sniffing. Telegram HTTPS by
+        // name, UDP and other TCP ports use the same exit as bridge failures.
+        let tag = match options.telegram {
+            Telegram::Ws => fallback.tag(),
+            Telegram::Warp => "warp",
+            Telegram::Vless => "vless",
+            Telegram::Proton => "proton",
+        };
+        service_rules.extend(self.telegram_rules(&ws, tag)?);
 
         add_youtube(self, &mut doc, local, options.youtube, &mut service_rules)?;
         // Keep zapret's SNI rewrites and QUIC exceptions only for services
@@ -632,9 +666,10 @@ impl Catalog {
             if youtube_rule(&rule)
                 || meta_rule(&rule)
                 || twitter_rule(&rule)
+                || foreign_service_rule(&rule)
                 || contains(&rule["process_name"], "Discord.exe")
                 || rule["outbound"] == "telegram-ws"
-                || (rule["ip_cidr"] == telegram_ips["ip_cidr"] && options.telegram != Telegram::Ws)
+                || rule["ip_cidr"] == ws["ip_cidr"]
             {
                 continue;
             }
@@ -660,15 +695,8 @@ impl Catalog {
                         && !self.in_group("twitter", d)
                         && !contains(&discord_names, d.as_str().unwrap_or_default())
                         && !self.foreign_site(d)
-                        && (options.telegram == Telegram::Ws || !self.in_group("telegram", d))
+                        && !self.in_group("telegram", d)
                 });
-                if domains.is_empty() {
-                    continue;
-                }
-            }
-            if contains(&rule["domain"], "gemini.google.com") {
-                let domains = array(&mut rule["domain"])?;
-                domains.retain(|d| !self.in_group("gemini", d));
                 if domains.is_empty() {
                     continue;
                 }
@@ -868,18 +896,16 @@ fn twitter_rule(rule: &Value) -> bool {
         Some("abs.twimg.com" | "pbs.twimg.com" | "video.twimg.com")
     )
 }
-// Extract only the services requiring a foreign exit. Shared sign-in hosts
-// and Telegram stay on their own catalog routes. Without a server, the
-// transport maps VLESS to a blocked outbound, never to the default route.
-fn foreign_rules(catalog: &Catalog, mixed: &Value) -> Result<[Value; 2]> {
-    let mut sites = find_rule(mixed, |r| contains(&r["domain_suffix"], "openai.com"))?;
-    array(&mut sites["domain_suffix"])?.retain(|d| catalog.foreign_site(d));
-    let mut gemini = find_rule(mixed, |r| contains(&r["domain"], "gemini.google.com"))?;
-    array(&mut gemini["domain"])?.retain(|d| catalog.in_group("gemini", d));
-    for rule in [&mut sites, &mut gemini] {
-        rule["outbound"] = json!("vless");
-    }
-    Ok([sites, gemini])
+// The signed catalog groups Google sign-in with AI Studio, the Office
+// installer with its region check and the Twitch API with its playlist.
+// Match the exact-name groups before inferring RKN routes from their exit.
+const FOREIGN_SERVICES: [&str; 3] = ["gemini.google.com", "gql.twitch.tv", "ecs.office.com"];
+
+fn foreign_service_rule(rule: &Value) -> bool {
+    rule["outbound"] == "vless"
+        && FOREIGN_SERVICES
+            .iter()
+            .any(|host| contains(&rule["domain"], host))
 }
 
 fn youtube_rule(rule: &Value) -> bool {
@@ -963,9 +989,18 @@ mod tests {
                         .unwrap()
                         .retain(|d| !catalog.in_group("openai", d));
                 } else {
-                    array(&mut doc["routing"]["rules"])
-                        .unwrap()
-                        .drain(index..index + 2);
+                    // A full tunnel originally had only a final exit. Verify
+                    // each inserted service still takes VLESS before comparing.
+                    let rules = array(&mut doc["routing"]["rules"]).unwrap();
+                    let sites = rules.remove(index);
+                    assert_eq!(sites["outbound"], "vless");
+                    assert!(contains(&sites["domain_suffix"], "claude.ai"));
+                    for host in FOREIGN_SERVICES {
+                        assert!(rules
+                            .iter()
+                            .any(|r| r["outbound"] == "vless" && contains(&r["domain"], host)));
+                    }
+                    rules.retain(|rule| !foreign_service_rule(rule));
                 }
                 assert_eq!(doc, expected);
             }
@@ -990,7 +1025,7 @@ mod tests {
             built.routes.rkn,
             RknRoutes::new(Service::Zapret, RknExit::Warp)
         );
-        assert_eq!(built.telegram_auto.as_deref(), Some("warp"));
+        assert_eq!(built.routes.telegram_fallback, TelegramFallback::Warp);
         let doc = &built.entry.document;
         assert_eq!(doc["routing"]["final"], "direct");
         assert_eq!(doc["dns"]["final"], "direct-doh");
@@ -998,8 +1033,10 @@ mod tests {
         for (host, tag) in [
             ("rutracker.org", "dpi"),
             ("vercel.app", "dpi"),
-            ("portwatch-vi.xyz", "warp"),
-            ("officecdn.microsoft.com", "warp"),
+            ("portwatch-vi.xyz", "dpi"),
+            ("fluxer.media", "warp"),
+            ("ecs.office.com", "vless"),
+            ("officecdn.microsoft.com", "vless"),
         ] {
             let rule = find_rule(doc, |r| {
                 r["outbound"].is_string()
@@ -1014,7 +1051,8 @@ mod tests {
         assert_eq!(restored.entry.document, *doc);
         let previous = catalog.built_in("recommended:direct-zapret", None).unwrap();
         assert_eq!(previous.routes.rkn.without_zapret, RknExit::Auto);
-        assert!(!needs(&previous.entry.document, "warp"));
+        assert_eq!(previous.entry.document["telegramWsFallback"], "warp");
+        assert!(needs(&previous.entry.document, "warp"));
     }
 
     #[test]
@@ -1093,15 +1131,23 @@ mod tests {
                 for (host, expected) in [
                     ("rutracker.org", first),
                     ("vercel.app", first),
-                    ("portwatch-vi.xyz", second.unwrap_or(default)),
-                    ("officecdn.microsoft.com", second.unwrap_or(default)),
-                    ("accounts.google.com", second.unwrap_or(default)),
+                    ("portwatch-vi.xyz", first),
+                    ("fluxer.media", second.unwrap_or(default)),
+                    ("ecs.office.com", "vless"),
+                    ("officecdn.microsoft.com", "vless"),
+                    ("accounts.google.com", "vless"),
+                    ("www.googleapis.com", "vless"),
+                    ("play.googleapis.com", default),
                     ("gemini.google.com", "vless"),
+                    ("gql.twitch.tv", "vless"),
+                    ("usher.ttvnw.net", "vless"),
                     ("telegram.org", "warp"),
                     ("youtube.com", "dpi"),
                 ] {
                     let matches = |r: &Value| {
-                        contains(&r["domain"], host) || contains(&r["domain_suffix"], host)
+                        (contains(&r["domain"], host) || contains(&r["domain_suffix"], host))
+                            && (host != "fluxer.media"
+                                || (r["network"] == "tcp" && r["port"] == 443))
                     };
                     let tag = ordered
                         .iter()
@@ -1154,78 +1200,91 @@ mod tests {
                 .iter()
                 .position(|r| contains(&r["domain_suffix"], "ru"))
                 .unwrap();
-            for host in ["rutracker.org", "vercel.app"] {
+            for host in ["rutracker.org", "portwatch-vi.xyz", "vercel.app"] {
                 assert!(ordered[..region].iter().any(|r| {
                     r["outbound"] == doc["routing"]["final"]
                         && (contains(&r["domain"], host) || contains(&r["domain_suffix"], host))
                 }));
             }
-            for host in ["portwatch-vi.xyz", "officecdn.microsoft.com"] {
-                assert!(!ordered.iter().any(|r| {
-                    contains(&r["domain"], host) || contains(&r["domain_suffix"], host)
-                }));
-            }
+            assert!(!ordered
+                .iter()
+                .any(|r| contains(&r["domain_suffix"], "fluxer.media")
+                    && r["network"] == "tcp"
+                    && r["port"] == 443));
         }
     }
 
     #[test]
-    fn telegram_override_changes_only_the_bridge_and_auto_restores_legacy_policy() {
+    fn telegram_reserve_is_independent_of_rkn_and_handles_all_other_telegram_traffic() {
         let catalog = bundled();
-        for (first, second, remaining, auto) in [
-            (
-                Service::Zapret,
-                RknExit::Auto,
-                TrafficRoute::Direct,
-                "direct",
-            ),
-            (Service::Zapret, RknExit::Auto, TrafficRoute::Warp, "warp"),
-            (Service::Zapret, RknExit::Auto, TrafficRoute::Vless, "vless"),
-            (
-                Service::Zapret,
-                RknExit::Vless,
-                TrafficRoute::Direct,
-                "vless",
-            ),
-            (Service::Zapret, RknExit::Warp, TrafficRoute::Direct, "warp"),
-            (Service::Vless, RknExit::Vless, TrafficRoute::Warp, "vless"),
-            (Service::Warp, RknExit::Warp, TrafficRoute::Vless, "warp"),
-            (Service::Vless, RknExit::Warp, TrafficRoute::Direct, "warp"),
-            (Service::Warp, RknExit::Vless, TrafficRoute::Direct, "vless"),
-            (
-                Service::Zapret,
-                RknExit::Proton,
-                TrafficRoute::Proton,
-                "wireguard-warp",
-            ),
+        for rkn in [
+            RknExit::Auto,
+            RknExit::Warp,
+            RknExit::Vless,
+            RknExit::Proton,
         ] {
-            let old = Routes {
-                rkn: RknRoutes::new(first, second),
-                remaining,
-                ..Default::default()
-            };
-            let legacy = catalog.built_in("", Some(old.clone())).unwrap();
-            assert_eq!(legacy.telegram_auto.as_deref(), Some(auto));
-            assert!(json!(legacy.routes).get("telegramFallback").is_none());
-            for (choice, tag) in [
-                (TelegramFallback::Direct, "direct"),
-                (TelegramFallback::Warp, "warp"),
-                (TelegramFallback::Vless, "vless"),
+            for (saved, tag) in [
+                (None, "warp"),
+                (Some("direct"), "warp"),
+                (Some("warp"), "warp"),
+                (Some("vless"), "vless"),
             ] {
-                let mut saved = json!(old);
-                saved["telegramFallback"] = json!(tag);
-                let mut configured = catalog
-                    .built_in("", Some(serde_json::from_value(saved).unwrap()))
+                let mut options = json!(Routes {
+                    rkn: RknRoutes::new(Service::Zapret, rkn),
+                    ..Default::default()
+                });
+                if let Some(value) = saved {
+                    options["telegramFallback"] = json!(value);
+                } else {
+                    options.as_object_mut().unwrap().remove("telegramFallback");
+                }
+                let built = catalog
+                    .built_in("", Some(serde_json::from_value(options).unwrap()))
                     .unwrap();
-                assert_eq!(configured.routes.telegram_fallback, Some(choice));
-                assert_eq!(configured.telegram_auto, legacy.telegram_auto);
-                let mut expected = legacy.entry.document.clone();
-                expected["telegramWsFallback"] = json!(tag);
-                assert_eq!(configured.entry.document, expected);
-                validation::parse(&expected.to_string()).unwrap();
-                assert!(needs(&expected, tag));
-                configured.routes.telegram_fallback = None;
-                let reset = catalog.built_in("", Some(configured.routes)).unwrap();
-                assert_eq!(reset.entry.document, legacy.entry.document);
+                let doc = &built.entry.document;
+                assert_eq!(json!(built.routes)["telegramFallback"], tag);
+                assert_eq!(doc["telegramWsFallback"], tag);
+                assert!(needs(doc, tag));
+                validation::parse(&doc.to_string()).unwrap();
+                let rules = rules(doc).unwrap();
+                let sniff = rules.iter().position(|r| r["action"] == "sniff").unwrap();
+                let ws = find_rule(doc, |r| r["outbound"] == "telegram-ws").unwrap();
+                assert!(rules[..sniff].contains(&ws));
+                assert_eq!(ws["network"], "tcp");
+                assert_eq!(ws["port"], json!([80, 443, 5222]));
+                let other = json!({"ip_cidr": ws["ip_cidr"], "outbound": tag});
+                assert!(rules[sniff + 1..].contains(&other));
+                assert_eq!(
+                    rules
+                        .iter()
+                        .filter(|r| r["ip_cidr"] == ws["ip_cidr"])
+                        .count(),
+                    2
+                );
+                for name in catalog.shared["domains"]["telegram"].as_array().unwrap() {
+                    let mut matching = rules
+                        .iter()
+                        .filter(|r| contains(&r["domain_suffix"], name.as_str().unwrap()));
+                    assert_eq!(matching.next().unwrap()["outbound"], tag, "{name}");
+                    assert!(
+                        matching.next().is_none(),
+                        "shadowed Telegram rule for {name}"
+                    );
+                }
+                let fluxer = rules.iter().find(|r| {
+                    contains(&r["domain_suffix"], "fluxer.media")
+                        && r["network"] == "tcp"
+                        && r["port"] == 443
+                });
+                assert_eq!(
+                    fluxer.and_then(|r| r["outbound"].as_str()),
+                    match rkn {
+                        RknExit::Proton => Some("wireguard-warp"),
+                        other => other.tag(),
+                    }
+                );
+                let restored = catalog.built_in("", Some(built.routes)).unwrap();
+                assert_eq!(restored.entry.document, *doc);
             }
         }
     }
@@ -1247,14 +1306,14 @@ mod tests {
         ] {
             let original = catalog.built_in("", Some(routes.clone())).unwrap();
             let mut selected = routes;
-            selected.telegram_fallback = Some(TelegramFallback::Warp);
+            selected.telegram_fallback = TelegramFallback::Vless;
             let mut built = catalog.built_in("", Some(selected)).unwrap();
-            assert!(built.telegram_auto.is_none());
+            assert!(built.entry.document.get("telegramWsFallback").is_none());
             assert_eq!(built.entry.document, original.entry.document);
-            assert_eq!(built.routes.telegram_fallback, Some(TelegramFallback::Warp));
+            assert_eq!(built.routes.telegram_fallback, TelegramFallback::Vless);
             built.routes.telegram = Telegram::Ws;
             let restored = catalog.built_in("", Some(built.routes)).unwrap();
-            assert_eq!(restored.entry.document["telegramWsFallback"], "warp");
+            assert_eq!(restored.entry.document["telegramWsFallback"], "vless");
         }
         for invalid in ["proton", "ws", "auto", "anything"] {
             let mut saved = json!(Routes::default());
@@ -1329,8 +1388,8 @@ mod tests {
                     rkn: RknRoutes::new(Service::Zapret, RknExit::Proton),
                     ..base.clone()
                 },
-                "domain",
-                "portwatch-vi.xyz",
+                "domain_suffix",
+                "fluxer.media",
             ),
             (
                 Routes {
@@ -1350,13 +1409,13 @@ mod tests {
                 let first =
                     |key: &str, value: &str| find_rule(doc, |r| contains(&r[key], value)).unwrap();
                 assert_eq!(first(field, target)["outbound"], tag, "{choice:?}");
-                assert!(
-                    dns_rules(doc)
-                        .unwrap()
-                        .iter()
-                        .any(|r| contains(&r[field], target) && r["server"] == "wireguard-dns"),
-                    "{choice:?}"
-                );
+                // Fluxer signaling is TCP/443 only. A matching DNS detour
+                // would also change the address used for direct UDP media.
+                let dns_via_proton = dns_rules(doc)
+                    .unwrap()
+                    .iter()
+                    .any(|r| contains(&r[field], target) && r["server"] == "wireguard-dns");
+                assert_eq!(dns_via_proton, target != "fluxer.media", "{choice:?}");
                 assert_eq!(first("domain_suffix", "chatgpt.com")["outbound"], "vless");
                 if choice.telegram == Telegram::Proton {
                     assert_eq!(first("ip_cidr", "149.154.160.0/20")["outbound"], tag);
@@ -1385,6 +1444,64 @@ mod tests {
                     catalog.built_in("", Some(restored)).unwrap().entry.document,
                     *doc
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn foreign_services_are_independent_of_both_rkn_choices() {
+        let catalog = bundled();
+        for (foreign, tag) in [
+            (ForeignExit::Vless, "vless"),
+            (ForeignExit::Proton, "wireguard-warp"),
+        ] {
+            for rkn in rkn_combinations() {
+                let routes = Routes {
+                    foreign,
+                    rkn,
+                    ..Default::default()
+                };
+                let built = catalog.built_in("", Some(routes)).unwrap();
+                let doc = &built.entry.document;
+                let rules = rules(doc).unwrap();
+                for host in [
+                    "accounts.google.com",
+                    "www.googleapis.com",
+                    "ecs.office.com",
+                    "officecdn.microsoft.com",
+                    "f.c2r.ts.cdn.office.net",
+                    "mrodevicemgr.officeapps.live.com",
+                    "gql.twitch.tv",
+                    "usher.ttvnw.net",
+                ] {
+                    let mut exact = rules
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, r)| contains(&r["domain"], host));
+                    let (index, rule) = exact
+                        .next()
+                        .unwrap_or_else(|| panic!("missing {host} for {rkn:?}"));
+                    assert!(exact.next().is_none(), "duplicate route for {host}");
+                    assert_eq!(rule["outbound"], tag);
+                    assert!(rule.get("network").is_none());
+                    assert!(rule.get("port").is_none());
+                    if let Some(suffix) = host
+                        .strip_prefix("gql.")
+                        .or_else(|| host.strip_prefix("usher."))
+                    {
+                        let general = rules
+                            .iter()
+                            .position(|r| contains(&r["domain_suffix"], suffix))
+                            .unwrap();
+                        assert!(index < general);
+                        assert_eq!(rules[general]["outbound"], "direct");
+                    }
+                    let proton_dns = dns_rules(doc)
+                        .unwrap()
+                        .iter()
+                        .any(|r| contains(&r["domain"], host) && r["server"] == "wireguard-dns");
+                    assert_eq!(proton_dns, foreign == ForeignExit::Proton);
+                }
             }
         }
     }
@@ -1448,6 +1565,7 @@ mod tests {
         for exit in [RknExit::Auto, RknExit::Warp] {
             let choice = Routes {
                 rkn: RknRoutes::new(Service::Zapret, exit),
+                telegram_fallback: TelegramFallback::Vless,
                 wireguard_via: Some(WireGuardHop::Warp),
                 chatgpt: Some(ForeignExit::Vless),
                 ..Default::default()
@@ -1494,9 +1612,24 @@ mod tests {
                         && (contains(&r["domain_suffix"], name) || contains(&r["domain"], name))));
                 }
                 rules.retain(|r| {
-                    !contains(&r["domain_suffix"], "chatgpt.com")
-                        && !contains(&r["domain"], "gemini.google.com")
+                    !contains(&r["domain_suffix"], "chatgpt.com") && !foreign_service_rule(r)
                 });
+            }
+            if entry.id == "direct-zapret" {
+                assert_eq!(
+                    document
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("telegramWsFallback"),
+                    Some(json!("warp"))
+                );
+                let ws = find_rule(&document, |r| r["outbound"] == "telegram-ws").unwrap();
+                let additions = catalog.telegram_rules(&ws, "warp").unwrap();
+                let rules = array(&mut document["routing"]["rules"]).unwrap();
+                for extra in additions {
+                    let index = rules.iter().position(|r| r == &extra).unwrap();
+                    rules.remove(index);
+                }
             }
             assert_eq!(document, entry.document);
             let rebuilt = catalog.built_in("", Some(selected.routes)).unwrap();
@@ -1531,13 +1664,15 @@ mod tests {
                 let mut doc = built.entry.document;
                 doc["name"] = source.document["name"].clone();
                 if ru == TrafficRoute::Direct {
-                    let foreign = foreign_rules(
-                        &catalog,
-                        &catalog.source("youtube-3ggl-direct").unwrap().document,
-                    )
-                    .unwrap();
+                    let foreign = catalog
+                        .foreign_rules(
+                            &catalog.source("youtube-3ggl-direct").unwrap().document,
+                            ForeignExit::Vless,
+                            ForeignExit::Vless,
+                        )
+                        .unwrap();
                     let rules = array(&mut doc["routing"]["rules"]).unwrap();
-                    assert!(rules.windows(2).any(|pair| pair == foreign));
+                    assert!(rules.windows(foreign.len()).any(|group| group == foreign));
                     rules.retain(|rule| !foreign.contains(rule));
                 }
                 assert_eq!(doc, source.document);
@@ -1892,6 +2027,8 @@ mod tests {
                 || options.ru == TrafficRoute::Warp
                 || options.remaining == TrafficRoute::Warp
                 || options.telegram == Telegram::Warp
+                || (options.telegram == Telegram::Ws
+                    && options.telegram_fallback == TelegramFallback::Warp)
                 || services.contains(&Service::Warp),
             "{options:?}"
         );
@@ -1984,11 +2121,13 @@ mod tests {
         if options.rkn.with_zapret == Service::Zapret && options.rkn.without_zapret != RknExit::Auto
         {
             let tag = options.rkn.without_zapret.tag().unwrap();
-            assert_eq!(first("domain", "portwatch-vi.xyz")["outbound"], tag);
+            assert_eq!(first("domain_suffix", "fluxer.media")["outbound"], tag);
             assert_eq!(first("domain_suffix", "vercel.app")["outbound"], "dpi");
-            if options.telegram == Telegram::Ws {
-                assert_eq!(doc["telegramWsFallback"], tag);
-            }
+        }
+        if options.telegram == Telegram::Ws {
+            let reserve = options.telegram_fallback.tag();
+            assert_eq!(doc["telegramWsFallback"], reserve);
+            assert_eq!(first("domain_suffix", "t.me")["outbound"], reserve);
         }
         assert!(
             ordered.iter().position(|r| r["ip_is_private"] == true)
@@ -1997,7 +2136,7 @@ mod tests {
     }
 
     #[test]
-    fn retired_ai_selection_is_ignored_and_shared_logins_are_not_forced_through_vless() {
+    fn retired_ai_selection_does_not_override_google_or_other_applications() {
         let catalog = bundled();
         for ai in [Value::Null, json!("warp"), json!("vless")] {
             let mut saved = serde_json::to_value(Routes {
@@ -2017,9 +2156,24 @@ mod tests {
                 .is_none());
             let doc = &built.entry.document;
             check_choices(built.routes, doc);
-            assert!(!rules(doc).unwrap().iter().any(|r| r["outbound"] == "vless"
-                && (contains(&r["domain_suffix"], "auth0.com")
-                    || contains(&r["domain"], "accounts.google.com"))));
+            for name in ["accounts.google.com", "www.googleapis.com"] {
+                let rule = find_rule(doc, |r| contains(&r["domain"], name)).unwrap();
+                assert!(contains(&rule["domain"], "gemini.google.com"));
+                assert_eq!(rule["outbound"], "vless");
+            }
+            for name in [
+                "play.googleapis.com",
+                "play.google.com",
+                "docs.google.com",
+                "auth0.com",
+            ] {
+                assert!(
+                    !rules(doc).unwrap().iter().any(
+                        |r| contains(&r["domain"], name) || contains(&r["domain_suffix"], name)
+                    ),
+                    "{name}"
+                );
+            }
         }
     }
 

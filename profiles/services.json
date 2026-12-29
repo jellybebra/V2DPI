@@ -35,15 +35,12 @@
     "action": "sniff",
     "timeout": "300ms"
   },
-  "portwatch": {
-    "domain": "portwatch-vi.xyz",
-    "outbound": "vless"
-  },
   "zapretWeb": [
     {
       "action": "reject",
       "domain": [
-        "@rutracker"
+        "@rutracker",
+        "@portwatch"
       ],
       "domain_suffix": "@protonVpn",
       "network": "udp",
@@ -52,7 +49,8 @@
     },
     {
       "domain": [
-        "@rutracker"
+        "@rutracker",
+        "@portwatch"
       ],
       "domain_suffix": "@protonVpn",
       "network": "tcp",
@@ -74,6 +72,12 @@
     "outbound": "direct"
   },
   "tunnelWeb": [
+    {
+      "domain": [
+        "@portwatch"
+      ],
+      "outbound": "vless"
+    },
     {
       "action": "reject",
       "domain": [
@@ -113,8 +117,7 @@
     "domain": [
       "@gemini",
       "accounts.google.com",
-      "www.googleapis.com",
-      "play.googleapis.com"
+      "www.googleapis.com"
     ],
     "outbound": "vless"
   },
@@ -244,7 +247,6 @@
     "domain_suffix": [
       "@telegram",
       "@openai",
-      "auth0.com",
       "@claude",
       "@grok",
       "@notion",

@@ -28,9 +28,8 @@ async function run(scale) {
       { id: 'recommended', name: 'Встроенный профиль', recommended: true },
       { id: 'home', name: 'Тестовый профиль', recommended: false },
     ],
-    routes: { youtube: 'zapret', discord: 'zapret', telegram: 'ws', meta: 'zapret', twitter: 'zapret',
+    routes: { youtube: 'zapret', discord: 'zapret', telegram: 'ws', telegramFallback: 'warp', meta: 'zapret', twitter: 'zapret',
       rkn: { withZapret: 'zapret', withoutZapret: 'warp' }, ru: 'direct', remaining: 'direct' },
-    telegramAuto: 'warp',
     catalogUpdate: { available: false, busy: false },
     selectedServer: 'one', selectedProfile: 'home', enabled: false, busy: false,
     checking: false, auto: false, priority: ['one', 'two'], port: 49956, autostart: false,
@@ -112,8 +111,6 @@ async function run(scale) {
     if (command === 'action' && payload.type === 'selectProfile') state.selectedProfile = payload.id;
     if (command === 'action' && payload.type === 'configureProfile') {
       state.routes = payload.routes;
-      const { withoutZapret } = state.routes.rkn;
-      state.telegramAuto = ['warp', 'vless'].includes(withoutZapret) ? withoutZapret : state.routes.remaining;
       if (payload.proton) state.proton = { original: 'US-FREE#7', selected: payload.proton.server?.name };
       if (payload.removeProton) state.proton = null;
     }
@@ -339,19 +336,22 @@ async function run(scale) {
         }), 'The highlighted row must align with its divider');
         await choose('YouTube', 'VLESS');
         const reserve = selector('Резерв Telegram');
-        assert.equal(await value('Резерв Telegram').innerText(), 'Авто (WARP)');
-        await choose('Резерв Telegram', 'Напрямую');
-        assert.equal(state.routes.telegramFallback, 'direct');
+        assert.equal(await value('Резерв Telegram').innerText(), 'WARP');
+        await reserve.click();
+        await option('VLESS').waitFor();
+        assert.deepEqual(await page.getByRole('option').allTextContents(), ['WARP', 'VLESS']);
+        await option('VLESS').click();
+        await reserve.getByText('VLESS', { exact: true }).waitFor();
+        assert.equal(state.routes.telegramFallback, 'vless');
         await choose('Telegram', 'WARP');
         await reserve.waitFor({ state: 'hidden' });
         await choose('Telegram', 'WebSocket');
-        await reserve.getByText('Напрямую', { exact: true }).waitFor();
+        await reserve.getByText('VLESS', { exact: true }).waitFor();
         await choose('Резерв Telegram', 'WARP');
         assert.equal(state.routes.telegramFallback, 'warp');
-        await choose('Резерв Telegram', 'VLESS');
-        assert.equal(state.routes.telegramFallback, 'vless');
-        await choose('Резерв Telegram', 'Авто');
-        assert.equal(state.routes.telegramFallback, undefined);
+        await choose(tunnel, 'VLESS');
+        assert.equal(await value('Резерв Telegram').innerText(), 'WARP');
+        await choose(tunnel, 'WARP');
         const picker = panel.getByRole('button', { name: 'Сервер Proton VPN' });
         assert.equal(await picker.count(), 0);
         await choose('ChatGPT', 'Proton VPN', true);

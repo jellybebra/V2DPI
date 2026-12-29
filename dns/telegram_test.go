@@ -6,12 +6,41 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
+	"net/netip"
+	"os"
+	"slices"
 	"testing"
 	"time"
 )
+
+func TestTelegramBridgeMatchesCatalog(t *testing.T) {
+	var services struct {
+		Telegram struct {
+			Networks []netip.Prefix `json:"ip_cidr"`
+		} `json:"telegram"`
+	}
+	data, err := os.ReadFile("../profiles/services.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &services); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(telegramRanges, services.Telegram.Networks) {
+		t.Fatalf("Telegram bridge %v, catalog %v", telegramRanges, services.Telegram.Networks)
+	}
+	for _, adjacent := range []string{"95.161.76.99", "95.161.76.101"} {
+		for _, prefix := range telegramRanges {
+			if prefix.Contains(netip.MustParseAddr(adjacent)) {
+				t.Fatalf("unexpected Telegram bridge destination %s", adjacent)
+			}
+		}
+	}
+}
 
 // Obfuscated abridged framing, as used for direct connections by Telegram Desktop.
 func desktopInit(dc int16) []byte {

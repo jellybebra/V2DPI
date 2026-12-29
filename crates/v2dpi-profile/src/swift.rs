@@ -105,6 +105,19 @@ pub unsafe extern "C" fn v2dpi_finder_source_error(text: *const u8, len: usize) 
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn v2dpi_serverless_builtin(data: *const u8, len: usize) -> *mut c_char {
+    if data.is_null() {
+        return ptr::null_mut();
+    }
+    let bytes = unsafe { slice::from_raw_parts(data, len) };
+    let Ok(mut routing) = serde_json::from_slice(bytes) else {
+        return ptr::null_mut();
+    };
+    crate::transport::serverless_builtin(&mut routing);
+    CString::new(routing.to_string()).map_or(ptr::null_mut(), CString::into_raw)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn v2dpi_uses_exit(data: *const u8, len: usize, tag: *const c_char) -> bool {
     if data.is_null() || tag.is_null() {
         return false;

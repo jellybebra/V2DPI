@@ -12,7 +12,7 @@ export function usesVless(json: string) {
 
 export async function previewRoutes(current: Snapshot, routes: Routes): Promise<Snapshot> {
   const builtIn = current.profiles.find(p => p.recommended)!
-  type BuiltIn = { routes: Routes; entry: { document: object }; telegramAuto?: string }
+  type BuiltIn = { routes: Routes; entry: { document: object } }
   const built: BuiltIn = isTauri()
     ? await invoke<BuiltIn>("preview_profile", { routes })
     : await fetch("/__preview/profile", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(routes) }).then(async r => {
@@ -21,7 +21,7 @@ export async function previewRoutes(current: Snapshot, routes: Routes): Promise<
       })
   const json = JSON.stringify(built.entry.document, null, 2)
   return {
-    ...current, telegramAuto: built.telegramAuto,
+    ...current,
     youtubeStatus: routes.youtube === "zapret" ? current.youtubeStatus : undefined, youtubeExclusions: routes.youtube === "zapret" ? current.youtubeExclusions : undefined, routes: built.routes, selectedProfile: builtIn.id, needsVless: usesVless(json),
     profiles: current.profiles.map(p => p.recommended ? { ...p, document: json } : p),
   }

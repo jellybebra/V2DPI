@@ -36,6 +36,15 @@ pub enum ServerRoute {
     Priority(Vec<String>),
 }
 impl ServerRoute {
+    pub fn connection_profile(&self, json: &str, built_in: bool) -> Result<String, String> {
+        let mut profile = validation::parse(json).map_err(|e| e.to_string())?;
+        if built_in && matches!(self, Self::WithoutServer) {
+            v2dpi_profile::transport::serverless_builtin(&mut profile["routing"]);
+            return Ok(profile.to_string());
+        }
+        Ok(json.to_owned())
+    }
+
     pub fn parse(&self) -> anyhow::Result<v2dpi_profile::priority::Route> {
         let links = match self {
             Self::WithoutServer => anyhow::bail!("VLESS-сервер не выбран"),

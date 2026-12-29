@@ -332,9 +332,6 @@ impl Mode {
                                "process_name":s["discordVoice"]["process_name"]}));
         }
         add(routes, &["githubAssets", "instagramQuic", "sniff"]);
-        if mixed {
-            add(routes, &["portwatch"]);
-        }
         if zapret {
             add(routes, &["zapretWeb", "steam"]);
         } else {
@@ -484,6 +481,62 @@ mod tests {
             expand("^@rutracker"),
             group.iter().map(|d| format!("^{d}")).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn portwatch_uses_the_same_exact_https_strategy_in_every_zapret_template() {
+        let host = "portwatch-vi.xyz";
+        for (id, doc) in documents() {
+            let routes: Vec<_> = doc["routing"]["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| {
+                    r["domain"]
+                        .as_array()
+                        .is_some_and(|ds| ds.iter().any(|d| d == host))
+                })
+                .collect();
+            if !doc["name"].as_str().unwrap().contains("zapret") {
+                if id == "blocked" {
+                    assert_eq!(routes.len(), 1);
+                    assert_eq!(routes[0]["outbound"], "vless");
+                } else {
+                    assert!(routes.is_empty(), "{id}");
+                }
+                continue;
+            }
+            assert_eq!(routes.len(), 2, "{id}");
+            assert_eq!(routes[0]["network"], "udp");
+            assert_eq!(routes[0]["port"], 443);
+            assert_eq!(routes[0]["action"], "reject");
+            assert_eq!(routes[1]["network"], "tcp");
+            assert_eq!(routes[1]["port"], 443);
+            assert_eq!(routes[1]["outbound"], "dpi");
+            let sections: Vec<_> = doc["dpiArguments"]
+                .as_array()
+                .unwrap()
+                .split(|a| a == "--new")
+                .collect();
+            let position = |flag: &str| {
+                sections
+                    .iter()
+                    .position(|s| s.iter().any(|a| a == flag))
+                    .unwrap()
+            };
+            let i = position("--hostlist-domains=^portwatch-vi.xyz");
+            assert!(i < position("--ipset=[списки]/cloudflare-ipv4.txt"));
+            for flag in [
+                "--filter-tcp=443",
+                "--dpi-desync=fake,multisplit",
+                "--dpi-desync-split-seqovl=480",
+                "--dpi-desync-split-pos=1",
+                "--dpi-desync-split-seqovl-pattern=[списки]/stun2.bin",
+                "--dpi-desync-fake-tls=[списки]/tls_clienthello_max_ru.bin",
+            ] {
+                assert!(sections[i].iter().any(|a| a == flag), "{id}: {flag}");
+            }
+        }
     }
 
     #[test]

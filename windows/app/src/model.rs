@@ -258,11 +258,11 @@ impl Model {
         }
         let uri = self.settings.route()?;
         let profile = self.settings.current_profile().ok_or("Выберите профиль")?;
-        network::validate_profile(&profile.json)?;
+        let config = profile.connection_json(&uri)?;
         self.notice = None;
         self.connection = Some(connection::connect(
             uri,
-            profile.json.clone(),
+            config,
             self.settings.port,
             self.settings
                 .wireguard
@@ -326,15 +326,15 @@ impl Model {
         Self::accept_warp(&mut next)?;
         let c = self.connection.as_ref().ok_or("Подключение завершилось")?;
         let uri = next.route()?;
-        let config = &next.current_profile().ok_or("Выберите профиль")?.json;
-        network::validate_profile(config)?;
+        let profile = next.current_profile().ok_or("Выберите профиль")?;
+        let config = profile.connection_json(&uri)?;
         c.reconfigure(
             uri,
-            config.clone(),
+            config,
             next.port,
             next.wireguard
                 .clone()
-                .filter(|_| network::uses_exit(config, "wireguard").unwrap_or(false)),
+                .filter(|_| network::uses_exit(&profile.json, "wireguard").unwrap_or(false)),
         )?;
         self.candidate = Some(next);
         self.busy = true;

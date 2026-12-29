@@ -428,7 +428,6 @@ impl Desktop {
             "needsVless": settings.current_profile().is_some() && settings.needs_vless().unwrap_or(true),
             "selectedProfile": (!settings.profile.is_empty()).then_some(&settings.profile),
             "servers": servers, "profiles": profiles, "routes": self.model.built_in.routes, "proton": settings.wireguard.as_deref().and_then(v2dpi_windows_network::proton_info),
-            "telegramAuto": self.model.built_in.telegram_auto,
             "catalogUpdate": {"available": self.model.catalog_update_available(),
                               "busy": self.model.checking_catalog(), "error": self.model.catalog_error},
             "refreshingGroup": self.model.refreshing_subscription().map(server_id),

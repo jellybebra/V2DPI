@@ -119,6 +119,36 @@ mod tests {
         "youtube-3ggl-direct.json",
         "all-except-ru-vless.json",
     ];
+
+    #[test]
+    fn shared_google_routes_depend_on_server_selection_not_connectivity() {
+        use crate::ServerRoute;
+        let saved = builtin(Path::new("youtube-3ggl-direct.json"))
+            .unwrap()
+            .to_string();
+        let serverless = ServerRoute::WithoutServer
+            .connection_profile(&saved, true)
+            .unwrap();
+        let doc = crate::validation::parse(&serverless).unwrap();
+        let config = sing_config(&doc, 0, 49222, 49223).unwrap();
+        let routes = config["route"]["rules"].to_string();
+        assert!(routes.contains("gemini.google.com") && routes.contains("ecs.office.com"));
+        assert!(!routes.contains("accounts.google.com") && !routes.contains("www.googleapis.com"));
+        assert_eq!(config["outbounds"][2]["type"], "block");
+        assert_eq!(
+            ServerRoute::WithoutServer
+                .connection_profile(&saved, false)
+                .unwrap(),
+            saved
+        );
+        for selected in [
+            ServerRoute::Single("offline".into()),
+            ServerRoute::Priority(vec!["offline".into(), "backup".into()]),
+        ] {
+            assert_eq!(selected.connection_profile(&saved, true).unwrap(), saved);
+        }
+    }
+
     #[test]
     fn trial_filter_only_matches_the_reserved_tcp_connection_in_both_directions() {
         let p = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
@@ -371,9 +401,12 @@ mod tests {
         assert_eq!(list.lines().collect::<Vec<_>>(), ranges);
         let rules = profile["routing"]["rules"].as_array().unwrap();
         let (sites, cdn) = rules.split_at(rules.len() - 2);
-        assert!(sites
-            .iter()
-            .any(|r| r["domain"] == "portwatch-vi.xyz" && r["outbound"] == "vless"));
+        assert!(sites.iter().any(|r| r["domain"]
+            .as_array()
+            .is_some_and(|d| d.contains(&json!("portwatch-vi.xyz")))
+            && r["network"] == "tcp"
+            && r["port"] == 443
+            && r["outbound"] == "dpi"));
         assert_eq!(
             cdn,
             [
@@ -437,16 +470,25 @@ mod tests {
             })
             .expect("Proton HTTP redirects and certificate revocation");
         rules.remove(http);
+        // The tunnel carries both PortWatch transports. With zapret only
+        // HTTPS is processed, and the UDP/443 rejection enforces TCP.
+        let web = rules
+            .iter()
+            .position(|r| r["domain_suffix"] == "protonvpn.com")
+            .unwrap();
+        rules.insert(
+            web,
+            json!({"domain":["portwatch-vi.xyz"], "outbound":"vless"}),
+        );
         for rule in rules
             .iter_mut()
             .filter(|r| r["domain_suffix"] == "protonvpn.com")
         {
             assert_eq!(rule["port"], 443);
             rule.as_object_mut().unwrap().remove("domain_suffix");
-            rule["domain"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!("account.protonvpn.com"));
+            let names = rule["domain"].as_array_mut().unwrap();
+            names.retain(|d| d != "portwatch-vi.xyz");
+            names.push(json!("account.protonvpn.com"));
         }
         assert!(!rules.iter().any(|rule| rule["override_address"]
             .as_str()

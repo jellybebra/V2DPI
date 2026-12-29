@@ -10,7 +10,8 @@ const exits = { warp: "WARP", vless: "VLESS", proton: "Proton VPN" }
 const foreign = { vless: "VLESS", proton: "Proton VPN" }
 const traffic = { direct: "Напрямую", ...exits }
 const service = { zapret: "zapret", ...exits }
-const fallback = { auto: "Авто", direct: "Напрямую", warp: "WARP", vless: "VLESS" }
+const fallback = { warp: "WARP", vless: "VLESS" }
+const autoTitle = "Действуют общие правила, включая «Трафик РФ» и «Остальной трафик»"
 
 const rows = [
   ["chatgpt", "ChatGPT", Bot, foreign],
@@ -27,9 +28,8 @@ const rows = [
   ["remaining", "Остальной трафик", Globe, traffic],
 ] as const
 
-export function ProfileRoutes({routes, telegramAuto, change, disabled, canVless}: {
+export function ProfileRoutes({routes, change, disabled, canVless}: {
   routes: Routes
-  telegramAuto?: string | null
   change: (routes: Routes) => void
   disabled: boolean
   canVless: boolean
@@ -42,8 +42,6 @@ export function ProfileRoutes({routes, telegramAuto, change, disabled, canVless}
     if (document.activeElement === document.body) pendingFocus.current?.focus({ preventScroll: true })
     pendingFocus.current = null
   })
-  const automatic = telegramAuto === "warp" ? "WARP" : telegramAuto === "vless" ? "VLESS"
-    : telegramAuto === "direct" ? "Напрямую" : telegramAuto === "dpi" ? "zapret" : "Без резерва"
   return (
     <div className="profile-routes">
       {rows.map(([field, label, Icon, options]) => {
@@ -55,11 +53,10 @@ export function ProfileRoutes({routes, telegramAuto, change, disabled, canVless}
           pendingFocus.current = document.getElementById(triggerId)
           change(withProtonRoute(routes, rkn
             ? { rkn: { ...routes.rkn, [field]: value } }
-            : { [field]: reserve && value === "auto" ? undefined : value }))
+            : { [field]: value }))
         }
         const selected = rkn ? routes.rkn[field]
-          : routes[field] ?? (reserve ? "auto" : field === "chatgpt" && routes.wireguardVia ? "proton" : "vless")
-        const autoTitle = reserve ? automatic : "Действуют общие правила, включая «Трафик РФ» и «Остальной трафик»"
+          : routes[field] ?? (reserve ? "warp" : field === "chatgpt" && routes.wireguardVia ? "proton" : "vless")
         return (
           <div className="route-row" key={field}>
             <Select value={selected} onValueChange={update} disabled={disabled}>
@@ -69,12 +66,12 @@ export function ProfileRoutes({routes, telegramAuto, change, disabled, canVless}
                   <Icon aria-hidden="true" />
                   {label}
                 </span>
-                <SelectValue>{reserve && selected === "auto" ? `Авто (${automatic})` : undefined}</SelectValue>
+                <SelectValue />
               </SelectTrigger>
               <SelectContent align="end" position="popper" className="route-menu">
                 {Object.entries(options).map(([v, name]) => (
                   <SelectItem key={v} value={v} title={v === "auto" ? autoTitle : undefined}
-                    disabled={!canVless && (v === "vless" || (reserve && v === "auto" && telegramAuto === "vless"))}>
+                    disabled={!canVless && v === "vless"}>
                     {name}
                   </SelectItem>
                 ))}

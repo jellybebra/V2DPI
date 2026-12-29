@@ -316,10 +316,15 @@ actor ProxyService {
         let port = settings.port
         let connection = selection.usesVless ? try (nodeOverride ?? profile()) : Data(#"{"serverless":true}"#.utf8)
         let node = try VLESSProfile.connectionProfile(connection, fastRetry: configuration?.fastRetry ?? settings.fastRetry ?? false)
+        var session = selection
+        if configuration?.key.hasPrefix("recommended:") == true,
+           (try JSONSerialization.jsonObject(with: node) as? [String: Any])?["serverless"] as? Bool == true {
+            try session.custom?.applyServerlessBuiltIn()
+        }
         try checkTunnel()
         try checkPort(port)
         let wireguard = selection.custom?.usesExit("wireguard") == true ? settings.wireguard : nil
-        let reply = try client!.request("start", port: port, selection: selection, node: node, wireguard: wireguard)
+        let reply = try client!.request("start", port: port, selection: session, node: node, wireguard: wireguard)
         activeConfiguration = configuration
         priorityIndex = reply.priorityIndex
         youtubeStatus = reply.youtubeStatus

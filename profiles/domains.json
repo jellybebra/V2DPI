@@ -3,6 +3,9 @@
     "rutracker.net",
     "rutracker.org"
   ],
+  "portwatch": [
+    "portwatch-vi.xyz"
+  ],
   "protonVpn": [
     "protonvpn.com"
   ],
@@ -86,8 +89,7 @@
     "tdesktop.com",
     "telegra.ph",
     "telesco.pe",
-    "telegram-cdn.org",
-    "telegramdownload.com"
+    "telegram-cdn.org"
   ],
   "openai": [
     "openai.com",

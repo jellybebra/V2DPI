@@ -28,7 +28,7 @@ var telegramRanges = []netip.Prefix{
 	netip.MustParsePrefix("91.108.8.0/22"), netip.MustParsePrefix("91.108.16.0/22"),
 	netip.MustParsePrefix("91.108.12.0/22"), netip.MustParsePrefix("149.154.160.0/20"),
 	netip.MustParsePrefix("91.105.192.0/23"), netip.MustParsePrefix("91.108.20.0/22"),
-	netip.MustParsePrefix("185.76.151.0/24"),
+	netip.MustParsePrefix("185.76.151.0/24"), netip.MustParsePrefix("95.161.76.100/32"),
 }
 
 // sing-box supplies the destination as an IPv4 literal. Never expose a general proxy.

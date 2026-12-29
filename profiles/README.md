@@ -64,7 +64,13 @@ cargo run --locked -p v2dpi-update -- catalog-export target/exported-profiles
 
 Если для X выбран zapret, браузер загружает изображения и видео (`pbs.twimg.com` и `video.twimg.com`) по TCP с `multisplit`. Эта секция должна идти перед общим правилом `twimg.com`. С `multidisorder` на части адресов Cloudflare открывался плейлист, но передача видео останавливалась после первых 13–20 КБ. При проверке загружайте и сами сегменты. В шаблоне `blocked.json` переключение на TCP через VLESS действует только для изображений. Остальные поддомены сохраняют прежнюю обработку QUIC.
 
-Строка «Недоступное через zapret (РКН)» задаёт маршрут для `portwatch-vi.xyz` и онлайн-установщика Microsoft Office Click-to-Run. Вариант «Без правила» оставляет эти сайты без отдельного маршрута.
+Строка «Доступное через zapret (РКН)» включает `portwatch-vi.xyz`. Для этого имени в шаблонах с zapret браузер переходит с QUIC на TCP, затем применяется `fake,multisplit`. Проверяйте загрузку [крупного файла](../docs/research/services.md#portwatch-и-hetzner).
+
+Строка «Недоступное через zapret (РКН)» задаёт маршрут для сигнализации Fluxer на TCP/443. Вариант «Без правила» оставляет это соединение на общем маршруте.
+
+При выборе WebSocket во встроенном профиле «Резерв Telegram» определяет выход для соединений вне WebSocket и при сбое его открытия. По умолчанию используется WARP, можно выбрать VLESS. [Порядок правил и личные профили](../docs/network.md)
+
+Строка «Требуется зарубежный IP» включает группы `google`, `office` и `twitchApi` из [services.json](services.json). При запуске встроенного профиля без выбранного VLESS-сервера общие имена `accounts.google.com` и `www.googleapis.com` исключаются из правила VLESS на время сеанса. [Область действия правил и исключения](../docs/network.md#правила-сервисов)
 
 Настройка YouTube распространяется на YouTube Kids (`youtubekids.com` и его поддомены) и API встроенного плеера (`youtubeembeddedplayer.googleapis.com`). Для zapret действует правило HTTPS по TCP из `list-google.txt` и следующие правила запуска.
 

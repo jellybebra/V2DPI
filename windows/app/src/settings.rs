@@ -40,6 +40,16 @@ pub struct Profile {
 }
 
 impl Profile {
+    pub fn connection_json(
+        &self,
+        route: &v2dpi_windows_network::ServerRoute,
+    ) -> Result<String, String> {
+        route.connection_profile(
+            &self.json,
+            self.key.starts_with(v2dpi_update::catalog::MANAGED_PREFIX),
+        )
+    }
+
     // Keep the installed rules even if an update failed. A historical
     // template name must not appear in exports or count as a rules update.
     pub fn built_in_document(&self, entry: &v2dpi_update::catalog::Entry) -> Result<Value, String> {
@@ -935,7 +945,7 @@ mod tests {
             ru: TrafficRoute::Warp,
             discord: Service::Warp,
             youtube: Service::Vless,
-            telegram_fallback: Some(TelegramFallback::Warp),
+            telegram_fallback: TelegramFallback::Warp,
             rkn: RknRoutes {
                 with_zapret: Service::Warp,
                 without_zapret: RknExit::Vless,
@@ -957,7 +967,7 @@ mod tests {
         let restored = Settings::from_data(&serde_json::to_vec(&settings).unwrap()).unwrap();
         let built = restored.built_in(&catalog).unwrap();
         assert_eq!(built.routes, routes);
-        assert_eq!(built.telegram_auto.as_deref(), Some("vless"));
+        assert_eq!(built.routes.telegram_fallback, TelegramFallback::Warp);
         assert_eq!(built.entry.document["telegramWsFallback"], "warp");
         assert_eq!(built.entry.document, entry.document);
         let mut copied: Value =

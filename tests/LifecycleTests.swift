@@ -380,11 +380,26 @@ struct LifecycleTests {
         let port = freePort()
         fixture.port = port
         try JSONEncoder().encode(fixture).write(to: url)
+        var serverless: [Bool] = []
         let fake = try FakeHelper { command, request, fd in
             if command == "start" {
-                precondition((request["node"] as? [String:Any])?["serverless"] as? Bool == true)
+                let withoutServer = (request["node"] as? [String:Any])?["serverless"] as? Bool == true
+                serverless.append(withoutServer)
+                let selection = request["selection"] as! [String:Any]
+                let custom = selection["custom"] as! [String:Any]
+                let routing = custom["routing"] as! [String:Any]
+                let rules = routing["rules"] as! [[String:Any]]
+                let names = rules.filter { $0["outbound"] as? String == "vless" }
+                    .flatMap { $0["domain"] as? [String] ?? [] }
+                precondition(names.contains("gemini.google.com") && names.contains("ecs.office.com"))
+                precondition(names.contains("accounts.google.com") == !withoutServer)
+                precondition(names.contains("www.googleapis.com") == !withoutServer)
+                precondition(!names.contains("play.googleapis.com"))
             }
-            FakeHelper.send(fd, running: command == "start", port: Int(port),
+            // Reject a change between configured servers. The failed session
+            // and its rollback must both keep the Google VLESS rules.
+            let failed = command == "start" && serverless.count == 3
+            FakeHelper.send(fd, running: command == "start" && !failed, ok: !failed, port: Int(port),
                             policy: command == "policy" ? ["strategy":"general-exp","entries":[]] : nil)
             return true
         }
@@ -394,10 +409,22 @@ struct LifecycleTests {
         let active = await service.setEnabled(true)
         precondition(active.error == nil && active.running && fake.commands.contains("validate"))
         precondition(active.configurations.first?.routes == saved.routes)
+        precondition(active.configurations.first?.selection == saved.selection)
         precondition(active.configurations.first?.needsInitialValidation == false)
+        let changed = await service.changeServers({ library in
+            try library.put(ProxyServer.fromLink("vless://11111111-1111-4111-8111-111111111111@one.example.com:443?security=tls", id: "one"))
+        }, store: store)
+        precondition(changed.running && changed.error == nil)
+        precondition(changed.configurations.first?.selection == saved.selection)
+        let rolledBack = await service.changeServers({ library in
+            try library.put(ProxyServer.fromLink("vless://11111111-1111-4111-8111-111111111111@two.example.com:443?security=tls", id: "two"), select: true)
+        }, store: store)
+        let restored = try store.read()
+        precondition(rolledBack.running && rolledBack.error != nil && restored.selectedID == "one")
         await service.shutdown()
         fake.finish()
-        print("PASS: new built-in routes persist and start with zapret and WARP without a VLESS server")
+        precondition(serverless == [true, false, false, false])
+        print("PASS: shared Google names join AI Studio with the first server and stay on VLESS during rollback")
     }
 
     static func checkFirstServerWhileConnected() async throws {
@@ -1223,7 +1250,7 @@ struct LifecycleTests {
         precondition((snapshot?["routes"] as? [String: Any])?["youtube"] as? String == "zapret")
         precondition(snapshot?["needsVless"] as? Bool == true)
         precondition((snapshot?["routes"] as? [String: Any])?["rkn"] as? [String: String] == ["withZapret": "zapret", "withoutZapret": "warp"])
-        precondition(snapshot?["telegramAuto"] as? String == "warp")
+        precondition((snapshot?["routes"] as? [String: Any])?["telegramFallback"] as? String == "warp")
         let configured = try await response("configured")["result"] as? [String: Any]
         precondition(configured?["selectedProfile"] as? String == "recommended:configured")
         precondition((configured?["profiles"] as? [Any])?.count == 1 && configured?["needsVless"] as? Bool == true)
@@ -1231,8 +1258,7 @@ struct LifecycleTests {
         let configuredRoutes = configured?["routes"] as? [String: Any]
         precondition(configuredRoutes?["other"] == nil)
         precondition(configuredRoutes?["rkn"] as? [String: String] == ["withZapret": "zapret", "withoutZapret": "warp"])
-        precondition(configured?["telegramAuto"] as? String == "warp")
-        precondition((configured?["routes"] as? [String: Any])?["telegramFallback"] as? String == "direct")
+        precondition(configuredRoutes?["telegramFallback"] as? String == "warp")
         precondition((configured?["routes"] as? [String: Any])?["ai"] == nil)
         let exported = try await response("exported")["result"] as? String
         let reply = try await response("proton")
@@ -1242,12 +1268,12 @@ struct LifecycleTests {
         precondition(!String(decoding: rendered, as: UTF8.self).contains(secret))
         let portable = try EditableProfileConfiguration.parse(exported ?? "")
         precondition(portable.name == "Встроенный профиль")
-        precondition(portable.telegramWsFallback == "direct")
+        precondition(portable.telegramWsFallback == "warp")
         let restored = await ProxyService(settingsURL: settings).state()
         let saved = restored.configurations.first { $0.key == restored.selectedProfileID }!
         precondition(saved.routes?.ru == "warp" && saved.routes?.scope == nil)
         precondition(saved.routes?.rkn == .init(withZapret: "zapret", withoutZapret: "warp") && saved.routes?.other == nil)
-        precondition(saved.routes?.telegramFallback == "direct")
+        precondition(saved.routes?.telegramFallback == "warp")
         precondition(saved.routes?.myRules?.count == 1 && exported?.contains("service.example.org") == true)
         precondition(saved.routes?.remaining == "direct" && saved.routes?.youtube == "vless" && saved.routes?.discord == "warp")
         let reloaded = try RecommendedCatalog.load(directory: root, key: saved.key, routes: saved.routes, applyingUpdate: false)
@@ -1256,7 +1282,7 @@ struct LifecycleTests {
         automatic.telegramFallback = nil
         let reset = try RecommendedCatalog.load(directory: root, key: saved.key, routes: automatic, applyingUpdate: false)
         precondition(reset.profiles.first?.document.telegramWsFallback == "warp")
-        print("PASS: Telegram reserve choice, automatic exit, persistence and portable profile")
+        print("PASS: Telegram reserve migration, WARP default, persistence and portable profile")
         var choices = saved.routes!
         try await model.configureProfile(saved.routes!, wireguard: conf)
         precondition(model.state.hasWireGuard && model.state.configurations.first { $0.key == saved.key }?.routes?.wireguardVia == nil)

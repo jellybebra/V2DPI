@@ -1,6 +1,27 @@
 //! Translate profile exits to local transports. An unavailable exit always rejects.
 use serde_json::{json, Value};
 
+/// Apply only to a copy of the built-in policy when no VLESS server is
+/// selected. Google sign-in and OAuth also serve unrelated applications.
+/// A failed connection to a selected server must never trigger this change.
+pub fn serverless_builtin(routing: &mut Value) {
+    let Some(rules) = routing.get_mut("rules").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for rule in rules {
+        if rule["outbound"] != "vless" {
+            continue;
+        }
+        let Some(names) = rule.get_mut("domain").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        // Personal overrides are separate rules, even for these same names.
+        if names.iter().any(|d| d == "gemini.google.com") {
+            names.retain(|d| d != "accounts.google.com" && d != "www.googleapis.com");
+        }
+    }
+}
+
 pub fn uses(routing: &Value, dns: &Value, fallback: Option<&str>, tag: &str) -> bool {
     fn exit(value: &Value, tag: &str) -> bool {
         value == tag
@@ -132,6 +153,21 @@ pub fn dpi_arguments<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serverless_only_releases_shared_google_names_from_the_builtin_vless_rule() {
+        let mut routing = json!({"rules":[
+            {"domain_suffix":["accounts.google.com"], "outbound":"vless"},
+            {"domain":["www.googleapis.com"], "outbound":"vless"},
+            {"domain":["gemini.google.com","accounts.google.com","www.googleapis.com","ecs.office.com"], "outbound":"vless"},
+            {"domain":["gemini.google.com","accounts.google.com","www.googleapis.com"], "outbound":"wireguard-warp"}
+        ],"final":"warp"});
+        let mut expected = routing.clone();
+        expected["rules"][2]["domain"] = json!(["gemini.google.com", "ecs.office.com"]);
+        serverless_builtin(&mut routing);
+        assert_eq!(routing, expected);
+    }
+
     #[test]
     fn wireguard_default_always_needs_warp() {
         for hop in ["warp", "vless"] {

@@ -76,6 +76,16 @@ struct CustomPolicyConfiguration: Codable, Equatable, Sendable {
 }
 
 extension CustomPolicyConfiguration {
+    mutating func applyServerlessBuiltIn() throws {
+        let data = try JSONEncoder().encode(routing)
+        let result = data.withUnsafeBytes { bytes in
+            v2dpi_serverless_builtin(bytes.bindMemory(to: UInt8.self).baseAddress, data.count)
+        }
+        guard let result else { throw ProxyError("Не удалось подготовить маршруты без сервера") }
+        defer { v2dpi_free_string(result) }
+        routing = try JSONDecoder().decode(ConfigurationValue.self, from: Data(String(cString: result).utf8))
+    }
+
     func usesExit(_ tag: String) -> Bool {
         var policy = ["routing": routing, "dns": dns]
         if let telegramWsFallback { policy["telegramWsFallback"] = .string(telegramWsFallback) }
@@ -168,7 +178,6 @@ struct RecommendedProfile: Decodable, Identifiable, Sendable {
     let id: String
     let document: EditableProfileConfiguration
     var routes: ProfileRoutes?
-    var telegramAuto: String?
     var key: String { "recommended:" + id }
 
     func matches(_ saved: ProfileConfiguration?) -> Bool {
@@ -198,13 +207,11 @@ struct RecommendedCatalog: Decodable, Sendable {
             let revision: UInt64
             var entry: RecommendedProfile
             let routes: ProfileRoutes
-            let telegramAuto: String?
         }
         let selection = try routes.map { try JSONEncoder().encode($0) }
         var built: BuiltIn = try run(applyingUpdate ? "catalog-configure-apply" : "catalog-configure",
                                      directory: directory, arguments: [selection == nil ? key : "-"], input: selection)
         built.entry.routes = built.routes
-        built.entry.telegramAuto = built.telegramAuto
         return Self(revision: built.revision, profiles: [built.entry])
     }
 
