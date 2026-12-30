@@ -17,6 +17,17 @@
     "ip_is_private": true,
     "outbound": "direct"
   },
+  "bodycam": {
+    "network": "udp",
+    "process_name": ["Bodycam-Win64-Shipping.exe"],
+    "outbound": "direct"
+  },
+  "epicApi": {
+    "domain": "api.epicgames.dev",
+    "network": "tcp",
+    "port": 443,
+    "outbound": "direct"
+  },
   "githubAssets": {
     "domain_suffix": "githubassets.com",
     "outbound": "direct"

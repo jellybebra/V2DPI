@@ -345,7 +345,17 @@ impl Mode {
             routes.push(json!({"network":["tcp","udp"], "outbound":"vless",
                                "process_name":s["discordVoice"]["process_name"]}));
         }
-        add(routes, &["githubAssets", "instagramQuic", "sniff"]);
+        // P2P uses dynamic destination ports, including the voice ranges.
+        add(
+            routes,
+            &[
+                "bodycam",
+                "githubAssets",
+                "instagramQuic",
+                "sniff",
+                "epicApi",
+            ],
+        );
         if zapret {
             add(routes, &["zapretWeb", "steam"]);
         } else {
@@ -519,6 +529,37 @@ mod tests {
             expand("^@rutracker"),
             group.iter().map(|d| format!("^{d}")).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn bodycam_peers_and_epic_api_precede_generic_routes_only_in_split_profiles() {
+        for (id, doc) in documents() {
+            let rules = doc["routing"]["rules"].as_array().unwrap();
+            let peer = rules
+                .iter()
+                .position(|r| r["process_name"] == json!(["Bodycam-Win64-Shipping.exe"]));
+            let api = rules
+                .iter()
+                .position(|r| r["domain"] == "api.epicgames.dev");
+            if matches!(id, "all-vless" | "all-except-ru-vless") {
+                assert!(peer.is_none() && api.is_none(), "{id}");
+                continue;
+            }
+            let peer = peer.unwrap();
+            let api = api.unwrap();
+            let sniff = rules.iter().position(|r| r["action"] == "sniff").unwrap();
+            let voice = rules
+                .iter()
+                .position(|r| r["port_range"] == SERVICES["voicePorts"]["port_range"])
+                .unwrap();
+            assert!(peer < sniff && sniff < api && api < voice, "{id}");
+            assert_eq!(rules[peer]["network"], "udp");
+            assert_eq!(rules[peer]["outbound"], "direct");
+            assert_eq!(
+                rules[api],
+                json!({"domain":"api.epicgames.dev","network":"tcp","port":443,"outbound":"direct"})
+            );
+        }
     }
 
     #[test]

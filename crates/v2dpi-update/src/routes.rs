@@ -1820,6 +1820,35 @@ mod tests {
     }
 
     #[test]
+    fn built_in_keeps_bodycam_separate_from_discord_and_cdn_rules() {
+        let catalog = bundled();
+        for discord in [Service::Zapret, Service::Vless] {
+            let options = Routes {
+                discord,
+                ..Routes::default()
+            };
+            let built = catalog.built_in("", Some(options)).unwrap();
+            let routes = rules(&built.entry.document).unwrap();
+            let peer = routes
+                .iter()
+                .position(|r| contains(&r["process_name"], "Bodycam-Win64-Shipping.exe"))
+                .unwrap();
+            let api = routes
+                .iter()
+                .position(|r| contains(&r["domain"], "api.epicgames.dev"))
+                .unwrap();
+            let sniff = routes.iter().position(|r| r["action"] == "sniff").unwrap();
+            let cdn = routes
+                .iter()
+                .position(|r| contains(&r["ip_cidr"], "104.16.0.0/13"))
+                .unwrap();
+            assert!(peer < sniff && sniff < api && api < cdn);
+            assert_eq!(routes[peer]["outbound"], "direct");
+            assert_eq!(routes[api]["outbound"], "direct");
+        }
+    }
+
+    #[test]
     fn proton_t3_and_crl_hosts_use_zapret_only_when_selected_for_blocked_sites() {
         let catalog = bundled();
         for rkn in rkn_combinations() {

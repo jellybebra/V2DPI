@@ -320,6 +320,12 @@ mod tests {
         assert!(!rules.contains(&exact));
     }
 
+    fn discord_process(rule: &Value) -> bool {
+        rule["process_name"]
+            .as_array()
+            .is_some_and(|names| names.iter().any(|name| name == "Discord.exe"))
+    }
+
     #[test]
     fn zapret_profiles_share_strategies_and_ordered_site_rules() {
         let base = builtin(Path::new("youtube-3ggl-direct.json")).unwrap();
@@ -331,7 +337,7 @@ mod tests {
                 .filter(|rule| {
                     rule["outbound"] != "vless"
                         && rule["outbound"] != "telegram-ws"
-                        && !(discord_override && rule.get("process_name").is_some())
+                        && !(discord_override && discord_process(rule))
                 })
                 .cloned()
                 .collect::<Vec<_>>()
@@ -645,10 +651,7 @@ mod tests {
         assert_ne!(base["name"], variant["name"]);
         variant["name"] = base["name"].clone();
         let rules = variant["routing"]["rules"].as_array_mut().unwrap();
-        let process_index = rules
-            .iter()
-            .position(|r| r.get("process_name").is_some())
-            .unwrap();
+        let process_index = rules.iter().position(discord_process).unwrap();
         let process = rules.remove(process_index);
         assert!(rules[..process_index]
             .iter()
@@ -672,10 +675,7 @@ mod tests {
             .contains(&json!("discord.gg")));
 
         let base_rules = base["routing"]["rules"].as_array_mut().unwrap();
-        let index = base_rules
-            .iter()
-            .position(|r| r.get("process_name").is_some())
-            .unwrap();
+        let index = base_rules.iter().position(discord_process).unwrap();
         assert_eq!(
             base_rules.remove(index)["process_name"],
             process["process_name"]
