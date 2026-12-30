@@ -1820,7 +1820,7 @@ mod tests {
     }
 
     #[test]
-    fn proton_website_uses_zapret_only_when_selected_for_blocked_sites() {
+    fn proton_t3_and_crl_hosts_use_zapret_only_when_selected_for_blocked_sites() {
         let catalog = bundled();
         for rkn in rkn_combinations() {
             let options = Routes {
@@ -1828,8 +1828,24 @@ mod tests {
                 ..Routes::default()
             };
             let built = catalog.built_in("", Some(options)).unwrap();
-            let web = rules(&built.entry.document)
-                .unwrap()
+            let routes = rules(&built.entry.document).unwrap();
+            for (host, port) in [
+                ("t3.codes", 443),
+                ("yr2.c.lencr.org", 80),
+                ("ye2.c.lencr.org", 80),
+                ("ye1.c.lencr.org", 80),
+                ("yr1.c.lencr.org", 80),
+            ] {
+                assert_eq!(
+                    routes.iter().any(|r| contains(&r["domain"], host)
+                        && r["network"] == "tcp"
+                        && r["port"] == port
+                        && r["outbound"] == "dpi"),
+                    rkn.with_zapret == Service::Zapret,
+                    "{rkn:?} {host}"
+                );
+            }
+            let web = routes
                 .iter()
                 .filter(|r| contains(&r["domain_suffix"], "protonvpn.com"))
                 .collect::<Vec<_>>();

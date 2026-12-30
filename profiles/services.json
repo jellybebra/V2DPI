@@ -50,7 +50,8 @@
     {
       "domain": [
         "@rutracker",
-        "@portwatch"
+        "@portwatch",
+        "@t3"
       ],
       "domain_suffix": "@protonVpn",
       "network": "tcp",

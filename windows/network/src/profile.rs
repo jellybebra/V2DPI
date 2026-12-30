@@ -410,7 +410,7 @@ mod tests {
         assert!(soundcloud[1].contains(&json!("--filter-udp=443")));
         assert!(soundcloud[1].contains(&json!("--filter-l7=quic")));
         assert!(soundcloud[1].contains(&json!("--dpi-desync=fake")));
-        assert!(args.contains(&json!("--hostlist-domains=trycloudflare.com")));
+        assert!(args.contains(&json!("--hostlist-domains=trycloudflare.com,^t3.codes")));
         let routes = base["routing"]["rules"].as_array().unwrap();
         let general = routes
             .iter()
@@ -509,7 +509,8 @@ mod tests {
             .iter()
             .position(|r| {
                 *r == json!({
-                    "domain": "yr2.c.lencr.org", "domain_suffix": "protonvpn.com",
+                    "domain": ["yr2.c.lencr.org", "ye2.c.lencr.org", "ye1.c.lencr.org", "yr1.c.lencr.org"],
+                    "domain_suffix": "protonvpn.com",
                     "network": "tcp", "port": 80, "outbound": "dpi"
                 })
             })
@@ -532,7 +533,7 @@ mod tests {
             assert_eq!(rule["port"], 443);
             rule.as_object_mut().unwrap().remove("domain_suffix");
             let names = rule["domain"].as_array_mut().unwrap();
-            names.retain(|d| d != "portwatch-vi.xyz");
+            names.retain(|d| d != "portwatch-vi.xyz" && d != "t3.codes");
             names.push(json!("account.protonvpn.com"));
         }
         assert!(!rules.iter().any(|rule| rule["override_address"]

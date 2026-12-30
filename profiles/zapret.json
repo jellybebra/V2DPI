@@ -129,7 +129,7 @@
   "--dpi-desync-split-seqovl-pattern=[списки]/tls_clienthello_4pda_to.bin",
   "--new",
   "--filter-tcp=443",
-  "--hostlist-domains=trycloudflare.com",
+  "--hostlist-domains=trycloudflare.com,^@t3",
   "--dpi-desync=fake",
   "--dpi-desync-repeats=12",
   "--dpi-desync-fooling=ts",

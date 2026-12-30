@@ -6,11 +6,17 @@
   "portwatch": [
     "portwatch-vi.xyz"
   ],
+  "t3": [
+    "t3.codes"
+  ],
   "protonVpn": [
     "protonvpn.com"
   ],
   "protonCrl": [
-    "yr2.c.lencr.org"
+    "yr2.c.lencr.org",
+    "ye2.c.lencr.org",
+    "ye1.c.lencr.org",
+    "yr1.c.lencr.org"
   ],
   "steam": [
     "steampowered.com",
