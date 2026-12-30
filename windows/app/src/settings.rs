@@ -1,9 +1,14 @@
 use super::wide;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashMap, env, fs, io, path::PathBuf, ptr, slice};
+use std::{
+    collections::HashMap,
+    env, fs, io,
+    path::{Path, PathBuf},
+    ptr, slice,
+};
 use windows_sys::Win32::{
-    Foundation::{LocalFree, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
+    Foundation::{LocalFree, ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA, ERROR_SUCCESS},
     Security::Cryptography::{
         CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
     },
@@ -254,27 +259,72 @@ impl Settings {
         Ok(false)
     }
 
-    pub fn load() -> io::Result<Self> {
-        let data = match fs::read(path()?) {
+    fn fresh() -> io::Result<Self> {
+        let mut fresh = Self::default();
+        let catalog = v2dpi_update::catalog::bundled();
+        let built = fresh.built_in(&catalog).map_err(io::Error::other)?;
+        fresh.routes = Some(built.routes);
+        let entry = built.entry;
+        fresh.profile = entry.key();
+        fresh.profiles.push(Profile {
+            key: entry.key(),
+            name: entry.name().into(),
+            json: entry.document.to_string(),
+        });
+        fresh.catalog_revision = catalog.revision;
+        Ok(fresh)
+    }
+
+    pub fn load(confirm_reset: impl FnOnce(&Path) -> bool) -> io::Result<Option<Self>> {
+        Self::load_from(&path()?, confirm_reset)
+    }
+
+    fn load_from(
+        file: &Path,
+        confirm_reset: impl FnOnce(&Path) -> bool,
+    ) -> io::Result<Option<Self>> {
+        let data = match fs::read(file) {
             Ok(data) => data,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let mut fresh = Self::default();
-                let catalog = v2dpi_update::catalog::bundled();
-                let built = fresh.built_in(&catalog).map_err(io::Error::other)?;
-                fresh.routes = Some(built.routes);
-                let entry = built.entry;
-                fresh.profile = entry.key();
-                fresh.profiles.push(Profile {
-                    key: entry.key(),
-                    name: entry.name().into(),
-                    json: entry.document.to_string(),
-                });
-                fresh.catalog_revision = catalog.revision;
-                return Ok(fresh);
-            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Self::fresh().map(Some),
             Err(e) => return Err(e),
         };
-        Self::from_data(&protect(&data, false)?)
+        match protect(&data, false) {
+            Ok(plain) => return Self::from_data(&plain).map(Some),
+            Err(e) if e.raw_os_error() == Some(ERROR_INVALID_DATA as i32) => {}
+            Err(e) => return Err(e),
+        }
+
+        // The original Windows account may still be able to open this file.
+        let mut backup = file.with_extension("dat.bak");
+        let mut index = 1;
+        while backup.try_exists()? {
+            backup = file.with_extension(format!("dat.{index}.bak"));
+            index += 1;
+        }
+        if !confirm_reset(&backup) {
+            return Ok(None);
+        }
+        let fresh = Self::fresh()?;
+        if fs::read(file)? != data {
+            return Err(io::Error::other(
+                "Файл настроек изменился. Перезапустите V2DPI.",
+            ));
+        }
+        // Do not replace a backup created while the dialog was open.
+        if unsafe {
+            MoveFileExW(
+                wide(file).as_ptr(),
+                wide(&backup).as_ptr(),
+                MOVEFILE_WRITE_THROUGH,
+            )
+        } == 0
+        {
+            return Err(io::Error::other(format!(
+                "Не удалось сохранить исходный файл. {}",
+                io::Error::last_os_error()
+            )));
+        }
+        Ok(Some(fresh))
     }
 
     fn from_data(data: &[u8]) -> io::Result<Self> {
@@ -1087,6 +1137,85 @@ mod tests {
             loaded.route().unwrap().parse().unwrap().first.host,
             "one.example.com"
         );
+    }
+
+    fn damaged_settings() -> Vec<u8> {
+        let mut invalid = protect(b"{}", true).unwrap();
+        *invalid.last_mut().unwrap() ^= 1;
+        assert_eq!(
+            protect(&invalid, false).unwrap_err().raw_os_error(),
+            Some(ERROR_INVALID_DATA as i32)
+        );
+        invalid
+    }
+
+    #[test]
+    fn invalid_dpapi_data_can_be_kept_or_backed_up_before_a_fresh_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.dat");
+        let backup = dir.path().join("settings.dat.bak");
+        let invalid = damaged_settings();
+        fs::write(&file, &invalid).unwrap();
+
+        assert!(Settings::load_from(&file, |_| false).unwrap().is_none());
+        assert_eq!(fs::read(&file).unwrap(), invalid);
+        assert!(!backup.exists());
+
+        fs::write(&backup, b"older backup").unwrap();
+        let next = dir.path().join("settings.dat.1.bak");
+        let fresh = Settings::load_from(&file, |path| path == next)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), b"older backup");
+        assert_eq!(fs::read(&next).unwrap(), invalid);
+        assert!(!file.exists());
+        assert!(!fresh.enabled);
+        assert!(fresh.servers.is_empty());
+        assert!(fresh.current_profile().is_some());
+        let restart = Settings::load_from(&file, |_| panic!()).unwrap().unwrap();
+        assert_eq!(restart.profile, fresh.profile);
+    }
+
+    #[test]
+    fn reset_never_overwrites_a_new_backup_or_moves_changed_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.dat");
+        let invalid = damaged_settings();
+        fs::write(&file, &invalid).unwrap();
+        assert!(Settings::load_from(&file, |backup| {
+            fs::write(backup, b"another backup").unwrap();
+            true
+        })
+        .is_err());
+        assert_eq!(fs::read(&file).unwrap(), invalid);
+        assert_eq!(
+            fs::read(file.with_extension("dat.bak")).unwrap(),
+            b"another backup"
+        );
+        let valid = protect(br#"{"port":52042}"#, true).unwrap();
+        assert!(Settings::load_from(&file, |_| {
+            fs::write(&file, &valid).unwrap();
+            true
+        })
+        .is_err());
+        assert_eq!(
+            Settings::load_from(&file, |_| panic!())
+                .unwrap()
+                .unwrap()
+                .port,
+            52042
+        );
+    }
+
+    #[test]
+    fn settings_read_and_json_errors_do_not_offer_a_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(Settings::load_from(dir.path(), |_| panic!()).is_err());
+        let file = dir.path().join("settings.dat");
+        let data = protect(b"not json", true).unwrap();
+        fs::write(&file, &data).unwrap();
+        assert!(Settings::load_from(&file, |_| panic!()).is_err());
+        assert_eq!(fs::read(&file).unwrap(), data);
     }
 
     #[test]

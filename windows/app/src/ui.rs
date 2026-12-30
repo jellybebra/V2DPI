@@ -6,6 +6,7 @@ mod tray;
 
 use super::{
     model::{CatalogRequest, Model, Probe},
+    settings::Settings,
     update::Updater,
     wide,
 };
@@ -26,6 +27,27 @@ pub fn confirm_warp() -> bool {
             wide("Cloudflare WARP").as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES
     }
 }
+
+fn confirm_settings_reset(backup: &std::path::Path) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO,
+    };
+    let message = format!(
+        "Windows не может расшифровать настройки. Возможно, файл повреждён или создан в другой учётной записи.\n\n\
+         Запустить V2DPI с настройками по умолчанию? Серверы и личные профили придётся добавить заново.\n\n\
+         Исходный файл сохранится в\n{}",
+        backup.display()
+    );
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            wide(message).as_ptr(),
+            wide("V2DPI").as_ptr(),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        ) == IDYES
+    }
+}
+
 pub fn show_error(hwnd: HWND, message: &str) {
     unsafe {
         MessageBoxW(
@@ -50,8 +72,17 @@ pub fn run(background: bool) -> Result<(), String> {
     let Some(_singleton) = tray::singleton(background)? else {
         return Ok(());
     };
+    let mut reset = false;
+    let Some(settings) = Settings::load(|backup| {
+        reset = confirm_settings_reset(backup);
+        reset
+    })
+    .map_err(|e| format!("Не удалось прочитать настройки. {e}"))?
+    else {
+        return Ok(());
+    };
     let mut app = Desktop {
-        model: Model::load()?,
+        model: Model::new(settings)?,
         history: diagnostics::History::default(),
         finder: finder::Finder::default(),
         updater: Updater::default(),
@@ -61,7 +92,7 @@ pub fn run(background: bool) -> Result<(), String> {
         exiting: false,
     };
     app.model.resume();
-    if !app.model.settings.hide_on_startup {
+    if reset || !app.model.settings.hide_on_startup {
         app.open(false);
     }
     ACTIVE.set(Some(app));

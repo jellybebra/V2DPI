@@ -83,9 +83,7 @@ fn reorder_matching<T: Clone>(
 }
 
 impl Model {
-    pub fn load() -> Result<Self, String> {
-        let mut settings =
-            Settings::load().map_err(|e| format!("Не удалось прочитать настройки. {e}"))?;
+    pub fn new(mut settings: Settings) -> Result<Self, String> {
         let app_dir = env::current_exe()
             .map_err(|e| e.to_string())?
             .parent()
