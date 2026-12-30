@@ -74,6 +74,7 @@ cargo run --locked -p v2dpi-update -- catalog-export target/exported-profiles
 
 Настройка YouTube распространяется на YouTube Kids (`youtubekids.com` и его поддомены) и API встроенного плеера (`youtubeembeddedplayer.googleapis.com`). Для zapret действует правило HTTPS по TCP из `list-google.txt` и следующие правила запуска.
 
+- Ревизия 47 меняет обработку TCP/443 для [шести резервных серверов YouTube](../docs/research/youtube-measurements.md#резервные-серверы-youtube-на-домашнем-wi-fi). На проверенном IP для каждого точного имени применяется `multidisorder` с позициями `1,midsld` и `wssize-ramp`. Если имя ещё неизвестно, начальное окно выбирается по IP. Списки DNS, UDP и общие данные для мобильного клиента сохраняются.
 - Ревизия 46 меняет обработку TCP/443 для двух уже разрешённых имён. У `rr8---sn-gvnuxaxjvh-3ggl` применяется `multidisorder` из [списка точных имён](lists/youtube-multidisorder.txt). Для `rr1---sn-aj5goc-5j` на проверенном IPv4 та же стратегия сохраняет `wssize-ramp` при повторных соединениях. [Сравнение двух серверов](../docs/research/youtube-measurements.md#два-доступных-по-dns-сервера-для-nwkjwmoab_4).
 
 - В ревизии 42 `youtubeBackupTcp` добавляет настольному клиенту один резервный адрес `rr4---sn-aj5go5-53.googlevideo.com`. Плеер может получить IPv4 и запросить видео по TCP/443 с `multidisorder`. UDP/443 и проба `rr4---sn-aj5go5-53.c.youtube.com` остаются закрыты. Список для Android и Cudy сохранён. [Проверка после перемотки](../docs/research/youtube-measurements.md#резервный-сервер-в-ревизии-42).

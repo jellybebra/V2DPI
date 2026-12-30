@@ -90,6 +90,17 @@ def android(folder):
               "probes", dict(Counter(r["result"] for r in probes)))
 
 
+def home_wifi(root):
+    groups = defaultdict(list)
+    for row in read(root / "home-wifi-47.csv"):
+        groups[row["series"], row["variant"]].append(row)
+    for (series, variant), rows in groups.items():
+        times = [int(r["elapsed_ms"]) for r in rows if r["http_status"] == "204"]
+        timeouts = Counter(r["timeout_phase"] for r in rows if r["timeout_phase"])
+        print("home-wifi", series, variant, "HTTP 204", f"{len(times)}/{len(rows)}",
+              "median ms", median(times) if times else "-", "timeouts", dict(timeouts))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--android", type=Path, help="Local V2DPI-Android checkout")
@@ -97,5 +108,6 @@ if __name__ == "__main__":
     root = Path(__file__).resolve().parent
     playback(root)
     starts(root)
+    home_wifi(root)
     if args.android:
         android(args.android / "docs" / "results")

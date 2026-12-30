@@ -651,6 +651,12 @@ mod tests {
     fn youtube_caches_keep_the_syn_window_with_or_without_a_cached_hostname() {
         check_youtube_window("rr4---sn-aj5go5-53.googlevideo.com", "173.194.151.68");
         check_youtube_window("rr1---sn-aj5goc-5j.googlevideo.com", "173.194.164.209");
+        check_youtube_window("r4---sn-aj5goc-5j.googlevideo.com", "173.194.164.212");
+        check_youtube_window("rr4---sn-4g5lzns7.googlevideo.com", "173.194.18.73");
+        check_youtube_window("r3---sn-aj5go5-5i.googlevideo.com", "173.194.160.163");
+        check_youtube_window("rr2---sn-aj5go5-5i.googlevideo.com", "173.194.160.162");
+        check_youtube_window("r1---sn-aj5goc-5j.googlevideo.com", "173.194.164.209");
+        check_youtube_window("rr2---sn-u14g55-cj.googlevideo.com", "74.125.99.18");
     }
 
     fn check_youtube_window(name: &str, ip: &str) {
