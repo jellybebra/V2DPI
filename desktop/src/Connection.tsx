@@ -76,6 +76,12 @@ export function Connection({ state: s, locked, act, reordering, preview, pending
   return (
     <aside aria-label="Подключение" className="connection-panel" data-reordering={reordering && !s.busy || undefined}>
       <div className="power-area">
+        {!s.recovering && !waitingForServer && !s.busy && (
+          <p role="status" className="mb-4 flex items-center gap-2 self-end text-sm font-medium">
+            <span aria-hidden="true" className={`size-2 rounded-full ${s.enabled ? "bg-emerald-600 dark:bg-emerald-400" : "bg-muted-foreground"}`} />
+            {s.enabled ? "V2DPI включён" : "V2DPI выключен"}
+          </p>
+        )}
         <Button
           variant={s.enabled && !waitingForServer ? "default" : "outline"}
           className="power-button size-36 flex-col gap-3 rounded-full ring-[6px] ring-muted focus-visible:ring-ring/50"
