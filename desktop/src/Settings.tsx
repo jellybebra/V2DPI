@@ -1,13 +1,30 @@
-import { useState } from "react"
-import { Check } from "lucide-react"
+import { useRef, useState } from "react"
+import { Check, X } from "lucide-react"
 import type { ScreenProps } from "./types"
-import { Field, FieldGroup, FieldLabel } from "./components/ui/field"
+import { Field, FieldError, FieldGroup, FieldLabel } from "./components/ui/field"
 import { Input } from "./components/ui/input"
 import { Switch } from "./components/ui/switch"
 import { CatalogSection, Tool } from "./Controls"
 
+function validatePort(value: string) {
+  const port = Number(value)
+  if (!/^\d+$/.test(value) || port < 1024 || port > 65535)
+    return "Введите целое число от 1024 до 65535."
+  if (port >= 41000 && port <= 42023)
+    return "Порты 41000–42023 зарезервированы V2DPI."
+  return null
+}
+
 export function Settings({ state: s, act, locked }: ScreenProps) {
   const [draft, setDraft] = useState<string | null>(null)
+  const portInput = useRef<HTMLInputElement>(null)
+  const portDisabled = locked || s.port == null
+  const editing = draft !== null && draft !== String(s.port)
+  const portError = editing ? validatePort(draft) : null
+  function cancelPort() {
+    setDraft(null)
+    portInput.current?.focus()
+  }
   return (
     <>
       <header className="page-heading">
@@ -74,10 +91,14 @@ export function Settings({ state: s, act, locked }: ScreenProps) {
             />
           </Field>
           <form
+            noValidate
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && !portDisabled) cancelPort()
+            }}
             onSubmit={async (e) => {
               e.preventDefault()
-              if (draft !== null && (await act({ type: "setPort", port: Number(draft) })))
-                setDraft(null)
+              if (!editing || portDisabled || portError) return
+              if (await act({ type: "setPort", port: Number(draft) })) setDraft(null)
             }}
           >
             <Field orientation="horizontal">
@@ -85,27 +106,37 @@ export function Settings({ state: s, act, locked }: ScreenProps) {
               <div className="flex items-center gap-1">
                 <Input
                   id="port"
-                  className="w-24"
+                  ref={portInput}
+                  className="order-last w-24"
                   type="number"
                   min={1024}
                   max={65535}
                   value={draft ?? s.port ?? ""}
                   required
-                  disabled={locked || s.port == null}
+                  disabled={portDisabled}
+                  aria-invalid={!!portError}
+                  aria-describedby={portError ? "port-error" : undefined}
                   onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") setDraft(null)
-                  }}
                 />
-                {draft !== null && Number(draft) !== s.port && (
-                  <Tool type="submit" label="Сохранить порт" disabled={locked}>
-                    <Check />
-                  </Tool>
+                {editing && (
+                  <>
+                    <Tool type="submit" label="Сохранить порт" disabled={portDisabled || !!portError}>
+                      <Check />
+                    </Tool>
+                    <Tool label="Отменить изменение порта" disabled={portDisabled} onClick={cancelPort}>
+                      <X />
+                    </Tool>
+                  </>
                 )}
               </div>
             </Field>
           </form>
         </FieldGroup>
+        {portError && (
+          <FieldError id="port-error" className="px-4 pb-3 text-xs text-red-700 dark:text-red-400">
+            {portError}
+          </FieldError>
+        )}
       </CatalogSection>
       {s.update?.version && <footer className="settings-version">Версия {s.update.version}</footer>}
     </>

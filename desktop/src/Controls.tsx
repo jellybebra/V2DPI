@@ -40,27 +40,33 @@ export function Tool({ label, children, compact, ...props }: ToolProps) {
 }
 interface SectionProps {
   title: string
+  count?: string
   actions?: ReactNode
   children: ReactNode
 }
-function SectionHeading({ title, icon, actions }: Omit<SectionProps, "children"> & { icon?: ReactNode }) {
+function SectionHeading({ title, count, icon, actions }: Omit<SectionProps, "children"> & { icon?: ReactNode }) {
   return (
     <div className="catalog-heading">
-      <h2>{icon}<span className="truncate" title={title}>{title}</span></h2>
+      <h2>
+        {icon}
+        <span className="truncate" title={title}>{title}</span>
+        {count && <span className="shrink-0 rounded-md bg-muted px-1.5 text-xs font-medium text-muted-foreground tabular-nums">{count}</span>}
+      </h2>
       {actions && <div className="section-actions">{actions}</div>}
     </div>
   )
 }
-export function CatalogSection({ title, actions, children }: SectionProps) {
+export function CatalogSection({ title, count, actions, children }: SectionProps) {
   return (
     <Card className="catalog-section">
-      <SectionHeading title={title} actions={actions} />
+      <SectionHeading title={title} count={count} actions={actions} />
       {children}
     </Card>
   )
 }
 export function GroupBar({
   title,
+  count,
   open,
   onOpenChange,
   actions,
@@ -76,6 +82,7 @@ export function GroupBar({
       <Card className="catalog-section">
         <SectionHeading
           title={title}
+          count={count}
           icon={icon ?? <Rss />}
           actions={
             <>
