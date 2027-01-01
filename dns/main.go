@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -26,10 +27,11 @@ var aliases = map[string]string{
 }
 
 type selector struct {
-	client           *http.Client
-	servers          []string
-	firstFailure     sync.Once
-	endpointFallback func(context.Context, string) (net.IP, error)
+	client             *http.Client
+	cloudflare, google string
+	steam              steamEdges
+	firstFailure       sync.Once
+	endpointFallback   func(context.Context, string) (net.IP, error)
 }
 
 func newSelector(iface string) (*selector, error) {
@@ -43,7 +45,8 @@ func newSelector(iface string) (*selector, error) {
 		endpointFallback: func(ctx context.Context, host string) (net.IP, error) {
 			return lookupInterfaceIPv4(ctx, dev, d, host)
 		},
-		servers: []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"}}, nil
+		cloudflare: "https://1.1.1.1/dns-query", google: "https://8.8.8.8/dns-query",
+		steam: steamEdges{probe: steamProbe(d)}}, nil
 }
 
 func physicalDialer(index int) *net.Dialer {
@@ -54,13 +57,45 @@ func physicalDialer(index int) *net.Dialer {
 	}}
 }
 
+// The regional Akamai edges can stall after the first few KB of a Steam page.
+// Google DoH honors an empty ECS prefix and selects a different pool. Keep
+// Cloudflare as fallback and let DNS refresh the edge addresses normally.
+func steamWebQuery(q *dns.Msg) bool {
+	if len(q.Question) != 1 || q.Question[0].Qtype != dns.TypeA || q.Question[0].Qclass != dns.ClassINET {
+		return false
+	}
+	name := q.Question[0].Name
+	return dns.IsSubDomain("store.steampowered.com.", name) || dns.IsSubDomain("steamcommunity.com.", name)
+}
+
+func withoutClientSubnet(q *dns.Msg) *dns.Msg {
+	q = q.Copy()
+	if q.IsEdns0() == nil {
+		q.SetEdns0(1232, false)
+	}
+	opt := q.IsEdns0()
+	opt.Option = slices.DeleteFunc(opt.Option, func(o dns.EDNS0) bool { return o.Option() == dns.EDNS0SUBNET })
+	opt.Option = append(opt.Option, &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, Address: net.IPv4zero})
+	return q
+}
+
 func (s *selector) query(ctx context.Context, q *dns.Msg, rewrite bool) (*dns.Msg, error) {
+	servers := [2]string{s.cloudflare, s.google}
+	steam := rewrite && steamWebQuery(q)
+	hadEDNS := q.IsEdns0() != nil
+	if steam {
+		q = withoutClientSubnet(q)
+		servers = [2]string{s.google, s.cloudflare}
+	}
 	wire, err := q.Pack()
 	if err != nil {
 		return nil, err
 	}
 	var failures []error
-	for i, url := range s.servers {
+	for i, url := range servers {
+		if url == "" {
+			continue
+		}
 		limit := 4 * time.Second
 		if i == 0 {
 			limit = time.Second
@@ -72,7 +107,11 @@ func (s *selector) query(ctx context.Context, q *dns.Msg, rewrite bool) (*dns.Ms
 			failures = append(failures, fmt.Errorf("%s: %w", url, err))
 			continue
 		}
+		if steam && !hadEDNS {
+			answer.Extra = slices.DeleteFunc(answer.Extra, func(rr dns.RR) bool { return rr.Header().Rrtype == dns.TypeOPT })
+		}
 		if rewrite {
+			s.steam.apply(ctx, answer)
 			for _, rr := range answer.Answer {
 				if a, ok := rr.(*dns.A); ok {
 					if ip, ok := aliases[a.A.String()]; ok {
